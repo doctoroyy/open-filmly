@@ -320,15 +320,22 @@ release is diagnostic and review-only:
   so a future rename never breaks their association;
 - [x] show current name → proposed name, rule ID, confidence, collision risk,
   and the metadata identity used to make the proposal;
-- [ ] let users exclude individual rows before confirmation;
-- [ ] bind the plan to a current-state fingerprint and require re-observation
+- [x] let users exclude individual rows before confirmation;
+- [x] bind the plan to a current-state fingerprint and require re-observation
   when any source name, size, or modification time changes;
-- [ ] add a per-item execution journal and staged rename/rollback algorithm
+- [x] add a per-item execution journal and staged rename/rollback algorithm
   before enabling any write.
 
-The first release exposes `inspect_naming_issues` as a read-only dry-run tool
-and local intent for 命名 / 文件名 / rename checks. Weak identity always
-blocks a proposal instead of inventing a filename. Write/rename remains off.
+The first release exposes:
+
+1. `inspect_naming_issues` — immediate read-only tool check.
+2. `MediaAgentOperation.namingDryRun` — reviewable plan with per-row exclude,
+   fingerprint re-observation on confirm, and a staged journal on execute.
+
+Weak identity always blocks a proposal instead of inventing a filename.
+Execute still sets `writeEnabled: false` and never renames files; the journal
+records `wouldRename` / `stale` / `blocked` stages only. Real rename remains
+off until mounted-volume collision handling and rollback tests land.
 
 Until the journal, collision handling, mounted-volume behavior, and rollback
 tests exist, rename/move remains a dry-run only. A wrong scrape identity must

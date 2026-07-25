@@ -66,6 +66,30 @@ class AgentRunRepository {
     );
   }
 
+  /// Rewrites the stored plan/preview for exclusion and fingerprint refresh.
+  /// Only valid while the run is still in the planned state.
+  Future<void> replacePlan(MediaAgentPlan plan) async {
+    final existing = await getById(plan.id);
+    if (existing == null) {
+      throw StateError('找不到 Agent 计划');
+    }
+    if (existing.status != MediaAgentRunStatus.planned) {
+      throw StateError('只有计划中的条目可以更新预览范围');
+    }
+    await (_database.update(
+      _database.agentRuns,
+    )..where((item) => item.id.equals(plan.id))).write(
+      AgentRunsCompanion(
+        operation: Value(plan.operation.name),
+        planJson: Value(jsonEncode(plan.toJson())),
+        previewJson: Value(
+          jsonEncode(plan.preview.map((item) => item.toJson()).toList()),
+        ),
+        updatedAt: Value(DateTime.now().toIso8601String()),
+      ),
+    );
+  }
+
   Future<void> assignConversation(String id, String conversationId) {
     return (_database.update(
       _database.agentRuns,

@@ -85,6 +85,40 @@ class MediaNamingService {
     caseSensitive: false,
   );
 
+  /// Stable observation token for a proposal against the current filesystem.
+  ///
+  /// Includes media id, source path, current/proposed names, size and mtime when
+  /// the source is a reachable local file. Confirm/execute recompute this and
+  /// reject the row when it no longer matches the plan snapshot.
+  String fingerprint(Media item, MediaNamingProposal proposal) {
+    final source = _sourcePath(item);
+    var size = -1;
+    var mtime = -1;
+    if (source.isNotEmpty &&
+        !source.contains('://') &&
+        !source.startsWith('smb:')) {
+      try {
+        final file = File(source);
+        if (file.existsSync()) {
+          final stat = file.statSync();
+          size = stat.size;
+          mtime = stat.modified.millisecondsSinceEpoch;
+        }
+      } catch (_) {
+        // Network or permission failures leave size/mtime unset so a later
+        // re-observation still compares the path and proposed names.
+      }
+    }
+    return [
+      item.id,
+      source,
+      proposal.currentName,
+      proposal.proposedName,
+      '$size',
+      '$mtime',
+    ].join('\u001f');
+  }
+
   MediaNamingProposal propose(Media item) {
     final source = _sourcePath(item);
     final currentName = source.isEmpty ? '' : p.basename(source);

@@ -234,9 +234,10 @@ class GeminiAgentPlanner implements MediaAgentPlanner {
 - listUnwatched：列出长期未观看内容
 - customFilter：按照复合条件筛选报告
 - libraryReport：影视库全盘统计与健康度分析
+- namingDryRun：命名规范 dry-run 计划（Title (Year) / Show - SxxEyy），只审核不改名
 
 规则：
-1. 删除、移动、重命名、覆盖文件等请求不得映射到任何破坏性操作；请选择最接近的只读报告操作，或返回 listUnwatched。
+1. 删除、移动、重命名、覆盖文件等请求不得映射到任何破坏性操作；请选择最接近的只读报告操作（命名请求用 namingDryRun），或返回 listUnwatched。
 2. 如果用户要求合集，填写 query 和 collectionName。
 3. 如果用户没有提供合集名称，collectionName 留空。
 4. 只返回 JSON，不要 markdown，不要额外解释。

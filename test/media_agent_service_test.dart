@@ -817,7 +817,103 @@ void main() {
       expect(plan.preview.map((item) => item.mediaId), ['unwatched-scifi']);
     },
   );
+
+  test(
+    'naming dry-run supports exclude, fingerprint confirm, and journal',
+    () async {
+      final core = AppDatabase(NativeDatabase.memory());
+      final intelligence = IntelligenceDatabase.inMemory();
+      final root = await Directory.systemTemp.createTemp('filmly-naming-');
+      addTearDown(core.close);
+      addTearDown(intelligence.close);
+      addTearDown(() => root.delete(recursive: true));
+
+      final mediaRepository = MediaRepository(core);
+      final messy = File('${root.path}/WALL.E.2008.1080p.BluRay.x264.mkv');
+      await messy.writeAsString('video-bytes');
+      final other = File('${root.path}/Same.Title.1999.WEBRip.mkv');
+      await other.writeAsString('other');
+
+      await mediaRepository.upsert(
+        Media(
+          id: 'walle',
+          title: 'WALL-E',
+          year: '2008',
+          type: MediaType.movie,
+          path: messy.path,
+          fullPath: messy.path,
+          detailsJson: '{"tmdbId":10681}',
+        ),
+      );
+      await mediaRepository.upsert(
+        Media(
+          id: 'same-a',
+          title: 'Same Title',
+          year: '1999',
+          type: MediaType.movie,
+          path: other.path,
+          fullPath: other.path,
+          detailsJson: '{"tmdbId":1}',
+        ),
+      );
+
+      final service = MediaAgentService(
+        mediaRepository: mediaRepository,
+        progressRepository: PlaybackProgressRepository(core),
+        runs: AgentRunRepository(intelligence),
+        collections: SmartCollectionRepository(intelligence),
+      );
+
+      final plan = await service.plan(MediaAgentOperation.namingDryRun);
+      expect(plan.operation, MediaAgentOperation.namingDryRun);
+      expect(plan.preview, isNotEmpty);
+      expect(plan.parameters['writeEnabled'], isFalse);
+      expect(plan.parameters['namingProposals'], isA<List>());
+      expect(
+        (plan.parameters['namingProposals'] as List).first['fingerprint'],
+        isNotEmpty,
+      );
+
+      // Exclude one row before confirm.
+      final excludeId = plan.preview.last.mediaId!;
+      final afterExclude = await service.excludeFromPlan(plan.id, excludeId);
+      expect(
+        afterExclude.plan.preview.any((item) => item.mediaId == excludeId),
+        isFalse,
+      );
+      expect(
+        _stringList(afterExclude.plan.parameters['excludedMediaIds']),
+        contains(excludeId),
+      );
+
+      // Confirm re-observes fingerprints without writing files.
+      final confirmed = await service.confirm(plan.id);
+      expect(confirmed.status, MediaAgentRunStatus.confirmed);
+      expect(confirmed.plan.parameters['lastReobservedAt'], isNotNull);
+
+      final executed = await service.execute(plan.id);
+      expect(executed.status, isNot(MediaAgentRunStatus.failed));
+      expect(executed.result['writeEnabled'], isFalse);
+      expect(executed.result['journal'], isA<List>());
+      expect(executed.result['verified'], isTrue);
+      expect(await messy.exists(), isTrue);
+      expect(messy.path.endsWith('WALL.E.2008.1080p.BluRay.x264.mkv'), isTrue);
+
+      // Fingerprint mismatch after source change blocks confirm on a new plan.
+      final plan2 = await service.plan(
+        MediaAgentOperation.namingDryRun,
+        query: 'WALL-E',
+      );
+      expect(plan2.preview, isNotEmpty);
+      await messy.writeAsString('mutated-bytes-for-fingerprint');
+      await expectLater(service.confirm(plan2.id), throwsA(isA<StateError>()));
+    },
+  );
 }
+
+List<String> _stringList(Object? value) => value is List
+    ? value.map((item) => item.toString()).where((id) => id.isNotEmpty).toList()
+    : const [];
 
 class _FakeAgentPlanner implements MediaAgentPlanner {
   @override

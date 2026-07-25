@@ -140,6 +140,27 @@ class LocalRuleAgentPlanner implements MediaAgentPlanner {
       );
     }
 
+    // Naming *plan* (exclude/confirm/journal). Pure checks stay as tools.
+    if (RegExp(r'命名|文件名|rename|filename').hasMatch(lower) &&
+        RegExp(
+          r'计划|整理|规范|批量|dry.?run|审核|确认',
+          caseSensitive: false,
+        ).hasMatch(lower)) {
+      final query = _extractQuery(
+        text,
+        strip: RegExp(
+          r'命名|文件名|改名|重命名|规范|计划|整理|批量|审核|确认|一下|帮我|'
+          r'naming|rename|filename|plan|dry.?run|for|the|a|an',
+          caseSensitive: false,
+        ),
+      );
+      return AgentIntent(
+        operation: MediaAgentOperation.namingDryRun,
+        query: query,
+        reasoning: 'offline:namingDryRun',
+      );
+    }
+
     return null;
   }
 
@@ -282,10 +303,12 @@ class LocalRuleAgentPlanner implements MediaAgentPlanner {
       );
     }
 
+    // Read-only check. Requests that ask for a reviewable plan go to tryMatch.
     if (RegExp(
-      r'命名|文件名|改名|重命名|规范名|Title\s*\(Year\)|S\d{2}E\d{2}|naming|'
-      r'rename\s*dry|filename\s*check',
-    ).hasMatch(lower)) {
+          r'命名|文件名|改名|重命名|规范名|Title\s*\(Year\)|S\d{2}E\d{2}|naming|'
+          r'rename\s*dry|filename\s*check',
+        ).hasMatch(lower) &&
+        !RegExp(r'计划|整理|批量规范|审核后').hasMatch(lower)) {
       final term = _extractQuery(
         text,
         strip: RegExp(

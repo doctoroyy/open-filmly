@@ -94,4 +94,19 @@ void main() {
     expect(results, hasLength(2));
     expect(results.every((item) => item.collisionRisk), isTrue);
   });
+
+  test('fingerprint is stable for the same proposal snapshot', () {
+    final item = movie(
+      id: 'm1',
+      title: 'WALL-E',
+      year: '2008',
+      path: r'/Movies/WALL.E.2008.1080p.mkv',
+      detailsJson: '{"tmdbId":10681}',
+    );
+    final proposal = service.propose(item);
+    final a = service.fingerprint(item, proposal);
+    final b = service.fingerprint(item, proposal);
+    expect(a, b);
+    expect(a, contains('m1'));
+  });
 }

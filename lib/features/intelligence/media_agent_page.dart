@@ -347,7 +347,24 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       final service = await ref.read(mediaAgentServiceProvider.future);
       final updated = await service.confirm(run.id);
       if (!mounted) return;
-      setState(() => _runs = {..._runs, updated.id: updated});
+      setState(() {
+        _runs = {..._runs, updated.id: updated};
+        if (_detailRun?.id == updated.id) _detailRun = updated;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  Future<void> _excludePlanItem(MediaAgentRun run, String mediaId) async {
+    try {
+      final service = await ref.read(mediaAgentServiceProvider.future);
+      final updated = await service.excludeFromPlan(run.id, mediaId);
+      if (!mounted) return;
+      setState(() {
+        _runs = {..._runs, updated.id: updated};
+        if (_detailRun?.id == updated.id) _detailRun = updated;
+      });
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
@@ -358,7 +375,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       final service = await ref.read(mediaAgentServiceProvider.future);
       final updated = await service.execute(run.id);
       if (!mounted) return;
-      setState(() => _runs = {..._runs, updated.id: updated});
+      setState(() {
+        _runs = {..._runs, updated.id: updated};
+        if (_detailRun?.id == updated.id) _detailRun = updated;
+      });
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
@@ -1609,6 +1629,11 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                     separatorBuilder: (_, _) => const SizedBox(height: 4),
                     itemBuilder: (context, index) {
                       final item = preview[index];
+                      final canExclude =
+                          run.status == MediaAgentRunStatus.planned &&
+                          run.operation.supportsPreviewExclusion &&
+                          item.mediaId != null &&
+                          item.mediaId!.isNotEmpty;
                       return InkWell(
                         key: Key('agent_plan_preview_$index'),
                         onTap: item.mediaId == null
@@ -1622,28 +1647,62 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                             horizontal: 8,
                             vertical: 9,
                           ),
-                          child: Column(
+                          child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                item.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: FilmlyPalette.textPrimary,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: FilmlyPalette.textPrimary,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (item.detail.isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        item.detail,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: FilmlyPalette.textMuted,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
-                              if (item.detail.isNotEmpty) ...[
-                                const SizedBox(height: 3),
-                                Text(
-                                  item.detail,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: FilmlyPalette.textMuted,
-                                    fontSize: 11,
+                              if (canExclude) ...[
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  key: Key(
+                                    'agent_plan_exclude_${run.id}_${item.mediaId}',
+                                  ),
+                                  onPressed: () =>
+                                      _excludePlanItem(run, item.mediaId!),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: const Color(0xFF9A3D21),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: const Text(
+                                    '排除',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1675,15 +1734,21 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       MediaAgentRunStatus.planned => _pendingPlanActions(
         run,
         primaryKey: const Key('agent_confirm_plan_button'),
-        primaryLabel: 'Review & confirm',
+        primaryLabel: run.operation == MediaAgentOperation.namingDryRun
+            ? '复核指纹并确认'
+            : 'Review & confirm',
         primaryIcon: Icons.check_circle_outline_rounded,
         onPrimaryTap: () => _confirmPlan(run),
       ),
       MediaAgentRunStatus.confirmed => _pendingPlanActions(
         run,
         primaryKey: const Key('agent_execute_plan_button'),
-        primaryLabel: 'Execute plan',
-        primaryIcon: Icons.play_arrow_rounded,
+        primaryLabel: run.operation == MediaAgentOperation.namingDryRun
+            ? '验证 dry-run 日志'
+            : 'Execute plan',
+        primaryIcon: run.operation == MediaAgentOperation.namingDryRun
+            ? Icons.fact_check_outlined
+            : Icons.play_arrow_rounded,
         onPrimaryTap: () => _executePlan(run),
       ),
       MediaAgentRunStatus.succeeded => _completedPlanAction(run),

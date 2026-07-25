@@ -86,8 +86,14 @@ class OfflineMediaAgentEngine {
       ..writeln(plan.description)
       ..writeln('影响范围 ${plan.preview.length} 项（预览最多 8 条）：')
       ..writeln(previewLines.isEmpty ? '· （无匹配项）' : previewLines)
-      ..writeln()
-      ..writeln('下一步：在计划卡片中「审核并确认」后才会执行；不会静默改动媒体文件。');
+      ..writeln();
+    if (planIntent.operation == MediaAgentOperation.namingDryRun) {
+      reply
+        ..writeln('下一步：在计划详情中可「排除」单条 →「复核指纹并确认」→「验证 dry-run 日志」。')
+        ..writeln('当前不会改名、移动文件或重写旁车。');
+    } else {
+      reply.writeln('下一步：在计划卡片中「审核并确认」后才会执行；不会静默改动媒体文件。');
+    }
     return ConversationalTurnResult(
       replyText: reply.toString(),
       plan: plan,

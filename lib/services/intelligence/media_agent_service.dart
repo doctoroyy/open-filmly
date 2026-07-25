@@ -12,6 +12,7 @@ import '../playback/external_subtitle_finder.dart';
 import 'agent_planner.dart';
 import 'library_intelligence_indexer.dart';
 import 'local_rule_agent_planner.dart';
+import 'media_naming_service.dart';
 import 'media_probe_service.dart';
 import 'subtitle_readiness_service.dart';
 
@@ -98,6 +99,7 @@ class MediaAgentService {
   }) async {
     final media = await mediaRepository.browse(deduplicateShows: false);
     final metadataMatches = <Map<String, dynamic>>[];
+    final namingProposals = <Map<String, dynamic>>[];
     final candidates = switch (operation) {
       MediaAgentOperation.batchSubtitles => await _subtitleCandidates(
         media,
@@ -123,6 +125,11 @@ class MediaAgentService {
         query,
       ),
       MediaAgentOperation.libraryReport => media,
+      MediaAgentOperation.namingDryRun => _namingCandidates(
+        media,
+        query,
+        namingProposals,
+      ),
     };
     final name = collectionName?.trim().isNotEmpty == true
         ? collectionName!.trim()
@@ -133,6 +140,10 @@ class MediaAgentService {
       for (final match in metadataMatches)
         match['mediaId']?.toString() ?? '': match,
     };
+    final namingByMediaId = {
+      for (final match in namingProposals)
+        match['mediaId']?.toString() ?? '': match,
+    };
     final preview = candidates
         .take(50)
         .map(
@@ -140,6 +151,8 @@ class MediaAgentService {
             title: item.title,
             detail: operation == MediaAgentOperation.rematchMetadata
                 ? _metadataPreviewDetail(item, metadataByMediaId[item.id])
+                : operation == MediaAgentOperation.namingDryRun
+                ? _namingPreviewDetail(namingByMediaId[item.id])
                 : _previewDetail(operation, item),
             mediaId: item.id,
           ),
@@ -153,6 +166,7 @@ class MediaAgentService {
       preview: preview,
       parameters: {
         'mediaIds': candidates.map((item) => item.id).toList(growable: false),
+        'excludedMediaIds': const <String>[],
         'snapshotCreatedAt': createdAt.toIso8601String(),
         'snapshotCount': candidates.length,
         if (operation == MediaAgentOperation.smartCollection) ...{
@@ -165,6 +179,11 @@ class MediaAgentService {
         },
         if (operation == MediaAgentOperation.rematchMetadata)
           'metadataMatches': metadataMatches,
+        if (operation == MediaAgentOperation.namingDryRun) ...{
+          'query': query.trim(),
+          'writeEnabled': false,
+          'namingProposals': namingProposals,
+        },
       },
       createdAt: createdAt,
     );
@@ -172,11 +191,78 @@ class MediaAgentService {
     return plan;
   }
 
+  /// Drops a preview row from a planned run before confirmation.
+  Future<MediaAgentRun> excludeFromPlan(String planId, String mediaId) async {
+    final run = await runs.getById(planId);
+    if (run == null) throw StateError('找不到 Agent 计划');
+    if (run.status != MediaAgentRunStatus.planned) {
+      throw StateError('只有计划中的条目可以排除');
+    }
+    if (!run.operation.supportsPreviewExclusion) {
+      throw StateError('这个计划不支持逐条排除');
+    }
+    final target = mediaId.trim();
+    if (target.isEmpty) throw StateError('缺少要排除的媒体 ID');
+
+    final remainingIds = _stringList(
+      run.plan.parameters['mediaIds'],
+    ).where((id) => id != target).toList(growable: false);
+    final excluded = {
+      ..._stringList(run.plan.parameters['excludedMediaIds']),
+      target,
+    }.toList(growable: false);
+    final preview = run.plan.preview
+        .where((item) => item.mediaId != target)
+        .toList(growable: false);
+
+    final parameters = Map<String, dynamic>.from(run.plan.parameters)
+      ..['mediaIds'] = remainingIds
+      ..['excludedMediaIds'] = excluded
+      ..['snapshotCount'] = remainingIds.length;
+
+    if (run.operation == MediaAgentOperation.namingDryRun) {
+      final proposals = _mapList(run.plan.parameters['namingProposals'])
+          .where((item) => item['mediaId']?.toString() != target)
+          .toList(growable: false);
+      parameters['namingProposals'] = proposals;
+    }
+    if (run.operation == MediaAgentOperation.rematchMetadata) {
+      final matches = _mapList(run.plan.parameters['metadataMatches'])
+          .where((item) => item['mediaId']?.toString() != target)
+          .toList(growable: false);
+      parameters['metadataMatches'] = matches;
+    }
+
+    final updated = MediaAgentPlan(
+      id: run.plan.id,
+      operation: run.plan.operation,
+      title: run.plan.title,
+      description: _description(
+        run.plan.operation,
+        remainingIds.length,
+        run.plan.parameters['query']?.toString() ?? '',
+        run.plan.parameters['name']?.toString() ?? '智能合集',
+      ),
+      preview: preview,
+      parameters: parameters,
+      createdAt: run.plan.createdAt,
+    );
+    await runs.replacePlan(updated);
+    return (await runs.getById(planId))!;
+  }
+
   Future<MediaAgentRun> confirm(String planId) async {
     final run = await runs.getById(planId);
     if (run == null) throw StateError('找不到 Agent 计划');
     if (run.status != MediaAgentRunStatus.planned) {
       throw StateError('这个计划当前不能确认：${run.status.name}');
+    }
+    if (run.operation == MediaAgentOperation.namingDryRun) {
+      final refreshed = await _reobserveNamingPlan(run);
+      if (refreshed.preview.isEmpty) {
+        throw StateError('复核后没有仍然有效的命名建议；源文件可能已改名或移走，请重新生成计划');
+      }
+      await runs.replacePlan(refreshed);
     }
     await runs.setStatus(planId, MediaAgentRunStatus.confirmed);
     return (await runs.getById(planId))!;
@@ -387,6 +473,8 @@ class MediaAgentService {
           'verified': true,
           'verifiedAt': verifiedAt,
         };
+      case MediaAgentOperation.namingDryRun:
+        return _executeNamingDryRun(run, ids: ids, verifiedAt: verifiedAt);
       case MediaAgentOperation.smartCollection:
         final name = run.plan.parameters['name']?.toString() ?? '智能合集';
         final query = run.plan.parameters['query']?.toString() ?? '';
@@ -838,6 +926,7 @@ class MediaAgentService {
         ].where((value) => value.isNotEmpty).join(' · '),
         MediaAgentOperation.libraryReport =>
           '媒体类型: ${item.type.name} · 年份: ${item.year}',
+        MediaAgentOperation.namingDryRun => '命名 dry-run · 确认前可排除',
       };
 
   String _metadataPreviewDetail(Media media, Map<String, dynamic>? match) {
@@ -921,6 +1010,250 @@ class MediaAgentService {
       MediaAgentOperation.customFilter =>
         '符合筛选条件的媒体共有 $count 项，查询规则：${query.trim().isEmpty ? '默认全库' : query.trim()}。',
       MediaAgentOperation.libraryReport => '媒体库全盘扫描完成，共统计 $count 项媒体数据。',
+      MediaAgentOperation.namingDryRun =>
+        '将审核 $count 条命名建议（Title (Year) / Show - SxxEyy）。'
+            '确认前可逐条排除；确认与执行都会按路径/大小/修改时间复核指纹。'
+            '当前为 dry-run：不会改名、移动文件或重写旁车。',
+    };
+  }
+
+  List<Media> _namingCandidates(
+    List<Media> media,
+    String query,
+    List<Map<String, dynamic>> proposalsOut,
+  ) {
+    final scoped = query.trim().isEmpty
+        ? media
+        : media
+              .where(
+                (item) => item.title.toLowerCase().contains(
+                  query.trim().toLowerCase(),
+                ),
+              )
+              .toList(growable: false);
+    final naming = const MediaNamingService();
+    final proposals = naming.scan(scoped, limit: 50);
+    final byId = {for (final item in scoped) item.id: item};
+    final candidates = <Media>[];
+    for (final proposal in proposals) {
+      final mediaItem = byId[proposal.mediaId];
+      if (mediaItem == null) continue;
+      // Plans only carry actionable renames; blocked rows stay inspect-only.
+      if (!proposal.needsRename) continue;
+      candidates.add(mediaItem);
+      proposalsOut.add({
+        ...proposal.toJson(),
+        'mediaId': proposal.mediaId,
+        'fingerprint': naming.fingerprint(mediaItem, proposal),
+      });
+    }
+    return candidates;
+  }
+
+  String _namingPreviewDetail(Map<String, dynamic>? proposal) {
+    if (proposal == null) return '命名建议';
+    final current = proposal['currentName']?.toString() ?? '';
+    final proposed = proposal['proposedName']?.toString() ?? '';
+    final rule = proposal['ruleId']?.toString() ?? '';
+    final collision = proposal['collisionRisk'] == true ? '冲突风险' : null;
+    return [
+      if (current.isNotEmpty) current,
+      if (proposed.isNotEmpty) '→ $proposed',
+      if (rule.isNotEmpty) rule,
+      ?collision,
+    ].join(' · ');
+  }
+
+  Future<MediaAgentPlan> _reobserveNamingPlan(MediaAgentRun run) async {
+    final naming = const MediaNamingService();
+    final proposals = _mapList(run.plan.parameters['namingProposals']);
+    final excluded = _stringList(run.plan.parameters['excludedMediaIds']).toSet();
+    final kept = <Map<String, dynamic>>[];
+    final stale = <Map<String, dynamic>>[];
+    final preview = <AgentPreviewItem>[];
+
+    for (final snapshot in proposals) {
+      final mediaId = snapshot['mediaId']?.toString() ?? '';
+      if (mediaId.isEmpty || excluded.contains(mediaId)) continue;
+      final media = await mediaRepository.getById(mediaId);
+      if (media == null) {
+        stale.add({
+          'mediaId': mediaId,
+          'title': snapshot['title']?.toString() ?? mediaId,
+          'reason': '媒体记录已不存在',
+        });
+        continue;
+      }
+      final live = naming.propose(media);
+      if (!live.needsRename) {
+        stale.add({
+          'mediaId': mediaId,
+          'title': media.title,
+          'reason': '当前文件名已符合建议或身份不足',
+        });
+        continue;
+      }
+      final expected = snapshot['fingerprint']?.toString() ?? '';
+      final actual = naming.fingerprint(media, live);
+      if (expected.isNotEmpty && expected != actual) {
+        stale.add({
+          'mediaId': mediaId,
+          'title': media.title,
+          'reason': '路径、大小或修改时间已变化，需重新观察',
+          'currentName': live.currentName,
+          'proposedName': live.proposedName,
+        });
+        continue;
+      }
+      final refreshed = {
+        ...live.toJson(),
+        'mediaId': mediaId,
+        'fingerprint': actual,
+      };
+      kept.add(refreshed);
+      preview.add(
+        AgentPreviewItem(
+          title: media.title,
+          detail: _namingPreviewDetail(refreshed),
+          mediaId: mediaId,
+        ),
+      );
+    }
+
+    final parameters = Map<String, dynamic>.from(run.plan.parameters)
+      ..['mediaIds'] = kept
+          .map((item) => item['mediaId']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false)
+      ..['namingProposals'] = kept
+      ..['staleOnConfirm'] = stale
+      ..['snapshotCount'] = kept.length
+      ..['writeEnabled'] = false
+      ..['lastReobservedAt'] = DateTime.now().toIso8601String();
+
+    return MediaAgentPlan(
+      id: run.plan.id,
+      operation: run.plan.operation,
+      title: run.plan.title,
+      description: _description(
+        MediaAgentOperation.namingDryRun,
+        kept.length,
+        run.plan.parameters['query']?.toString() ?? '',
+        '',
+      ),
+      preview: preview,
+      parameters: parameters,
+      createdAt: run.plan.createdAt,
+    );
+  }
+
+  Future<Map<String, dynamic>> _executeNamingDryRun(
+    MediaAgentRun run, {
+    required List<String> ids,
+    required String verifiedAt,
+  }) async {
+    final naming = const MediaNamingService();
+    final proposals = _mapList(run.plan.parameters['namingProposals']);
+    final byId = {
+      for (final item in proposals)
+        if ((item['mediaId']?.toString() ?? '').isNotEmpty)
+          item['mediaId']!.toString(): item,
+    };
+    final journal = <Map<String, dynamic>>[];
+    var wouldRename = 0;
+    var stale = 0;
+    var missing = 0;
+    var blocked = 0;
+
+    for (final id in ids) {
+      final snapshot = byId[id];
+      final media = await mediaRepository.getById(id);
+      if (media == null) {
+        missing++;
+        journal.add({
+          'mediaId': id,
+          'title': _planTitle(run, id),
+          'status': 'missing',
+          'action': 'skip',
+          'reason': '媒体记录已不存在',
+        });
+        continue;
+      }
+      final live = naming.propose(media);
+      final expected = snapshot?['fingerprint']?.toString() ?? '';
+      final actual = naming.fingerprint(media, live);
+      if (expected.isNotEmpty && expected != actual) {
+        stale++;
+        journal.add({
+          'mediaId': id,
+          'title': media.title,
+          'status': 'stale',
+          'action': 'skip',
+          'reason': '指纹变化（路径/大小/修改时间）',
+          'currentName': live.currentName,
+          'proposedName': live.proposedName,
+          'fingerprint': actual,
+          'sidecars': live.sidecars,
+        });
+        continue;
+      }
+      if (live.blocked || !live.needsRename) {
+        blocked++;
+        journal.add({
+          'mediaId': id,
+          'title': media.title,
+          'status': live.blocked ? 'blocked' : 'alreadyOk',
+          'action': 'skip',
+          'reason': live.evidence,
+          'currentName': live.currentName,
+          'proposedName': live.proposedName,
+          'fingerprint': actual,
+          'sidecars': live.sidecars,
+        });
+        continue;
+      }
+      wouldRename++;
+      journal.add({
+        'mediaId': id,
+        'title': media.title,
+        'status': 'wouldRename',
+        'action': 'stage',
+        'reason': 'dry-run 通过；写入仍禁用',
+        'currentName': live.currentName,
+        'proposedName': live.proposedName,
+        'ruleId': live.ruleId,
+        'confidence': live.confidence,
+        'fingerprint': actual,
+        'sidecars': live.sidecars,
+        'collisionRisk': live.collisionRisk,
+      });
+    }
+
+    final excluded = _stringList(run.plan.parameters['excludedMediaIds']);
+    final outcome = wouldRename == 0 && (stale > 0 || missing > 0)
+        ? 'failed'
+        : (stale > 0 || missing > 0 || blocked > 0)
+        ? 'partial'
+        : 'succeeded';
+
+    return {
+      'outcome': outcome,
+      'summary':
+          '命名 dry-run 完成：将改名 $wouldRename 项，指纹失效 $stale 项，'
+          '已排除 ${excluded.length} 项，缺失 $missing 项，拦截 $blocked 项。'
+          '未执行任何文件改名或移动。',
+      'writeEnabled': false,
+      'readOnly': true,
+      'planned': ids.length,
+      'wouldRename': wouldRename,
+      'stale': stale,
+      'missing': missing,
+      'blocked': blocked,
+      'excludedCount': excluded.length,
+      'excludedMediaIds': excluded,
+      'journal': journal,
+      'verified': true,
+      'verifiedAt': verifiedAt,
     };
   }
 

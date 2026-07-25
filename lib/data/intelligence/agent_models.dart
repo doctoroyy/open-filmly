@@ -9,7 +9,10 @@ enum MediaAgentOperation {
   rebuildIntelligenceIndex,
   listUnwatched,
   customFilter,
-  libraryReport;
+  libraryReport,
+  /// Review-only naming proposals with fingerprints and a staged journal.
+  /// Write/rename stays disabled until a rollback algorithm ships.
+  namingDryRun;
 
   static MediaAgentOperation fromName(String value) => values.firstWhere(
     (item) => item.name == value,
@@ -26,6 +29,7 @@ enum MediaAgentOperation {
     MediaAgentOperation.listUnwatched => '列出长期未观看内容',
     MediaAgentOperation.customFilter => '条件组合筛选报告',
     MediaAgentOperation.libraryReport => '影视库全盘统计与健康度分析',
+    MediaAgentOperation.namingDryRun => '命名规范 dry-run',
   };
 
   bool get isReadOnly => switch (this) {
@@ -33,7 +37,8 @@ enum MediaAgentOperation {
     MediaAgentOperation.inspectLowQuality ||
     MediaAgentOperation.listUnwatched ||
     MediaAgentOperation.customFilter ||
-    MediaAgentOperation.libraryReport => true,
+    MediaAgentOperation.libraryReport ||
+    MediaAgentOperation.namingDryRun => true,
     MediaAgentOperation.batchSubtitles ||
     MediaAgentOperation.smartCollection ||
     MediaAgentOperation.rematchMetadata ||
@@ -41,6 +46,12 @@ enum MediaAgentOperation {
   };
 
   bool get canUndo => this == MediaAgentOperation.smartCollection;
+
+  /// Plans that allow excluding individual preview rows before confirmation.
+  bool get supportsPreviewExclusion =>
+      this == MediaAgentOperation.namingDryRun ||
+      this == MediaAgentOperation.smartCollection ||
+      this == MediaAgentOperation.batchSubtitles;
 }
 
 enum MediaAgentRunStatus {
