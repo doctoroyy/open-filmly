@@ -3,9 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/open_player.dart';
 import '../../core/router/app_router.dart';
 import '../../data/intelligence/agent_models.dart';
+import '../../features/player/player_page.dart';
+import '../../providers/data_providers.dart';
 import '../../providers/intelligence_providers.dart';
+import '../../providers/smb_providers.dart';
 import '../../widgets/filmly_design.dart';
 import '../../widgets/media_command_palette.dart';
 
@@ -38,6 +42,7 @@ class MediaAgentPage extends ConsumerStatefulWidget {
 class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   static const _railWidth = 248.0;
   static const _drawerWidth = 300.0;
+  static const _collapsedResultCount = 12;
 
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
@@ -46,6 +51,12 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   List<AgentConversationMessage> _messages = const [];
   Map<String, MediaAgentRun> _runs = const {};
   Set<String> _conversationsWithPlans = const {};
+  /// Message ids whose result lists are fully expanded beyond the collapse cap.
+  final Set<String> _expandedResultLists = {};
+  /// Per-result activation errors keyed by `messageId:index`.
+  final Map<String, String> _resultActionErrors = {};
+  /// Result rows currently re-resolving a playback or open action.
+  final Set<String> _resultActionLoading = {};
   String? _activeConversationId;
   MediaAgentRun? _detailRun;
   bool _showArchived = false;
@@ -240,6 +251,97 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     }
   }
 
+  String _resultActionKey(String messageId, int index) => '$messageId:$index';
+
+  Future<void> _activateResultItem(
+    AgentConversationMessage message,
+    AgentResultItem item,
+    int index,
+  ) async {
+    final key = _resultActionKey(message.id, index);
+    if (_resultActionLoading.contains(key)) return;
+
+    setState(() {
+      _resultActionLoading.add(key);
+      _resultActionErrors.remove(key);
+      _error = null;
+    });
+
+    try {
+      if (!item.isPlayable) {
+        final media = await ref
+            .read(mediaRepositoryProvider)
+            .getById(item.mediaId);
+        if (media == null) {
+          throw StateError('媒体条目已不存在，可能已被移出媒体库');
+        }
+        if (!mounted) return;
+        context.push(mediaDetailLocation(item.mediaId));
+        return;
+      }
+
+      await withPlayerLaunchLoading(context, () async {
+        final media = await ref
+            .read(mediaRepositoryProvider)
+            .getById(item.mediaId);
+        if (media == null) {
+          throw StateError('媒体条目已不存在，可能已被移出媒体库');
+        }
+        final source = await ref
+            .read(playbackSourceResolverProvider)
+            .resolve(media);
+        if (!mounted) return;
+        await openPlayer(
+          context,
+          PlayerArgs(
+            uri: source.uri,
+            title: item.title,
+            mediaId: item.mediaId,
+            startAt: Duration(milliseconds: item.startMs!),
+            httpHeaders: source.httpHeaders,
+            subtitles: source.subtitles,
+          ),
+        );
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _resultActionErrors[key] = _friendlyResultActionError(error);
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _resultActionLoading.remove(key));
+      }
+    }
+  }
+
+  String _friendlyResultActionError(Object error) {
+    final text = '$error';
+    final lower = text.toLowerCase();
+    if (lower.contains('socket') ||
+        lower.contains('network') ||
+        lower.contains('connection') ||
+        lower.contains('timed out') ||
+        lower.contains('timeout') ||
+        text.contains('离线') ||
+        text.contains('不可达') ||
+        text.contains('无法连接') ||
+        text.contains('连接失败')) {
+      return '来源暂时离线或不可达，请检查挂载/网络后重试';
+    }
+    if (text.contains('不存在') || lower.contains('not found')) {
+      return '媒体条目或文件已不可用';
+    }
+    // Keep the UI short; raw exception stacks never go into conversation history.
+    final compact = text
+        .replaceFirst(RegExp(r'^Exception:\s*'), '')
+        .replaceFirst(RegExp(r'^StateError:\s*'), '')
+        .replaceFirst(RegExp(r'^Bad state:\s*'), '')
+        .trim();
+    if (compact.length <= 80) return compact;
+    return '${compact.substring(0, 77)}…';
+  }
+
   Future<void> _confirmPlan(MediaAgentRun run) async {
     try {
       final service = await ref.read(mediaAgentServiceProvider.future);
@@ -255,6 +357,17 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     try {
       final service = await ref.read(mediaAgentServiceProvider.future);
       final updated = await service.execute(run.id);
+      if (!mounted) return;
+      setState(() => _runs = {..._runs, updated.id: updated});
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  Future<void> _cancelPlan(MediaAgentRun run) async {
+    try {
+      final service = await ref.read(mediaAgentServiceProvider.future);
+      final updated = await service.cancel(run.id);
       if (!mounted) return;
       setState(() => _runs = {..._runs, updated.id: updated});
     } catch (error) {
@@ -382,9 +495,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               children: [
                 if (railVisible) ...[
                   SizedBox(
-                    width: constraints.maxWidth >= 1120
-                        ? _railWidth
-                        : 232,
+                    width: constraints.maxWidth >= 1120 ? _railWidth : 232,
                     child: _conversationRail(),
                   ),
                   const VerticalDivider(width: 1, color: Color(0xFFE5E2DC)),
@@ -456,9 +567,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               await _toggleArchivedView();
             },
             icon: Icon(
-              _showArchived
-                  ? Icons.inbox_outlined
-                  : Icons.archive_outlined,
+              _showArchived ? Icons.inbox_outlined : Icons.archive_outlined,
               size: 15,
             ),
             label: Text(_showArchived ? 'Active conversations' : 'Archived'),
@@ -891,6 +1000,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   Widget _messageView(AgentConversationMessage message) {
     final user = message.role == AgentConversationRole.user;
     final system = message.role == AgentConversationRole.system;
+    final latestResponse =
+        !user && _messages.isNotEmpty && _messages.last.id == message.id;
     final run = message.planId == null ? null : _runs[message.planId];
     final content = user
         ? message.content
@@ -898,6 +1009,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     return Align(
       alignment: Alignment.center,
       child: ConstrainedBox(
+        key: latestResponse ? const Key('agent_latest_response') : null,
         constraints: const BoxConstraints(maxWidth: 720),
         child: Container(
           key: message.status == AgentConversationMessageStatus.failed
@@ -937,6 +1049,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   height: 1.55,
                 ),
               ),
+              if (!user && message.resultItems.isNotEmpty) ...[
+                const SizedBox(height: 13),
+                _resultList(message),
+              ],
               if (message.toolsUsed.isNotEmpty) ...[
                 const SizedBox(height: 9),
                 Text(
@@ -955,7 +1071,300 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     );
   }
 
+  Widget _resultList(AgentConversationMessage message) {
+    final total = message.resultItems.length;
+    final expanded = _expandedResultLists.contains(message.id);
+    final visibleCount = expanded || total <= _collapsedResultCount
+        ? total
+        : _collapsedResultCount;
+    final hiddenCount = total - visibleCount;
+
+    return Container(
+      key: Key('agent_result_list_${message.id}'),
+      decoration: const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: FilmlyPalette.divider),
+          bottom: BorderSide(color: FilmlyPalette.divider),
+        ),
+      ),
+      child: Column(
+        children: [
+          for (var index = 0; index < visibleCount; index++) ...[
+            if (index > 0)
+              const Divider(
+                height: 1,
+                thickness: 1,
+                color: FilmlyPalette.divider,
+              ),
+            _resultRow(message, message.resultItems[index], index),
+          ],
+          if (total > _collapsedResultCount) ...[
+            const Divider(
+              height: 1,
+              thickness: 1,
+              color: FilmlyPalette.divider,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: Key('agent_result_expand_${message.id}'),
+                onPressed: () {
+                  setState(() {
+                    if (expanded) {
+                      _expandedResultLists.remove(message.id);
+                    } else {
+                      _expandedResultLists.add(message.id);
+                    }
+                  });
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: FilmlyPalette.accent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 10,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  expanded
+                      ? '收起结果列表（共 $total 项）'
+                      : '展开其余 $hiddenCount 项（共 $total 项）',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _resultRow(
+    AgentConversationMessage message,
+    AgentResultItem item,
+    int index,
+  ) {
+    final playable = item.isPlayable;
+    final actionKey = _resultActionKey(message.id, index);
+    final loading = _resultActionLoading.contains(actionKey);
+    final error = _resultActionErrors[actionKey];
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: Key('agent_result_${message.id}_$index'),
+        onTap: loading
+            ? null
+            : () => _activateResultItem(message, item, index),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 11),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: error == null
+                      ? const Color(0xFFEAF1FF)
+                      : const Color(0xFFFFE9E4),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: loading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        error != null
+                            ? Icons.cloud_off_rounded
+                            : playable
+                            ? Icons.play_arrow_rounded
+                            : Icons.movie_outlined,
+                        size: 19,
+                        color: error != null
+                            ? const Color(0xFF9A3D21)
+                            : FilmlyPalette.accent,
+                      ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: FilmlyPalette.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (item.evidence != AgentResultEvidence.info) ...[
+                          const SizedBox(width: 7),
+                          _resultEvidenceBadge(
+                            item.evidence,
+                            key: Key(
+                              'agent_result_evidence_${message.id}_$index',
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (item.subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            if (item.category.isNotEmpty)
+                              TextSpan(
+                                text: '${item.category} · ',
+                                style: const TextStyle(
+                                  color: FilmlyPalette.accent,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            TextSpan(text: item.subtitle),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: FilmlyPalette.textMuted,
+                          fontSize: 11.5,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                    if (error != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        key: Key('agent_result_error_${message.id}_$index'),
+                        error,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF9A3D21),
+                          fontSize: 11.5,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (error != null)
+                TextButton(
+                  key: Key('agent_result_retry_${message.id}_$index'),
+                  onPressed: loading
+                      ? null
+                      : () => _activateResultItem(message, item, index),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF9A3D21),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text(
+                    '重试',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                )
+              else ...[
+                Text(
+                  playable ? '播放 ${_formatResultTime(item.startMs!)}' : '查看',
+                  style: const TextStyle(
+                    color: FilmlyPalette.accent,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: FilmlyPalette.accent,
+                  size: 17,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _resultEvidenceBadge(
+    AgentResultEvidence evidence, {
+    required Key key,
+  }) {
+    final colors = switch (evidence) {
+      AgentResultEvidence.confirmed => (
+        background: const Color(0xFFFFE9DD),
+        foreground: const Color(0xFF9B4517),
+      ),
+      AgentResultEvidence.candidate => (
+        background: const Color(0xFFFFF3D6),
+        foreground: const Color(0xFF866016),
+      ),
+      AgentResultEvidence.unavailable => (
+        background: const Color(0xFFEDEBE7),
+        foreground: FilmlyPalette.textSecondary,
+      ),
+      AgentResultEvidence.info => (
+        background: const Color(0xFFEAF1FF),
+        foreground: FilmlyPalette.accent,
+      ),
+    };
+    return Container(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.background,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        evidence.label,
+        style: TextStyle(
+          color: colors.foreground,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  String _formatResultTime(int milliseconds) {
+    final duration = Duration(milliseconds: milliseconds);
+    String two(int value) => value.toString().padLeft(2, '0');
+    if (duration.inHours > 0) {
+      return '${duration.inHours}:'
+          '${two(duration.inMinutes.remainder(60))}:'
+          '${two(duration.inSeconds.remainder(60))}';
+    }
+    return '${two(duration.inMinutes)}:'
+        '${two(duration.inSeconds.remainder(60))}';
+  }
+
   Widget _thinkingIndicator() => Align(
+    key: const Key('agent_thinking_indicator'),
     alignment: Alignment.center,
     child: ConstrainedBox(
       constraints: BoxConstraints(maxWidth: 720),
@@ -1205,8 +1614,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                         onTap: item.mediaId == null
                             ? null
                             : () => context.push(
-                                  mediaDetailLocation(item.mediaId!),
-                                ),
+                                mediaDetailLocation(item.mediaId!),
+                              ),
                         borderRadius: BorderRadius.circular(10),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -1263,37 +1672,25 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       );
     }
     return switch (run.status) {
-      MediaAgentRunStatus.planned => FilmlyGlassButton(
-        key: const Key('agent_confirm_plan_button'),
-        label: 'Review & confirm',
-        icon: Icons.check_circle_outline_rounded,
-        accent: true,
-        onTap: () => _confirmPlan(run),
+      MediaAgentRunStatus.planned => _pendingPlanActions(
+        run,
+        primaryKey: const Key('agent_confirm_plan_button'),
+        primaryLabel: 'Review & confirm',
+        primaryIcon: Icons.check_circle_outline_rounded,
+        onPrimaryTap: () => _confirmPlan(run),
       ),
-      MediaAgentRunStatus.confirmed => FilmlyGlassButton(
-        key: const Key('agent_execute_plan_button'),
-        label: 'Execute plan',
-        icon: Icons.play_arrow_rounded,
-        accent: true,
-        onTap: () => _executePlan(run),
+      MediaAgentRunStatus.confirmed => _pendingPlanActions(
+        run,
+        primaryKey: const Key('agent_execute_plan_button'),
+        primaryLabel: 'Execute plan',
+        primaryIcon: Icons.play_arrow_rounded,
+        onPrimaryTap: () => _executePlan(run),
       ),
-      MediaAgentRunStatus.succeeded => Row(
-        children: [
-          const Text(
-            'Completed',
-            style: TextStyle(
-              color: Color(0xFF26733F),
-              fontWeight: FontWeight.w700,
-              fontSize: 12,
-            ),
-          ),
-          const Spacer(),
-          FilmlyGlassButton(
-            label: 'Undo',
-            icon: Icons.undo_rounded,
-            onTap: () => _undoRun(run),
-          ),
-        ],
+      MediaAgentRunStatus.succeeded => _completedPlanAction(run),
+      MediaAgentRunStatus.partial => _completedPlanAction(run, partial: true),
+      MediaAgentRunStatus.cancelled => Text(
+        run.result['summary']?.toString() ?? 'Cancelled. No changes were made.',
+        style: const TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
       ),
       MediaAgentRunStatus.undone => const Text(
         'Undone',
@@ -1317,6 +1714,81 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         style: const TextStyle(color: Color(0xFF9A3D21), fontSize: 12),
       ),
     };
+  }
+
+  Widget _pendingPlanActions(
+    MediaAgentRun run, {
+    required Key primaryKey,
+    required String primaryLabel,
+    required IconData primaryIcon,
+    required VoidCallback onPrimaryTap,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilmlyGlassButton(
+          key: primaryKey,
+          label: primaryLabel,
+          icon: primaryIcon,
+          accent: true,
+          onTap: onPrimaryTap,
+        ),
+        FilmlyGlassButton(
+          key: const Key('agent_cancel_plan_button'),
+          label: 'Cancel plan',
+          icon: Icons.close_rounded,
+          onTap: () => _cancelPlan(run),
+        ),
+      ],
+    );
+  }
+
+  Widget _completedPlanAction(MediaAgentRun run, {bool partial = false}) {
+    final summary = run.result['summary']?.toString().trim() ?? '';
+    return Row(
+      key: const Key('agent_plan_receipt'),
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                partial ? 'Completed with exceptions' : 'Verified',
+                style: TextStyle(
+                  color: partial
+                      ? const Color(0xFFA85C16)
+                      : const Color(0xFF26733F),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+              if (summary.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  summary,
+                  style: const TextStyle(
+                    color: FilmlyPalette.textMuted,
+                    fontSize: 11,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (run.operation.canUndo) ...[
+          const SizedBox(width: 12),
+          FilmlyGlassButton(
+            key: const Key('agent_undo_plan_button'),
+            label: 'Undo',
+            icon: Icons.undo_rounded,
+            onTap: () => _undoRun(run),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _composer() => CallbackShortcuts(
@@ -1447,7 +1919,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     MediaAgentRunStatus.confirmed => 'CONFIRMED · READY TO EXECUTE',
     MediaAgentRunStatus.running => 'RUNNING',
     MediaAgentRunStatus.succeeded => 'COMPLETED',
+    MediaAgentRunStatus.partial => 'COMPLETED · REVIEW EXCEPTIONS',
     MediaAgentRunStatus.failed => 'FAILED',
+    MediaAgentRunStatus.cancelled => 'CANCELLED',
     MediaAgentRunStatus.undone => 'UNDONE',
   };
 

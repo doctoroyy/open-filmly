@@ -35,6 +35,16 @@ void main() {
         role: AgentConversationRole.model,
         content: '已分析完成。',
         toolsUsed: const ['inspect_metadata_health'],
+        resultItems: const [
+          AgentResultItem(
+            action: AgentResultAction.openMedia,
+            mediaId: 'media-a',
+            title: '唐朝诡事录',
+            subtitle: '缺少海报',
+            category: '元数据',
+            evidence: AgentResultEvidence.confirmed,
+          ),
+        ],
         planId: 'plan-a',
         createdAt: DateTime(2026, 7, 22, 9, 2),
       );
@@ -44,6 +54,14 @@ void main() {
 
       expect(messages.map((item) => item.sequence), [0, 1]);
       expect(messages.last.toolsUsed, ['inspect_metadata_health']);
+      expect(messages.last.resultItems, hasLength(1));
+      expect(messages.last.resultItems.single.mediaId, 'media-a');
+      expect(messages.last.resultItems.single.subtitle, '缺少海报');
+      expect(messages.last.resultItems.single.category, '元数据');
+      expect(
+        messages.last.resultItems.single.evidence,
+        AgentResultEvidence.confirmed,
+      );
       expect(messages.last.planId, 'plan-a');
       expect(conversation?.preview, '已分析完成。');
       expect(await repository.conversationIdsWithPlans(), {'conversation-a'});

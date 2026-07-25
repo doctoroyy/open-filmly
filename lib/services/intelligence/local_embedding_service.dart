@@ -24,9 +24,9 @@ class LocalEmbeddingService {
 
   Future<int> rebuildFromTranscripts(String assetId) async {
     final segments = await _transcripts.getByAsset(assetId);
-    await (_database.delete(
-      _database.embeddingItems,
-    )..where((row) => row.assetId.equals(assetId) & row.model.equals(modelName)))
+    await (_database.delete(_database.embeddingItems)..where(
+          (row) => row.assetId.equals(assetId) & row.model.equals(modelName),
+        ))
         .go();
     if (segments.isEmpty) return 0;
 
@@ -66,17 +66,24 @@ class LocalEmbeddingService {
     return written;
   }
 
-  Future<List<LocalEmbeddingHit>> search(
-    String query, {
-    int limit = 24,
-  }) async {
+  Future<int> countByAsset(String assetId) async {
+    final count = _database.embeddingItems.id.count();
+    final query = _database.selectOnly(_database.embeddingItems)
+      ..addColumns([count])
+      ..where(
+        _database.embeddingItems.assetId.equals(assetId) &
+            _database.embeddingItems.model.equals(modelName),
+      );
+    return (await query.getSingle()).read(count) ?? 0;
+  }
+
+  Future<List<LocalEmbeddingHit>> search(String query, {int limit = 24}) async {
     final normalized = query.trim();
     if (normalized.isEmpty) return const [];
     final queryVector = embedText(normalized);
-    final rows =
-        await (_database.select(_database.embeddingItems)
-              ..where((row) => row.model.equals(modelName)))
-            .get();
+    final rows = await (_database.select(
+      _database.embeddingItems,
+    )..where((row) => row.model.equals(modelName))).get();
     if (rows.isEmpty) return const [];
 
     final hits = <LocalEmbeddingHit>[];
@@ -123,9 +130,7 @@ class LocalEmbeddingService {
           tokens.add(String.fromCharCode(rune));
         }
         for (var i = 0; i < runes.length - 1; i++) {
-          tokens.add(
-            String.fromCharCodes([runes[i], runes[i + 1]]),
-          );
+          tokens.add(String.fromCharCodes([runes[i], runes[i + 1]]));
         }
       } else if (part.length > 1) {
         tokens.add(part);

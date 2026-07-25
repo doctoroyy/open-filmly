@@ -240,6 +240,10 @@ scroll, and never forces the thread to become overly narrow.
 - **Messages:** user requests are a short left-ruled record. Filmly answers
   are typography on the canvas, followed by compact evidence chips or source
   links. Avoid rounded speech bubbles for both sides.
+- **Grounded results:** media, issue, continue-watching, and scene records are
+  quiet list rows directly below the answer. Each row states its exact outcome
+  (`View` or `Play 31:08`) and remains clickable after restart. The thread does
+  not repeat the same records as a prose bullet list.
 - **Plans:** a plan remains an attached, high-contrast review card containing
   scope, preview count, affected titles, and exactly one next state. It can
   open a contextual drawer for the full preview; it never silently executes.
@@ -289,6 +293,9 @@ is not saved unless the person explicitly continues it as a conversation.
 
 - The palette opens destinations only. It never confirms or executes an Agent
   plan.
+- Conversation result rows persist stable media IDs and timestamps only.
+  Playback URLs, HTTP headers, local credentials, and raw tool payloads are
+  resolved at click time and never stored in transcript history.
 - Every plan appears inside a persisted conversation with its current status.
 - A completed task can still be inspected after reopening the conversation.
 - A failed provider request preserves the user’s sent message and displays a
@@ -318,3 +325,5 @@ is not saved unless the person explicitly continues it as a conversation.
 6. The only UI that can confirm or execute a plan is its review card in the
    selected conversation.
 7. No palette query is persisted unless it becomes a conversation.
+8. A grounded answer can show clickable media and timestamp rows that survive
+   relaunch and re-resolve the current playback source.

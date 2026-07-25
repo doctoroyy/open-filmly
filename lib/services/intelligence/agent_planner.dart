@@ -26,10 +26,7 @@ abstract interface class MediaAgentPlanner {
 /// Prefer offline rules for common library jobs; escalate free-form NL to a
 /// remote planner when configured.
 class CompositeMediaAgentPlanner implements MediaAgentPlanner {
-  CompositeMediaAgentPlanner({
-    required this.local,
-    this.remote,
-  });
+  CompositeMediaAgentPlanner({required this.local, this.remote});
 
   final LocalRuleAgentPlanner local;
   final MediaAgentPlanner? remote;
@@ -232,6 +229,8 @@ class GeminiAgentPlanner implements MediaAgentPlanner {
 - findDuplicates：查找重复媒体，只生成报告
 - inspectLowQuality：检查低画质文件，只生成报告
 - smartCollection：建立智能合集
+- rematchMetadata：为用户明确点名的影片生成 TMDB 修正匹配计划
+- rebuildIntelligenceIndex：修复缺失或不完整的本地 AI 索引
 - listUnwatched：列出长期未观看内容
 - customFilter：按照复合条件筛选报告
 - libraryReport：影视库全盘统计与健康度分析

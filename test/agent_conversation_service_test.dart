@@ -4,6 +4,7 @@ import 'package:open_filmly/data/intelligence/agent_models.dart';
 import 'package:open_filmly/data/intelligence/agent_run_repository.dart';
 import 'package:open_filmly/data/intelligence/intelligence_database.dart';
 import 'package:open_filmly/services/intelligence/agent_conversation_service.dart';
+import 'package:open_filmly/services/intelligence/agent_planner.dart';
 import 'package:open_filmly/services/intelligence/conversational_agent_engine.dart';
 
 void main() {
@@ -62,6 +63,27 @@ void main() {
       expect(messages, hasLength(2));
       expect(messages.first.content, '帮我整理重复文件');
       expect(messages.last.status.name, 'failed');
+      expect(messages.last.content, contains('本地操作'));
+      expect(messages.last.content, isNot(contains('provider unavailable')));
+    },
+  );
+
+  test(
+    'preserves a controlled planner failure instead of blaming Provider',
+    () async {
+      final failing = AgentConversationService(
+        conversations: AgentConversationRepository(database),
+        runs: AgentRunRepository(database),
+        responder: ({required userPrompt, required context}) async {
+          throw const AgentPlannerException('本地字幕计划生成失败：没有安全的候选项');
+        },
+      );
+
+      final turn = await failing.send(text: '生成可搜索字幕');
+
+      expect(turn.responseMessage.status.name, 'failed');
+      expect(turn.responseMessage.content, '本地字幕计划生成失败：没有安全的候选项');
+      expect(turn.responseMessage.content, isNot(contains('Provider 设置')));
     },
   );
 
@@ -93,4 +115,35 @@ void main() {
       plan.id,
     );
   });
+
+  test(
+    'persists privacy-safe actionable results returned by the responder',
+    () async {
+      final actionable = AgentConversationService(
+        conversations: AgentConversationRepository(database),
+        runs: AgentRunRepository(database),
+        responder: ({required userPrompt, required context}) async {
+          return const ConversationalTurnResult(
+            replyText: '从上次位置继续。',
+            resultItems: [
+              AgentResultItem(
+                action: AgentResultAction.playAt,
+                mediaId: 'media-resume',
+                title: '怪奇物语',
+                subtitle: '00:31:08 / 00:52:00',
+                startMs: 1868000,
+              ),
+            ],
+          );
+        },
+      );
+
+      final turn = await actionable.send(text: '继续看');
+      final saved = (await actionable.listMessages(turn.conversation.id)).last;
+
+      expect(saved.resultItems, hasLength(1));
+      expect(saved.resultItems.single.action, AgentResultAction.playAt);
+      expect(saved.resultItems.single.startMs, 1868000);
+    },
+  );
 }

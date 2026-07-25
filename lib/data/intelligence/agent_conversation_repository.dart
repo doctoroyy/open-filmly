@@ -72,13 +72,12 @@ class AgentConversationRepository {
   /// Used only for rail status dots; it never loads full plan payloads.
   Future<Set<String>> conversationIdsWithPlans() async {
     final conversationId = _database.agentConversationMessages.conversationId;
-    final rows = await (_database.selectOnly(_database.agentConversationMessages)
-          ..addColumns([conversationId])
-          ..where(_database.agentConversationMessages.planId.isNotNull()))
-        .get();
-    return {
-      for (final row in rows) ?row.read(conversationId),
-    };
+    final rows =
+        await (_database.selectOnly(_database.agentConversationMessages)
+              ..addColumns([conversationId])
+              ..where(_database.agentConversationMessages.planId.isNotNull()))
+            .get();
+    return {for (final row in rows) ?row.read(conversationId)};
   }
 
   Future<AgentConversationMessage> appendMessage({
@@ -87,6 +86,7 @@ class AgentConversationRepository {
     required AgentConversationRole role,
     required String content,
     List<String> toolsUsed = const [],
+    List<AgentResultItem> resultItems = const [],
     String? planId,
     AgentConversationMessageStatus status =
         AgentConversationMessageStatus.complete,
@@ -107,6 +107,15 @@ class AgentConversationRepository {
                   content: content,
                   toolsJson: Value(
                     toolsUsed.isEmpty ? null : jsonEncode(toolsUsed),
+                  ),
+                  resultsJson: Value(
+                    resultItems.isEmpty
+                        ? null
+                        : jsonEncode(
+                            resultItems
+                                .map((item) => item.toJson())
+                                .toList(growable: false),
+                          ),
                   ),
                   planId: Value(planId),
                   status: Value(status.name),
@@ -211,6 +220,7 @@ class AgentConversationRepository {
         role: AgentConversationRole.fromName(row.role),
         content: row.content,
         toolsUsed: _decodeStringList(row.toolsJson),
+        resultItems: _decodeResultItems(row.resultsJson),
         planId: row.planId,
         status: AgentConversationMessageStatus.fromName(row.status),
         createdAt:
@@ -227,6 +237,25 @@ class AgentConversationRepository {
       return decoded is List
           ? decoded.map((item) => item.toString()).toList(growable: false)
           : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  List<AgentResultItem> _decodeResultItems(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map(
+            (item) => AgentResultItem.fromJson(
+              item.map((key, value) => MapEntry(key.toString(), value)),
+            ),
+          )
+          .where((item) => item.mediaId.isNotEmpty && item.title.isNotEmpty)
+          .toList(growable: false);
     } catch (_) {
       return const [];
     }

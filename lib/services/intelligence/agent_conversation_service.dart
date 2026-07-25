@@ -105,6 +105,7 @@ class AgentConversationService {
         role: AgentConversationRole.model,
         content: result.replyText,
         toolsUsed: result.toolsUsed,
+        resultItems: result.resultItems,
         planId: planId,
       );
       return AgentConversationTurn(
@@ -112,12 +113,15 @@ class AgentConversationService {
         userMessage: userMessage,
         responseMessage: response,
       );
-    } catch (_) {
+    } catch (error) {
+      final failureMessage = error is AgentPlannerException
+          ? error.message
+          : '本地操作暂时未完成，且没有修改媒体库或文件。请重试；如果问题持续，请查看 Agent 设置。';
       final response = await conversations.appendMessage(
         conversationId: conversation.id,
         id: _newId('message', DateTime.now()),
         role: AgentConversationRole.system,
-        content: '暂时无法完成这次回答。请检查 AI Provider 设置后重试。',
+        content: failureMessage,
         status: AgentConversationMessageStatus.failed,
       );
       return AgentConversationTurn(

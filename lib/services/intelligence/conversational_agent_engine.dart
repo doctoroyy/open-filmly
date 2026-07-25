@@ -8,6 +8,7 @@ import 'agent_planner.dart';
 import 'agent_tools.dart';
 import 'library_intelligence_indexer.dart';
 import 'media_agent_service.dart';
+import 'media_probe_service.dart';
 import 'semantic_search_service.dart';
 
 class ConversationalTurnResult {
@@ -15,11 +16,13 @@ class ConversationalTurnResult {
     required this.replyText,
     this.plan,
     this.toolsUsed = const [],
+    this.resultItems = const [],
   });
 
   final String replyText;
   final MediaAgentPlan? plan;
   final List<String> toolsUsed;
+  final List<AgentResultItem> resultItems;
 }
 
 class ConversationalAgentEngine {
@@ -30,6 +33,7 @@ class ConversationalAgentEngine {
     required this.agentService,
     this.semanticSearch,
     this.intelligenceIndexer,
+    this.mediaProbeService,
     this.model = 'gemini-2.5-flash',
     this.client,
   });
@@ -40,6 +44,7 @@ class ConversationalAgentEngine {
   final MediaAgentService agentService;
   final SemanticSearchService? semanticSearch;
   final LibraryIntelligenceIndexer? intelligenceIndexer;
+  final MediaProbeService? mediaProbeService;
   final String model;
   final http.Client? client;
 
@@ -80,6 +85,7 @@ class ConversationalAgentEngine {
 
     final requestClient = client ?? http.Client();
     final toolsUsed = <String>[];
+    final resultItems = <AgentResultItem>[];
     MediaAgentPlan? generatedPlan;
     String finalReply = '';
 
@@ -103,6 +109,8 @@ class ConversationalAgentEngine {
 1. 始终亲切、专业地解答用户问题。
 2. 尽可能利用工具（如 search_media, get_library_stats, analyze_viewing_habits 等）获取真实影视数据后再做推演和推荐。
 3. 如果用户的请求涉及生成计划（如“建合集”、“批量生成字幕”、“筛选低画质文件”等），在回复中清晰说明，并选出对应的操作。
+4. 对影片、问题项、继续观看或场景结果，保持回答简洁；应用会把工具结果渲染成可点击列表，不要在正文重复抄写长清单。
+5. 涉及删除、移动、重命名或批量改动时只能提出可审核计划，绝不声称已经静默执行。
 ''',
               },
             ],
@@ -173,7 +181,12 @@ class ConversationalAgentEngine {
             progressRepository: progressRepository,
             semanticSearch: semanticSearch,
             intelligenceIndexer: intelligenceIndexer,
+            mediaProbeService: mediaProbeService,
           );
+          resultItems.addAll(
+            AgentTools.resultItemsFor(name: toolName, payload: toolResult),
+          );
+          final providerToolResult = AgentTools.providerPayloadFor(toolResult);
 
           if (toolName == 'create_smart_collection') {
             generatedPlan = await agentService.plan(
@@ -186,13 +199,26 @@ class ConversationalAgentEngine {
               MediaAgentOperation.batchSubtitles,
               query: toolArgs['filterQuery']?.toString() ?? '',
             );
+          } else if (toolName == 'rebuild_intelligence_index') {
+            generatedPlan = await agentService.plan(
+              MediaAgentOperation.rebuildIntelligenceIndex,
+              query: toolArgs['filterQuery']?.toString() ?? '',
+            );
+          } else if (toolName == 'rematch_metadata') {
+            generatedPlan = await agentService.plan(
+              MediaAgentOperation.rematchMetadata,
+              query: toolArgs['searchQuery']?.toString() ?? '',
+            );
           }
 
           history.add({
             'role': 'user',
             'parts': [
               {
-                'functionResponse': {'name': toolName, 'response': toolResult},
+                'functionResponse': {
+                  'name': toolName,
+                  'response': providerToolResult,
+                },
               },
             ],
           });
@@ -221,6 +247,7 @@ class ConversationalAgentEngine {
             : finalReply,
         plan: generatedPlan,
         toolsUsed: toolsUsed,
+        resultItems: resultItems,
       );
     } catch (error) {
       throw AgentPlannerException('Agent 思考失败：$error');
@@ -233,6 +260,10 @@ class ConversationalAgentEngine {
     final lower = input.toLowerCase();
     return lower.contains('合集') ||
         lower.contains('字幕') ||
+        lower.contains('索引') ||
+        lower.contains('reindex') ||
+        lower.contains('重新匹配') ||
+        lower.contains('元数据') ||
         lower.contains('重复') ||
         lower.contains('低画质') ||
         lower.contains('未看');

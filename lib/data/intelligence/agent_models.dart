@@ -5,6 +5,8 @@ enum MediaAgentOperation {
   findDuplicates,
   inspectLowQuality,
   smartCollection,
+  rematchMetadata,
+  rebuildIntelligenceIndex,
   listUnwatched,
   customFilter,
   libraryReport;
@@ -19,10 +21,26 @@ enum MediaAgentOperation {
     MediaAgentOperation.findDuplicates => '查找重复媒体',
     MediaAgentOperation.inspectLowQuality => '检查低画质文件',
     MediaAgentOperation.smartCollection => '建立智能合集',
+    MediaAgentOperation.rematchMetadata => '修正元数据匹配',
+    MediaAgentOperation.rebuildIntelligenceIndex => '修复 AI 索引',
     MediaAgentOperation.listUnwatched => '列出长期未观看内容',
     MediaAgentOperation.customFilter => '条件组合筛选报告',
     MediaAgentOperation.libraryReport => '影视库全盘统计与健康度分析',
   };
+
+  bool get isReadOnly => switch (this) {
+    MediaAgentOperation.findDuplicates ||
+    MediaAgentOperation.inspectLowQuality ||
+    MediaAgentOperation.listUnwatched ||
+    MediaAgentOperation.customFilter ||
+    MediaAgentOperation.libraryReport => true,
+    MediaAgentOperation.batchSubtitles ||
+    MediaAgentOperation.smartCollection ||
+    MediaAgentOperation.rematchMetadata ||
+    MediaAgentOperation.rebuildIntelligenceIndex => false,
+  };
+
+  bool get canUndo => this == MediaAgentOperation.smartCollection;
 }
 
 enum MediaAgentRunStatus {
@@ -30,7 +48,9 @@ enum MediaAgentRunStatus {
   confirmed,
   running,
   succeeded,
+  partial,
   failed,
+  cancelled,
   undone;
 
   static MediaAgentRunStatus fromName(String value) => values.firstWhere(
@@ -247,6 +267,97 @@ enum AgentConversationMessageStatus {
       );
 }
 
+/// A durable, privacy-safe action rendered below an Agent answer.
+///
+/// The item stores only a core-library media id and an optional timestamp.
+/// Playback URLs, credentials, and provider payloads are resolved again when
+/// the person clicks the action, so conversation history never becomes a
+/// second source of sensitive playback data.
+enum AgentResultAction {
+  openMedia,
+  playAt;
+
+  static AgentResultAction fromName(String value) => values.firstWhere(
+    (item) => item.name == value,
+    orElse: () => AgentResultAction.openMedia,
+  );
+}
+
+enum AgentResultEvidence {
+  info,
+  confirmed,
+  candidate,
+  unavailable;
+
+  static AgentResultEvidence fromName(String value) => values.firstWhere(
+    (item) => item.name == value,
+    orElse: () => AgentResultEvidence.info,
+  );
+
+  String get label => switch (this) {
+    AgentResultEvidence.info => '',
+    AgentResultEvidence.confirmed => '确定',
+    AgentResultEvidence.candidate => '候选',
+    AgentResultEvidence.unavailable => '无法检查',
+  };
+}
+
+class AgentResultItem {
+  const AgentResultItem({
+    required this.action,
+    required this.mediaId,
+    required this.title,
+    this.subtitle = '',
+    this.category = '',
+    this.evidence = AgentResultEvidence.info,
+    this.startMs,
+    this.endMs,
+  });
+
+  final AgentResultAction action;
+  final String mediaId;
+  final String title;
+  final String subtitle;
+  final String category;
+  final AgentResultEvidence evidence;
+  final int? startMs;
+  final int? endMs;
+
+  bool get isPlayable => action == AgentResultAction.playAt && startMs != null;
+
+  Map<String, dynamic> toJson() => {
+    'action': action.name,
+    'mediaId': mediaId,
+    'title': title,
+    if (subtitle.isNotEmpty) 'subtitle': subtitle,
+    if (category.isNotEmpty) 'category': category,
+    if (evidence != AgentResultEvidence.info) 'evidence': evidence.name,
+    if (startMs != null) 'startMs': startMs,
+    if (endMs != null) 'endMs': endMs,
+  };
+
+  factory AgentResultItem.fromJson(Map<String, dynamic> json) {
+    return AgentResultItem(
+      action: AgentResultAction.fromName(json['action']?.toString() ?? ''),
+      mediaId: json['mediaId']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      subtitle: json['subtitle']?.toString() ?? '',
+      category: json['category']?.toString() ?? '',
+      evidence: AgentResultEvidence.fromName(
+        json['evidence']?.toString() ?? '',
+      ),
+      startMs: _jsonInt(json['startMs']),
+      endMs: _jsonInt(json['endMs']),
+    );
+  }
+
+  static int? _jsonInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '');
+  }
+}
+
 class AgentConversationMessage {
   const AgentConversationMessage({
     required this.id,
@@ -255,6 +366,7 @@ class AgentConversationMessage {
     required this.role,
     required this.content,
     this.toolsUsed = const [],
+    this.resultItems = const [],
     this.planId,
     required this.status,
     required this.createdAt,
@@ -266,6 +378,7 @@ class AgentConversationMessage {
   final AgentConversationRole role;
   final String content;
   final List<String> toolsUsed;
+  final List<AgentResultItem> resultItems;
   final String? planId;
   final AgentConversationMessageStatus status;
   final DateTime createdAt;

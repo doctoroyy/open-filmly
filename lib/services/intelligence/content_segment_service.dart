@@ -28,7 +28,10 @@ class ContentSegmentService {
       final chunk = chunks[i];
       final startMs = chunk.first.startMs;
       final endMs = chunk.last.endMs;
-      final text = chunk.map((line) => line.text.trim()).where((t) => t.isNotEmpty).join(' ');
+      final text = chunk
+          .map((line) => line.text.trim())
+          .where((t) => t.isNotEmpty)
+          .join(' ');
       final kind = _classifyWindow(
         startMs: startMs,
         endMs: endMs,
@@ -72,7 +75,8 @@ class ContentSegmentService {
               themesJson: Value(segment.themesJson),
               screenshotPath: Value(segment.screenshotPath),
               searchText: Value(segment.searchText),
-              createdAt: (segment.createdAt ?? DateTime.now()).toIso8601String(),
+              createdAt: (segment.createdAt ?? DateTime.now())
+                  .toIso8601String(),
             ),
           );
         }
@@ -90,6 +94,14 @@ class ContentSegmentService {
     return rows.map(_toDomain).toList(growable: false);
   }
 
+  Future<int> countByAsset(String assetId) async {
+    final count = _database.contentSegments.id.count();
+    final query = _database.selectOnly(_database.contentSegments)
+      ..addColumns([count])
+      ..where(_database.contentSegments.assetId.equals(assetId));
+    return (await query.getSingle()).read(count) ?? 0;
+  }
+
   Future<List<ContentSegment>> search(String query, {int limit = 24}) async {
     final normalized = query.trim().toLowerCase();
     if (normalized.isEmpty) return const [];
@@ -100,11 +112,12 @@ class ContentSegmentService {
     final rows = await _database.select(_database.contentSegments).get();
     final hits = <ContentSegment>[];
     for (final row in rows) {
-      final haystack =
-          '${row.title} ${row.summary} ${row.searchText}'.toLowerCase();
+      final haystack = '${row.title} ${row.summary} ${row.searchText}'
+          .toLowerCase();
       final exact = haystack.contains(normalized);
       final tokenHit =
-          tokens.isNotEmpty && tokens.every((token) => haystack.contains(token));
+          tokens.isNotEmpty &&
+          tokens.every((token) => haystack.contains(token));
       final cjk = _isCjk(normalized) && _containsInOrder(haystack, normalized);
       if (!exact && !tokenHit && !cjk) continue;
       hits.add(_toDomain(row));

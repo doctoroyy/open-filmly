@@ -26,6 +26,30 @@ class LibraryIndexProgress {
   final List<String> errors;
 }
 
+enum IntelligenceIndexState {
+  current,
+  missing,
+  stale,
+  unsupported,
+  unavailable,
+}
+
+class IntelligenceIndexAssessment {
+  const IntelligenceIndexAssessment({
+    required this.state,
+    required this.reason,
+  });
+
+  final IntelligenceIndexState state;
+  final String reason;
+
+  bool get needsRepair =>
+      state == IntelligenceIndexState.missing ||
+      state == IntelligenceIndexState.stale;
+
+  bool get canRepair => state != IntelligenceIndexState.unsupported;
+}
+
 /// Turns an ordinary media library into a searchable personal media graph by
 /// registering stable asset identities and ingesting already-available local
 /// subtitle sidecars. No cloud call is required.
@@ -95,29 +119,122 @@ class LibraryIntelligenceIndexer {
     await assets.upsert(
       identity: identity,
       mediaId: media.id,
-      status: 'indexed',
+      status: 'indexing',
     );
 
-    final existing = await transcripts.getByAsset(identity.identityKey);
-    var segmentCount = existing.length;
-    if (segmentCount == 0) {
-      final sidecars = await ExternalSubtitleFinder.findFor(path);
-      if (sidecars.isEmpty) {
-        await contentSegments.rebuildFromTranscripts(identity.identityKey);
-        await embeddings.rebuildFromTranscripts(identity.identityKey);
-        return 0;
+    try {
+      final existing = await transcripts.getByAsset(identity.identityKey);
+      var segmentCount = existing.length;
+      if (segmentCount == 0) {
+        final sidecars = await ExternalSubtitleFinder.findFor(path);
+        if (sidecars.isEmpty) {
+          await contentSegments.rebuildFromTranscripts(identity.identityKey);
+          await embeddings.rebuildFromTranscripts(identity.identityKey);
+          await assets.upsert(
+            identity: identity,
+            mediaId: media.id,
+            status: 'indexed',
+          );
+          return 0;
+        }
+        final preferred = sidecars.first;
+        segmentCount = await ingest.ingestFile(
+          assetId: identity.identityKey,
+          path: preferred.path,
+          language: preferred.languageHint ?? '',
+        );
       }
-      final preferred = sidecars.first;
-      segmentCount = await ingest.ingestFile(
-        assetId: identity.identityKey,
-        path: preferred.path,
-        language: preferred.languageHint ?? '',
+
+      await contentSegments.rebuildFromTranscripts(identity.identityKey);
+      await embeddings.rebuildFromTranscripts(identity.identityKey);
+      await assets.upsert(
+        identity: identity,
+        mediaId: media.id,
+        status: 'indexed',
+      );
+      return segmentCount;
+    } catch (_) {
+      await assets.upsert(
+        identity: identity,
+        mediaId: media.id,
+        status: 'failed',
+      );
+      rethrow;
+    }
+  }
+
+  Future<IntelligenceIndexAssessment> assessMedia(Media media) async {
+    final path = _localPath(media);
+    if (path == null) {
+      return const IntelligenceIndexAssessment(
+        state: IntelligenceIndexState.unsupported,
+        reason: '网络来源暂不支持本机索引修复',
+      );
+    }
+    if (!await File(path).exists()) {
+      return const IntelligenceIndexAssessment(
+        state: IntelligenceIndexState.unavailable,
+        reason: '本地文件当前不可访问',
       );
     }
 
-    await contentSegments.rebuildFromTranscripts(identity.identityKey);
-    await embeddings.rebuildFromTranscripts(identity.identityKey);
-    return segmentCount;
+    try {
+      final identity = await MediaIdentityService.fromFile(
+        path: path,
+        fileHash: media.fileHash,
+      );
+      final asset = await assets.getById(identity.identityKey);
+      if (asset == null) {
+        return const IntelligenceIndexAssessment(
+          state: IntelligenceIndexState.missing,
+          reason: '尚未建立当前文件版本的 AI 索引',
+        );
+      }
+      if (asset.status != 'indexed') {
+        return IntelligenceIndexAssessment(
+          state: IntelligenceIndexState.stale,
+          reason: '索引状态为 ${asset.status}，需要重新建立',
+        );
+      }
+
+      final transcriptCount = (await transcripts.getByAsset(asset.id)).length;
+      final contentCount = await contentSegments.countByAsset(asset.id);
+      final embeddingCount = await embeddings.countByAsset(asset.id);
+      if (transcriptCount == 0) {
+        final sidecars = await ExternalSubtitleFinder.findFor(path);
+        if (sidecars.isNotEmpty) {
+          return const IntelligenceIndexAssessment(
+            state: IntelligenceIndexState.stale,
+            reason: '发现字幕旁车，但对白索引为空',
+          );
+        }
+        if (contentCount > 0 || embeddingCount > 0) {
+          return const IntelligenceIndexAssessment(
+            state: IntelligenceIndexState.stale,
+            reason: '存在没有对白来源的派生索引',
+          );
+        }
+      } else if (contentCount == 0 || embeddingCount < transcriptCount) {
+        return IntelligenceIndexAssessment(
+          state: IntelligenceIndexState.stale,
+          reason:
+              '对白 $transcriptCount 段，场景 $contentCount 段，'
+              '向量 $embeddingCount 段，派生索引不完整',
+        );
+      }
+
+      return IntelligenceIndexAssessment(
+        state: IntelligenceIndexState.current,
+        reason: transcriptCount == 0
+            ? '当前文件已登记，暂未发现可索引字幕'
+            : '索引完整，共 $transcriptCount 段对白',
+      );
+    } catch (_) {
+      return const IntelligenceIndexAssessment(
+        state: IntelligenceIndexState.unavailable,
+        reason: '检查索引时发生本地读取错误',
+      );
+    }
   }
 
   Future<Map<String, int>> statusCounts() async {

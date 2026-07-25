@@ -13,6 +13,7 @@ part 'intelligence_database.g.dart';
     TranscriptSegments,
     ContentSegments,
     EmbeddingItems,
+    MediaTechnicalProfiles,
     WatchEvents,
     AgentRuns,
     SmartCollections,
@@ -27,7 +28,7 @@ class IntelligenceDatabase extends _$IntelligenceDatabase {
   IntelligenceDatabase.inMemory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -69,6 +70,53 @@ class IntelligenceDatabase extends _$IntelligenceDatabase {
         await m.createTable(agentConversations);
         await m.createTable(agentConversationMessages);
         await _createConversationIndexes();
+      }
+      // Upgrades from v1-v3 create the current message table above, including
+      // resultsJson. Only an existing v4 table needs the additive column.
+      if (from >= 4 && from < 5) {
+        await m.addColumn(
+          agentConversationMessages,
+          agentConversationMessages.resultsJson,
+        );
+      }
+      if (from < 6) {
+        await m.createTable(mediaTechnicalProfiles);
+      }
+      // A pre-v6 database creates the current table above. Only an existing
+      // v6 profile table needs the additive probe-v2 columns.
+      if (from >= 6 && from < 7) {
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.probeVersion,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.videoProfile,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.videoLevel,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.colorPrimaries,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.colorSpace,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.bitRate,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.frameRate,
+        );
+        await m.addColumn(
+          mediaTechnicalProfiles,
+          mediaTechnicalProfiles.attachmentsJson,
+        );
       }
     },
   );

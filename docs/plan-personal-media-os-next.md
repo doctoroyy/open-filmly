@@ -176,11 +176,17 @@ Existing: `tool/ai_worker/main.py` + `AiWorkerClient` protocol.
 
 | PR | Work | Exit criteria |
 | --- | --- | --- |
-| E1 | Tool: `index_library` / `get_intelligence_status` | Agent can diagnose “why no scene hits” |
-| E2 | Smart collection edit/delete in UI; pin to home shelf | Collections feel first-class |
-| E3 | Batch subtitle plan uses real Worker generator end-to-end | Undo deletes generated artifacts only |
-| E4 | Conversation → open media / play scene deep links in answers | Citations become actions |
-| E5 | Rate-limit + cost guard for Gemini tool loops | No runaway multi-call turns |
+| E1 | Persisted action rows for media, issues, resume points, and scenes | Every grounded result has a visible `View` / `Play` outcome after restart |
+| E2 | Unified read-only Library Doctor | Metadata, subtitles, duplicates, quality, path, and index findings in one report |
+| E3 | Repair plans with post-run verification | Preview → confirm → execute → re-check; no silent claim of success |
+| E4 | Smart collection edit/delete in UI; pin to home shelf | Collections feel first-class |
+| E5 | Batch subtitle plan uses real Worker generator end-to-end | Undo deletes generated artifacts only |
+| E6 | Rate-limit + cost guard for Gemini tool loops | No runaway multi-call turns |
+
+The detailed task and safety model lives in
+[`plan-practical-media-agent.md`](plan-practical-media-agent.md). Operational
+library jobs now precede deeper visual indexing because they solve more common
+problems with evidence the current library already contains.
 
 ---
 

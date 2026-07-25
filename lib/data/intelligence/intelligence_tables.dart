@@ -89,6 +89,38 @@ class EmbeddingItems extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
+@DataClassName('MediaTechnicalProfileRow')
+class MediaTechnicalProfiles extends Table {
+  TextColumn get id => text()();
+  TextColumn get assetId => text()();
+  TextColumn get mediaId => text().nullable()();
+  TextColumn get status => text().withDefault(const Constant('succeeded'))();
+  IntColumn get probeVersion => integer().withDefault(const Constant(1))();
+  TextColumn get container => text().nullable()();
+  IntColumn get durationMs => integer().nullable()();
+  TextColumn get videoCodec => text().nullable()();
+  TextColumn get videoProfile => text().nullable()();
+  IntColumn get videoLevel => integer().nullable()();
+  IntColumn get width => integer().nullable()();
+  IntColumn get height => integer().nullable()();
+  TextColumn get pixelFormat => text().nullable()();
+  TextColumn get colorTransfer => text().nullable()();
+  TextColumn get colorPrimaries => text().nullable()();
+  TextColumn get colorSpace => text().nullable()();
+  IntColumn get bitDepth => integer().nullable()();
+  IntColumn get bitRate => integer().nullable()();
+  RealColumn get frameRate => real().nullable()();
+  TextColumn get audioTracksJson => text().withDefault(const Constant('[]'))();
+  TextColumn get subtitleTracksJson =>
+      text().withDefault(const Constant('[]'))();
+  TextColumn get attachmentsJson => text().withDefault(const Constant('[]'))();
+  TextColumn get error => text().nullable()();
+  TextColumn get probedAt => text()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
 @DataClassName('WatchEventRow')
 class WatchEvents extends Table {
   TextColumn get id => text()();
@@ -150,6 +182,7 @@ class AgentConversationMessages extends Table {
   TextColumn get role => text()();
   TextColumn get content => text()();
   TextColumn get toolsJson => text().nullable()();
+  TextColumn get resultsJson => text().nullable()();
   TextColumn get planId => text().nullable()();
   TextColumn get status => text().withDefault(const Constant('complete'))();
   TextColumn get createdAt => text()();

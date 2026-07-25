@@ -3266,6 +3266,1346 @@ class EmbeddingItemsCompanion extends UpdateCompanion<EmbeddingItemRow> {
   }
 }
 
+class $MediaTechnicalProfilesTable extends MediaTechnicalProfiles
+    with TableInfo<$MediaTechnicalProfilesTable, MediaTechnicalProfileRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $MediaTechnicalProfilesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _assetIdMeta = const VerificationMeta(
+    'assetId',
+  );
+  @override
+  late final GeneratedColumn<String> assetId = GeneratedColumn<String>(
+    'asset_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _mediaIdMeta = const VerificationMeta(
+    'mediaId',
+  );
+  @override
+  late final GeneratedColumn<String> mediaId = GeneratedColumn<String>(
+    'media_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('succeeded'),
+  );
+  static const VerificationMeta _probeVersionMeta = const VerificationMeta(
+    'probeVersion',
+  );
+  @override
+  late final GeneratedColumn<int> probeVersion = GeneratedColumn<int>(
+    'probe_version',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _containerMeta = const VerificationMeta(
+    'container',
+  );
+  @override
+  late final GeneratedColumn<String> container = GeneratedColumn<String>(
+    'container',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _durationMsMeta = const VerificationMeta(
+    'durationMs',
+  );
+  @override
+  late final GeneratedColumn<int> durationMs = GeneratedColumn<int>(
+    'duration_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _videoCodecMeta = const VerificationMeta(
+    'videoCodec',
+  );
+  @override
+  late final GeneratedColumn<String> videoCodec = GeneratedColumn<String>(
+    'video_codec',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _videoProfileMeta = const VerificationMeta(
+    'videoProfile',
+  );
+  @override
+  late final GeneratedColumn<String> videoProfile = GeneratedColumn<String>(
+    'video_profile',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _videoLevelMeta = const VerificationMeta(
+    'videoLevel',
+  );
+  @override
+  late final GeneratedColumn<int> videoLevel = GeneratedColumn<int>(
+    'video_level',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _widthMeta = const VerificationMeta('width');
+  @override
+  late final GeneratedColumn<int> width = GeneratedColumn<int>(
+    'width',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _heightMeta = const VerificationMeta('height');
+  @override
+  late final GeneratedColumn<int> height = GeneratedColumn<int>(
+    'height',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _pixelFormatMeta = const VerificationMeta(
+    'pixelFormat',
+  );
+  @override
+  late final GeneratedColumn<String> pixelFormat = GeneratedColumn<String>(
+    'pixel_format',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _colorTransferMeta = const VerificationMeta(
+    'colorTransfer',
+  );
+  @override
+  late final GeneratedColumn<String> colorTransfer = GeneratedColumn<String>(
+    'color_transfer',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _colorPrimariesMeta = const VerificationMeta(
+    'colorPrimaries',
+  );
+  @override
+  late final GeneratedColumn<String> colorPrimaries = GeneratedColumn<String>(
+    'color_primaries',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _colorSpaceMeta = const VerificationMeta(
+    'colorSpace',
+  );
+  @override
+  late final GeneratedColumn<String> colorSpace = GeneratedColumn<String>(
+    'color_space',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _bitDepthMeta = const VerificationMeta(
+    'bitDepth',
+  );
+  @override
+  late final GeneratedColumn<int> bitDepth = GeneratedColumn<int>(
+    'bit_depth',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _bitRateMeta = const VerificationMeta(
+    'bitRate',
+  );
+  @override
+  late final GeneratedColumn<int> bitRate = GeneratedColumn<int>(
+    'bit_rate',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _frameRateMeta = const VerificationMeta(
+    'frameRate',
+  );
+  @override
+  late final GeneratedColumn<double> frameRate = GeneratedColumn<double>(
+    'frame_rate',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _audioTracksJsonMeta = const VerificationMeta(
+    'audioTracksJson',
+  );
+  @override
+  late final GeneratedColumn<String> audioTracksJson = GeneratedColumn<String>(
+    'audio_tracks_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _subtitleTracksJsonMeta =
+      const VerificationMeta('subtitleTracksJson');
+  @override
+  late final GeneratedColumn<String> subtitleTracksJson =
+      GeneratedColumn<String>(
+        'subtitle_tracks_json',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant('[]'),
+      );
+  static const VerificationMeta _attachmentsJsonMeta = const VerificationMeta(
+    'attachmentsJson',
+  );
+  @override
+  late final GeneratedColumn<String> attachmentsJson = GeneratedColumn<String>(
+    'attachments_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _errorMeta = const VerificationMeta('error');
+  @override
+  late final GeneratedColumn<String> error = GeneratedColumn<String>(
+    'error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _probedAtMeta = const VerificationMeta(
+    'probedAt',
+  );
+  @override
+  late final GeneratedColumn<String> probedAt = GeneratedColumn<String>(
+    'probed_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    assetId,
+    mediaId,
+    status,
+    probeVersion,
+    container,
+    durationMs,
+    videoCodec,
+    videoProfile,
+    videoLevel,
+    width,
+    height,
+    pixelFormat,
+    colorTransfer,
+    colorPrimaries,
+    colorSpace,
+    bitDepth,
+    bitRate,
+    frameRate,
+    audioTracksJson,
+    subtitleTracksJson,
+    attachmentsJson,
+    error,
+    probedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'media_technical_profiles';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<MediaTechnicalProfileRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('asset_id')) {
+      context.handle(
+        _assetIdMeta,
+        assetId.isAcceptableOrUnknown(data['asset_id']!, _assetIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_assetIdMeta);
+    }
+    if (data.containsKey('media_id')) {
+      context.handle(
+        _mediaIdMeta,
+        mediaId.isAcceptableOrUnknown(data['media_id']!, _mediaIdMeta),
+      );
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('probe_version')) {
+      context.handle(
+        _probeVersionMeta,
+        probeVersion.isAcceptableOrUnknown(
+          data['probe_version']!,
+          _probeVersionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('container')) {
+      context.handle(
+        _containerMeta,
+        container.isAcceptableOrUnknown(data['container']!, _containerMeta),
+      );
+    }
+    if (data.containsKey('duration_ms')) {
+      context.handle(
+        _durationMsMeta,
+        durationMs.isAcceptableOrUnknown(data['duration_ms']!, _durationMsMeta),
+      );
+    }
+    if (data.containsKey('video_codec')) {
+      context.handle(
+        _videoCodecMeta,
+        videoCodec.isAcceptableOrUnknown(data['video_codec']!, _videoCodecMeta),
+      );
+    }
+    if (data.containsKey('video_profile')) {
+      context.handle(
+        _videoProfileMeta,
+        videoProfile.isAcceptableOrUnknown(
+          data['video_profile']!,
+          _videoProfileMeta,
+        ),
+      );
+    }
+    if (data.containsKey('video_level')) {
+      context.handle(
+        _videoLevelMeta,
+        videoLevel.isAcceptableOrUnknown(data['video_level']!, _videoLevelMeta),
+      );
+    }
+    if (data.containsKey('width')) {
+      context.handle(
+        _widthMeta,
+        width.isAcceptableOrUnknown(data['width']!, _widthMeta),
+      );
+    }
+    if (data.containsKey('height')) {
+      context.handle(
+        _heightMeta,
+        height.isAcceptableOrUnknown(data['height']!, _heightMeta),
+      );
+    }
+    if (data.containsKey('pixel_format')) {
+      context.handle(
+        _pixelFormatMeta,
+        pixelFormat.isAcceptableOrUnknown(
+          data['pixel_format']!,
+          _pixelFormatMeta,
+        ),
+      );
+    }
+    if (data.containsKey('color_transfer')) {
+      context.handle(
+        _colorTransferMeta,
+        colorTransfer.isAcceptableOrUnknown(
+          data['color_transfer']!,
+          _colorTransferMeta,
+        ),
+      );
+    }
+    if (data.containsKey('color_primaries')) {
+      context.handle(
+        _colorPrimariesMeta,
+        colorPrimaries.isAcceptableOrUnknown(
+          data['color_primaries']!,
+          _colorPrimariesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('color_space')) {
+      context.handle(
+        _colorSpaceMeta,
+        colorSpace.isAcceptableOrUnknown(data['color_space']!, _colorSpaceMeta),
+      );
+    }
+    if (data.containsKey('bit_depth')) {
+      context.handle(
+        _bitDepthMeta,
+        bitDepth.isAcceptableOrUnknown(data['bit_depth']!, _bitDepthMeta),
+      );
+    }
+    if (data.containsKey('bit_rate')) {
+      context.handle(
+        _bitRateMeta,
+        bitRate.isAcceptableOrUnknown(data['bit_rate']!, _bitRateMeta),
+      );
+    }
+    if (data.containsKey('frame_rate')) {
+      context.handle(
+        _frameRateMeta,
+        frameRate.isAcceptableOrUnknown(data['frame_rate']!, _frameRateMeta),
+      );
+    }
+    if (data.containsKey('audio_tracks_json')) {
+      context.handle(
+        _audioTracksJsonMeta,
+        audioTracksJson.isAcceptableOrUnknown(
+          data['audio_tracks_json']!,
+          _audioTracksJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('subtitle_tracks_json')) {
+      context.handle(
+        _subtitleTracksJsonMeta,
+        subtitleTracksJson.isAcceptableOrUnknown(
+          data['subtitle_tracks_json']!,
+          _subtitleTracksJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('attachments_json')) {
+      context.handle(
+        _attachmentsJsonMeta,
+        attachmentsJson.isAcceptableOrUnknown(
+          data['attachments_json']!,
+          _attachmentsJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('error')) {
+      context.handle(
+        _errorMeta,
+        error.isAcceptableOrUnknown(data['error']!, _errorMeta),
+      );
+    }
+    if (data.containsKey('probed_at')) {
+      context.handle(
+        _probedAtMeta,
+        probedAt.isAcceptableOrUnknown(data['probed_at']!, _probedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_probedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  MediaTechnicalProfileRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return MediaTechnicalProfileRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      assetId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}asset_id'],
+      )!,
+      mediaId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}media_id'],
+      ),
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      probeVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}probe_version'],
+      )!,
+      container: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}container'],
+      ),
+      durationMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}duration_ms'],
+      ),
+      videoCodec: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}video_codec'],
+      ),
+      videoProfile: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}video_profile'],
+      ),
+      videoLevel: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}video_level'],
+      ),
+      width: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}width'],
+      ),
+      height: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}height'],
+      ),
+      pixelFormat: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}pixel_format'],
+      ),
+      colorTransfer: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}color_transfer'],
+      ),
+      colorPrimaries: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}color_primaries'],
+      ),
+      colorSpace: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}color_space'],
+      ),
+      bitDepth: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}bit_depth'],
+      ),
+      bitRate: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}bit_rate'],
+      ),
+      frameRate: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}frame_rate'],
+      ),
+      audioTracksJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}audio_tracks_json'],
+      )!,
+      subtitleTracksJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}subtitle_tracks_json'],
+      )!,
+      attachmentsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachments_json'],
+      )!,
+      error: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}error'],
+      ),
+      probedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}probed_at'],
+      )!,
+    );
+  }
+
+  @override
+  $MediaTechnicalProfilesTable createAlias(String alias) {
+    return $MediaTechnicalProfilesTable(attachedDatabase, alias);
+  }
+}
+
+class MediaTechnicalProfileRow extends DataClass
+    implements Insertable<MediaTechnicalProfileRow> {
+  final String id;
+  final String assetId;
+  final String? mediaId;
+  final String status;
+  final int probeVersion;
+  final String? container;
+  final int? durationMs;
+  final String? videoCodec;
+  final String? videoProfile;
+  final int? videoLevel;
+  final int? width;
+  final int? height;
+  final String? pixelFormat;
+  final String? colorTransfer;
+  final String? colorPrimaries;
+  final String? colorSpace;
+  final int? bitDepth;
+  final int? bitRate;
+  final double? frameRate;
+  final String audioTracksJson;
+  final String subtitleTracksJson;
+  final String attachmentsJson;
+  final String? error;
+  final String probedAt;
+  const MediaTechnicalProfileRow({
+    required this.id,
+    required this.assetId,
+    this.mediaId,
+    required this.status,
+    required this.probeVersion,
+    this.container,
+    this.durationMs,
+    this.videoCodec,
+    this.videoProfile,
+    this.videoLevel,
+    this.width,
+    this.height,
+    this.pixelFormat,
+    this.colorTransfer,
+    this.colorPrimaries,
+    this.colorSpace,
+    this.bitDepth,
+    this.bitRate,
+    this.frameRate,
+    required this.audioTracksJson,
+    required this.subtitleTracksJson,
+    required this.attachmentsJson,
+    this.error,
+    required this.probedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['asset_id'] = Variable<String>(assetId);
+    if (!nullToAbsent || mediaId != null) {
+      map['media_id'] = Variable<String>(mediaId);
+    }
+    map['status'] = Variable<String>(status);
+    map['probe_version'] = Variable<int>(probeVersion);
+    if (!nullToAbsent || container != null) {
+      map['container'] = Variable<String>(container);
+    }
+    if (!nullToAbsent || durationMs != null) {
+      map['duration_ms'] = Variable<int>(durationMs);
+    }
+    if (!nullToAbsent || videoCodec != null) {
+      map['video_codec'] = Variable<String>(videoCodec);
+    }
+    if (!nullToAbsent || videoProfile != null) {
+      map['video_profile'] = Variable<String>(videoProfile);
+    }
+    if (!nullToAbsent || videoLevel != null) {
+      map['video_level'] = Variable<int>(videoLevel);
+    }
+    if (!nullToAbsent || width != null) {
+      map['width'] = Variable<int>(width);
+    }
+    if (!nullToAbsent || height != null) {
+      map['height'] = Variable<int>(height);
+    }
+    if (!nullToAbsent || pixelFormat != null) {
+      map['pixel_format'] = Variable<String>(pixelFormat);
+    }
+    if (!nullToAbsent || colorTransfer != null) {
+      map['color_transfer'] = Variable<String>(colorTransfer);
+    }
+    if (!nullToAbsent || colorPrimaries != null) {
+      map['color_primaries'] = Variable<String>(colorPrimaries);
+    }
+    if (!nullToAbsent || colorSpace != null) {
+      map['color_space'] = Variable<String>(colorSpace);
+    }
+    if (!nullToAbsent || bitDepth != null) {
+      map['bit_depth'] = Variable<int>(bitDepth);
+    }
+    if (!nullToAbsent || bitRate != null) {
+      map['bit_rate'] = Variable<int>(bitRate);
+    }
+    if (!nullToAbsent || frameRate != null) {
+      map['frame_rate'] = Variable<double>(frameRate);
+    }
+    map['audio_tracks_json'] = Variable<String>(audioTracksJson);
+    map['subtitle_tracks_json'] = Variable<String>(subtitleTracksJson);
+    map['attachments_json'] = Variable<String>(attachmentsJson);
+    if (!nullToAbsent || error != null) {
+      map['error'] = Variable<String>(error);
+    }
+    map['probed_at'] = Variable<String>(probedAt);
+    return map;
+  }
+
+  MediaTechnicalProfilesCompanion toCompanion(bool nullToAbsent) {
+    return MediaTechnicalProfilesCompanion(
+      id: Value(id),
+      assetId: Value(assetId),
+      mediaId: mediaId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(mediaId),
+      status: Value(status),
+      probeVersion: Value(probeVersion),
+      container: container == null && nullToAbsent
+          ? const Value.absent()
+          : Value(container),
+      durationMs: durationMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(durationMs),
+      videoCodec: videoCodec == null && nullToAbsent
+          ? const Value.absent()
+          : Value(videoCodec),
+      videoProfile: videoProfile == null && nullToAbsent
+          ? const Value.absent()
+          : Value(videoProfile),
+      videoLevel: videoLevel == null && nullToAbsent
+          ? const Value.absent()
+          : Value(videoLevel),
+      width: width == null && nullToAbsent
+          ? const Value.absent()
+          : Value(width),
+      height: height == null && nullToAbsent
+          ? const Value.absent()
+          : Value(height),
+      pixelFormat: pixelFormat == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pixelFormat),
+      colorTransfer: colorTransfer == null && nullToAbsent
+          ? const Value.absent()
+          : Value(colorTransfer),
+      colorPrimaries: colorPrimaries == null && nullToAbsent
+          ? const Value.absent()
+          : Value(colorPrimaries),
+      colorSpace: colorSpace == null && nullToAbsent
+          ? const Value.absent()
+          : Value(colorSpace),
+      bitDepth: bitDepth == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bitDepth),
+      bitRate: bitRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bitRate),
+      frameRate: frameRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(frameRate),
+      audioTracksJson: Value(audioTracksJson),
+      subtitleTracksJson: Value(subtitleTracksJson),
+      attachmentsJson: Value(attachmentsJson),
+      error: error == null && nullToAbsent
+          ? const Value.absent()
+          : Value(error),
+      probedAt: Value(probedAt),
+    );
+  }
+
+  factory MediaTechnicalProfileRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return MediaTechnicalProfileRow(
+      id: serializer.fromJson<String>(json['id']),
+      assetId: serializer.fromJson<String>(json['assetId']),
+      mediaId: serializer.fromJson<String?>(json['mediaId']),
+      status: serializer.fromJson<String>(json['status']),
+      probeVersion: serializer.fromJson<int>(json['probeVersion']),
+      container: serializer.fromJson<String?>(json['container']),
+      durationMs: serializer.fromJson<int?>(json['durationMs']),
+      videoCodec: serializer.fromJson<String?>(json['videoCodec']),
+      videoProfile: serializer.fromJson<String?>(json['videoProfile']),
+      videoLevel: serializer.fromJson<int?>(json['videoLevel']),
+      width: serializer.fromJson<int?>(json['width']),
+      height: serializer.fromJson<int?>(json['height']),
+      pixelFormat: serializer.fromJson<String?>(json['pixelFormat']),
+      colorTransfer: serializer.fromJson<String?>(json['colorTransfer']),
+      colorPrimaries: serializer.fromJson<String?>(json['colorPrimaries']),
+      colorSpace: serializer.fromJson<String?>(json['colorSpace']),
+      bitDepth: serializer.fromJson<int?>(json['bitDepth']),
+      bitRate: serializer.fromJson<int?>(json['bitRate']),
+      frameRate: serializer.fromJson<double?>(json['frameRate']),
+      audioTracksJson: serializer.fromJson<String>(json['audioTracksJson']),
+      subtitleTracksJson: serializer.fromJson<String>(
+        json['subtitleTracksJson'],
+      ),
+      attachmentsJson: serializer.fromJson<String>(json['attachmentsJson']),
+      error: serializer.fromJson<String?>(json['error']),
+      probedAt: serializer.fromJson<String>(json['probedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'assetId': serializer.toJson<String>(assetId),
+      'mediaId': serializer.toJson<String?>(mediaId),
+      'status': serializer.toJson<String>(status),
+      'probeVersion': serializer.toJson<int>(probeVersion),
+      'container': serializer.toJson<String?>(container),
+      'durationMs': serializer.toJson<int?>(durationMs),
+      'videoCodec': serializer.toJson<String?>(videoCodec),
+      'videoProfile': serializer.toJson<String?>(videoProfile),
+      'videoLevel': serializer.toJson<int?>(videoLevel),
+      'width': serializer.toJson<int?>(width),
+      'height': serializer.toJson<int?>(height),
+      'pixelFormat': serializer.toJson<String?>(pixelFormat),
+      'colorTransfer': serializer.toJson<String?>(colorTransfer),
+      'colorPrimaries': serializer.toJson<String?>(colorPrimaries),
+      'colorSpace': serializer.toJson<String?>(colorSpace),
+      'bitDepth': serializer.toJson<int?>(bitDepth),
+      'bitRate': serializer.toJson<int?>(bitRate),
+      'frameRate': serializer.toJson<double?>(frameRate),
+      'audioTracksJson': serializer.toJson<String>(audioTracksJson),
+      'subtitleTracksJson': serializer.toJson<String>(subtitleTracksJson),
+      'attachmentsJson': serializer.toJson<String>(attachmentsJson),
+      'error': serializer.toJson<String?>(error),
+      'probedAt': serializer.toJson<String>(probedAt),
+    };
+  }
+
+  MediaTechnicalProfileRow copyWith({
+    String? id,
+    String? assetId,
+    Value<String?> mediaId = const Value.absent(),
+    String? status,
+    int? probeVersion,
+    Value<String?> container = const Value.absent(),
+    Value<int?> durationMs = const Value.absent(),
+    Value<String?> videoCodec = const Value.absent(),
+    Value<String?> videoProfile = const Value.absent(),
+    Value<int?> videoLevel = const Value.absent(),
+    Value<int?> width = const Value.absent(),
+    Value<int?> height = const Value.absent(),
+    Value<String?> pixelFormat = const Value.absent(),
+    Value<String?> colorTransfer = const Value.absent(),
+    Value<String?> colorPrimaries = const Value.absent(),
+    Value<String?> colorSpace = const Value.absent(),
+    Value<int?> bitDepth = const Value.absent(),
+    Value<int?> bitRate = const Value.absent(),
+    Value<double?> frameRate = const Value.absent(),
+    String? audioTracksJson,
+    String? subtitleTracksJson,
+    String? attachmentsJson,
+    Value<String?> error = const Value.absent(),
+    String? probedAt,
+  }) => MediaTechnicalProfileRow(
+    id: id ?? this.id,
+    assetId: assetId ?? this.assetId,
+    mediaId: mediaId.present ? mediaId.value : this.mediaId,
+    status: status ?? this.status,
+    probeVersion: probeVersion ?? this.probeVersion,
+    container: container.present ? container.value : this.container,
+    durationMs: durationMs.present ? durationMs.value : this.durationMs,
+    videoCodec: videoCodec.present ? videoCodec.value : this.videoCodec,
+    videoProfile: videoProfile.present ? videoProfile.value : this.videoProfile,
+    videoLevel: videoLevel.present ? videoLevel.value : this.videoLevel,
+    width: width.present ? width.value : this.width,
+    height: height.present ? height.value : this.height,
+    pixelFormat: pixelFormat.present ? pixelFormat.value : this.pixelFormat,
+    colorTransfer: colorTransfer.present
+        ? colorTransfer.value
+        : this.colorTransfer,
+    colorPrimaries: colorPrimaries.present
+        ? colorPrimaries.value
+        : this.colorPrimaries,
+    colorSpace: colorSpace.present ? colorSpace.value : this.colorSpace,
+    bitDepth: bitDepth.present ? bitDepth.value : this.bitDepth,
+    bitRate: bitRate.present ? bitRate.value : this.bitRate,
+    frameRate: frameRate.present ? frameRate.value : this.frameRate,
+    audioTracksJson: audioTracksJson ?? this.audioTracksJson,
+    subtitleTracksJson: subtitleTracksJson ?? this.subtitleTracksJson,
+    attachmentsJson: attachmentsJson ?? this.attachmentsJson,
+    error: error.present ? error.value : this.error,
+    probedAt: probedAt ?? this.probedAt,
+  );
+  MediaTechnicalProfileRow copyWithCompanion(
+    MediaTechnicalProfilesCompanion data,
+  ) {
+    return MediaTechnicalProfileRow(
+      id: data.id.present ? data.id.value : this.id,
+      assetId: data.assetId.present ? data.assetId.value : this.assetId,
+      mediaId: data.mediaId.present ? data.mediaId.value : this.mediaId,
+      status: data.status.present ? data.status.value : this.status,
+      probeVersion: data.probeVersion.present
+          ? data.probeVersion.value
+          : this.probeVersion,
+      container: data.container.present ? data.container.value : this.container,
+      durationMs: data.durationMs.present
+          ? data.durationMs.value
+          : this.durationMs,
+      videoCodec: data.videoCodec.present
+          ? data.videoCodec.value
+          : this.videoCodec,
+      videoProfile: data.videoProfile.present
+          ? data.videoProfile.value
+          : this.videoProfile,
+      videoLevel: data.videoLevel.present
+          ? data.videoLevel.value
+          : this.videoLevel,
+      width: data.width.present ? data.width.value : this.width,
+      height: data.height.present ? data.height.value : this.height,
+      pixelFormat: data.pixelFormat.present
+          ? data.pixelFormat.value
+          : this.pixelFormat,
+      colorTransfer: data.colorTransfer.present
+          ? data.colorTransfer.value
+          : this.colorTransfer,
+      colorPrimaries: data.colorPrimaries.present
+          ? data.colorPrimaries.value
+          : this.colorPrimaries,
+      colorSpace: data.colorSpace.present
+          ? data.colorSpace.value
+          : this.colorSpace,
+      bitDepth: data.bitDepth.present ? data.bitDepth.value : this.bitDepth,
+      bitRate: data.bitRate.present ? data.bitRate.value : this.bitRate,
+      frameRate: data.frameRate.present ? data.frameRate.value : this.frameRate,
+      audioTracksJson: data.audioTracksJson.present
+          ? data.audioTracksJson.value
+          : this.audioTracksJson,
+      subtitleTracksJson: data.subtitleTracksJson.present
+          ? data.subtitleTracksJson.value
+          : this.subtitleTracksJson,
+      attachmentsJson: data.attachmentsJson.present
+          ? data.attachmentsJson.value
+          : this.attachmentsJson,
+      error: data.error.present ? data.error.value : this.error,
+      probedAt: data.probedAt.present ? data.probedAt.value : this.probedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MediaTechnicalProfileRow(')
+          ..write('id: $id, ')
+          ..write('assetId: $assetId, ')
+          ..write('mediaId: $mediaId, ')
+          ..write('status: $status, ')
+          ..write('probeVersion: $probeVersion, ')
+          ..write('container: $container, ')
+          ..write('durationMs: $durationMs, ')
+          ..write('videoCodec: $videoCodec, ')
+          ..write('videoProfile: $videoProfile, ')
+          ..write('videoLevel: $videoLevel, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('pixelFormat: $pixelFormat, ')
+          ..write('colorTransfer: $colorTransfer, ')
+          ..write('colorPrimaries: $colorPrimaries, ')
+          ..write('colorSpace: $colorSpace, ')
+          ..write('bitDepth: $bitDepth, ')
+          ..write('bitRate: $bitRate, ')
+          ..write('frameRate: $frameRate, ')
+          ..write('audioTracksJson: $audioTracksJson, ')
+          ..write('subtitleTracksJson: $subtitleTracksJson, ')
+          ..write('attachmentsJson: $attachmentsJson, ')
+          ..write('error: $error, ')
+          ..write('probedAt: $probedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+    id,
+    assetId,
+    mediaId,
+    status,
+    probeVersion,
+    container,
+    durationMs,
+    videoCodec,
+    videoProfile,
+    videoLevel,
+    width,
+    height,
+    pixelFormat,
+    colorTransfer,
+    colorPrimaries,
+    colorSpace,
+    bitDepth,
+    bitRate,
+    frameRate,
+    audioTracksJson,
+    subtitleTracksJson,
+    attachmentsJson,
+    error,
+    probedAt,
+  ]);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is MediaTechnicalProfileRow &&
+          other.id == this.id &&
+          other.assetId == this.assetId &&
+          other.mediaId == this.mediaId &&
+          other.status == this.status &&
+          other.probeVersion == this.probeVersion &&
+          other.container == this.container &&
+          other.durationMs == this.durationMs &&
+          other.videoCodec == this.videoCodec &&
+          other.videoProfile == this.videoProfile &&
+          other.videoLevel == this.videoLevel &&
+          other.width == this.width &&
+          other.height == this.height &&
+          other.pixelFormat == this.pixelFormat &&
+          other.colorTransfer == this.colorTransfer &&
+          other.colorPrimaries == this.colorPrimaries &&
+          other.colorSpace == this.colorSpace &&
+          other.bitDepth == this.bitDepth &&
+          other.bitRate == this.bitRate &&
+          other.frameRate == this.frameRate &&
+          other.audioTracksJson == this.audioTracksJson &&
+          other.subtitleTracksJson == this.subtitleTracksJson &&
+          other.attachmentsJson == this.attachmentsJson &&
+          other.error == this.error &&
+          other.probedAt == this.probedAt);
+}
+
+class MediaTechnicalProfilesCompanion
+    extends UpdateCompanion<MediaTechnicalProfileRow> {
+  final Value<String> id;
+  final Value<String> assetId;
+  final Value<String?> mediaId;
+  final Value<String> status;
+  final Value<int> probeVersion;
+  final Value<String?> container;
+  final Value<int?> durationMs;
+  final Value<String?> videoCodec;
+  final Value<String?> videoProfile;
+  final Value<int?> videoLevel;
+  final Value<int?> width;
+  final Value<int?> height;
+  final Value<String?> pixelFormat;
+  final Value<String?> colorTransfer;
+  final Value<String?> colorPrimaries;
+  final Value<String?> colorSpace;
+  final Value<int?> bitDepth;
+  final Value<int?> bitRate;
+  final Value<double?> frameRate;
+  final Value<String> audioTracksJson;
+  final Value<String> subtitleTracksJson;
+  final Value<String> attachmentsJson;
+  final Value<String?> error;
+  final Value<String> probedAt;
+  final Value<int> rowid;
+  const MediaTechnicalProfilesCompanion({
+    this.id = const Value.absent(),
+    this.assetId = const Value.absent(),
+    this.mediaId = const Value.absent(),
+    this.status = const Value.absent(),
+    this.probeVersion = const Value.absent(),
+    this.container = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.videoCodec = const Value.absent(),
+    this.videoProfile = const Value.absent(),
+    this.videoLevel = const Value.absent(),
+    this.width = const Value.absent(),
+    this.height = const Value.absent(),
+    this.pixelFormat = const Value.absent(),
+    this.colorTransfer = const Value.absent(),
+    this.colorPrimaries = const Value.absent(),
+    this.colorSpace = const Value.absent(),
+    this.bitDepth = const Value.absent(),
+    this.bitRate = const Value.absent(),
+    this.frameRate = const Value.absent(),
+    this.audioTracksJson = const Value.absent(),
+    this.subtitleTracksJson = const Value.absent(),
+    this.attachmentsJson = const Value.absent(),
+    this.error = const Value.absent(),
+    this.probedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  MediaTechnicalProfilesCompanion.insert({
+    required String id,
+    required String assetId,
+    this.mediaId = const Value.absent(),
+    this.status = const Value.absent(),
+    this.probeVersion = const Value.absent(),
+    this.container = const Value.absent(),
+    this.durationMs = const Value.absent(),
+    this.videoCodec = const Value.absent(),
+    this.videoProfile = const Value.absent(),
+    this.videoLevel = const Value.absent(),
+    this.width = const Value.absent(),
+    this.height = const Value.absent(),
+    this.pixelFormat = const Value.absent(),
+    this.colorTransfer = const Value.absent(),
+    this.colorPrimaries = const Value.absent(),
+    this.colorSpace = const Value.absent(),
+    this.bitDepth = const Value.absent(),
+    this.bitRate = const Value.absent(),
+    this.frameRate = const Value.absent(),
+    this.audioTracksJson = const Value.absent(),
+    this.subtitleTracksJson = const Value.absent(),
+    this.attachmentsJson = const Value.absent(),
+    this.error = const Value.absent(),
+    required String probedAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       assetId = Value(assetId),
+       probedAt = Value(probedAt);
+  static Insertable<MediaTechnicalProfileRow> custom({
+    Expression<String>? id,
+    Expression<String>? assetId,
+    Expression<String>? mediaId,
+    Expression<String>? status,
+    Expression<int>? probeVersion,
+    Expression<String>? container,
+    Expression<int>? durationMs,
+    Expression<String>? videoCodec,
+    Expression<String>? videoProfile,
+    Expression<int>? videoLevel,
+    Expression<int>? width,
+    Expression<int>? height,
+    Expression<String>? pixelFormat,
+    Expression<String>? colorTransfer,
+    Expression<String>? colorPrimaries,
+    Expression<String>? colorSpace,
+    Expression<int>? bitDepth,
+    Expression<int>? bitRate,
+    Expression<double>? frameRate,
+    Expression<String>? audioTracksJson,
+    Expression<String>? subtitleTracksJson,
+    Expression<String>? attachmentsJson,
+    Expression<String>? error,
+    Expression<String>? probedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (assetId != null) 'asset_id': assetId,
+      if (mediaId != null) 'media_id': mediaId,
+      if (status != null) 'status': status,
+      if (probeVersion != null) 'probe_version': probeVersion,
+      if (container != null) 'container': container,
+      if (durationMs != null) 'duration_ms': durationMs,
+      if (videoCodec != null) 'video_codec': videoCodec,
+      if (videoProfile != null) 'video_profile': videoProfile,
+      if (videoLevel != null) 'video_level': videoLevel,
+      if (width != null) 'width': width,
+      if (height != null) 'height': height,
+      if (pixelFormat != null) 'pixel_format': pixelFormat,
+      if (colorTransfer != null) 'color_transfer': colorTransfer,
+      if (colorPrimaries != null) 'color_primaries': colorPrimaries,
+      if (colorSpace != null) 'color_space': colorSpace,
+      if (bitDepth != null) 'bit_depth': bitDepth,
+      if (bitRate != null) 'bit_rate': bitRate,
+      if (frameRate != null) 'frame_rate': frameRate,
+      if (audioTracksJson != null) 'audio_tracks_json': audioTracksJson,
+      if (subtitleTracksJson != null)
+        'subtitle_tracks_json': subtitleTracksJson,
+      if (attachmentsJson != null) 'attachments_json': attachmentsJson,
+      if (error != null) 'error': error,
+      if (probedAt != null) 'probed_at': probedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  MediaTechnicalProfilesCompanion copyWith({
+    Value<String>? id,
+    Value<String>? assetId,
+    Value<String?>? mediaId,
+    Value<String>? status,
+    Value<int>? probeVersion,
+    Value<String?>? container,
+    Value<int?>? durationMs,
+    Value<String?>? videoCodec,
+    Value<String?>? videoProfile,
+    Value<int?>? videoLevel,
+    Value<int?>? width,
+    Value<int?>? height,
+    Value<String?>? pixelFormat,
+    Value<String?>? colorTransfer,
+    Value<String?>? colorPrimaries,
+    Value<String?>? colorSpace,
+    Value<int?>? bitDepth,
+    Value<int?>? bitRate,
+    Value<double?>? frameRate,
+    Value<String>? audioTracksJson,
+    Value<String>? subtitleTracksJson,
+    Value<String>? attachmentsJson,
+    Value<String?>? error,
+    Value<String>? probedAt,
+    Value<int>? rowid,
+  }) {
+    return MediaTechnicalProfilesCompanion(
+      id: id ?? this.id,
+      assetId: assetId ?? this.assetId,
+      mediaId: mediaId ?? this.mediaId,
+      status: status ?? this.status,
+      probeVersion: probeVersion ?? this.probeVersion,
+      container: container ?? this.container,
+      durationMs: durationMs ?? this.durationMs,
+      videoCodec: videoCodec ?? this.videoCodec,
+      videoProfile: videoProfile ?? this.videoProfile,
+      videoLevel: videoLevel ?? this.videoLevel,
+      width: width ?? this.width,
+      height: height ?? this.height,
+      pixelFormat: pixelFormat ?? this.pixelFormat,
+      colorTransfer: colorTransfer ?? this.colorTransfer,
+      colorPrimaries: colorPrimaries ?? this.colorPrimaries,
+      colorSpace: colorSpace ?? this.colorSpace,
+      bitDepth: bitDepth ?? this.bitDepth,
+      bitRate: bitRate ?? this.bitRate,
+      frameRate: frameRate ?? this.frameRate,
+      audioTracksJson: audioTracksJson ?? this.audioTracksJson,
+      subtitleTracksJson: subtitleTracksJson ?? this.subtitleTracksJson,
+      attachmentsJson: attachmentsJson ?? this.attachmentsJson,
+      error: error ?? this.error,
+      probedAt: probedAt ?? this.probedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (assetId.present) {
+      map['asset_id'] = Variable<String>(assetId.value);
+    }
+    if (mediaId.present) {
+      map['media_id'] = Variable<String>(mediaId.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (probeVersion.present) {
+      map['probe_version'] = Variable<int>(probeVersion.value);
+    }
+    if (container.present) {
+      map['container'] = Variable<String>(container.value);
+    }
+    if (durationMs.present) {
+      map['duration_ms'] = Variable<int>(durationMs.value);
+    }
+    if (videoCodec.present) {
+      map['video_codec'] = Variable<String>(videoCodec.value);
+    }
+    if (videoProfile.present) {
+      map['video_profile'] = Variable<String>(videoProfile.value);
+    }
+    if (videoLevel.present) {
+      map['video_level'] = Variable<int>(videoLevel.value);
+    }
+    if (width.present) {
+      map['width'] = Variable<int>(width.value);
+    }
+    if (height.present) {
+      map['height'] = Variable<int>(height.value);
+    }
+    if (pixelFormat.present) {
+      map['pixel_format'] = Variable<String>(pixelFormat.value);
+    }
+    if (colorTransfer.present) {
+      map['color_transfer'] = Variable<String>(colorTransfer.value);
+    }
+    if (colorPrimaries.present) {
+      map['color_primaries'] = Variable<String>(colorPrimaries.value);
+    }
+    if (colorSpace.present) {
+      map['color_space'] = Variable<String>(colorSpace.value);
+    }
+    if (bitDepth.present) {
+      map['bit_depth'] = Variable<int>(bitDepth.value);
+    }
+    if (bitRate.present) {
+      map['bit_rate'] = Variable<int>(bitRate.value);
+    }
+    if (frameRate.present) {
+      map['frame_rate'] = Variable<double>(frameRate.value);
+    }
+    if (audioTracksJson.present) {
+      map['audio_tracks_json'] = Variable<String>(audioTracksJson.value);
+    }
+    if (subtitleTracksJson.present) {
+      map['subtitle_tracks_json'] = Variable<String>(subtitleTracksJson.value);
+    }
+    if (attachmentsJson.present) {
+      map['attachments_json'] = Variable<String>(attachmentsJson.value);
+    }
+    if (error.present) {
+      map['error'] = Variable<String>(error.value);
+    }
+    if (probedAt.present) {
+      map['probed_at'] = Variable<String>(probedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MediaTechnicalProfilesCompanion(')
+          ..write('id: $id, ')
+          ..write('assetId: $assetId, ')
+          ..write('mediaId: $mediaId, ')
+          ..write('status: $status, ')
+          ..write('probeVersion: $probeVersion, ')
+          ..write('container: $container, ')
+          ..write('durationMs: $durationMs, ')
+          ..write('videoCodec: $videoCodec, ')
+          ..write('videoProfile: $videoProfile, ')
+          ..write('videoLevel: $videoLevel, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('pixelFormat: $pixelFormat, ')
+          ..write('colorTransfer: $colorTransfer, ')
+          ..write('colorPrimaries: $colorPrimaries, ')
+          ..write('colorSpace: $colorSpace, ')
+          ..write('bitDepth: $bitDepth, ')
+          ..write('bitRate: $bitRate, ')
+          ..write('frameRate: $frameRate, ')
+          ..write('audioTracksJson: $audioTracksJson, ')
+          ..write('subtitleTracksJson: $subtitleTracksJson, ')
+          ..write('attachmentsJson: $attachmentsJson, ')
+          ..write('error: $error, ')
+          ..write('probedAt: $probedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $WatchEventsTable extends WatchEvents
     with TableInfo<$WatchEventsTable, WatchEventRow> {
   @override
@@ -5305,6 +6645,17 @@ class $AgentConversationMessagesTable extends AgentConversationMessages
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _resultsJsonMeta = const VerificationMeta(
+    'resultsJson',
+  );
+  @override
+  late final GeneratedColumn<String> resultsJson = GeneratedColumn<String>(
+    'results_json',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _planIdMeta = const VerificationMeta('planId');
   @override
   late final GeneratedColumn<String> planId = GeneratedColumn<String>(
@@ -5343,6 +6694,7 @@ class $AgentConversationMessagesTable extends AgentConversationMessages
     role,
     content,
     toolsJson,
+    resultsJson,
     planId,
     status,
     createdAt,
@@ -5405,6 +6757,15 @@ class $AgentConversationMessagesTable extends AgentConversationMessages
         toolsJson.isAcceptableOrUnknown(data['tools_json']!, _toolsJsonMeta),
       );
     }
+    if (data.containsKey('results_json')) {
+      context.handle(
+        _resultsJsonMeta,
+        resultsJson.isAcceptableOrUnknown(
+          data['results_json']!,
+          _resultsJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('plan_id')) {
       context.handle(
         _planIdMeta,
@@ -5461,6 +6822,10 @@ class $AgentConversationMessagesTable extends AgentConversationMessages
         DriftSqlType.string,
         data['${effectivePrefix}tools_json'],
       ),
+      resultsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}results_json'],
+      ),
       planId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}plan_id'],
@@ -5490,6 +6855,7 @@ class AgentConversationMessageRow extends DataClass
   final String role;
   final String content;
   final String? toolsJson;
+  final String? resultsJson;
   final String? planId;
   final String status;
   final String createdAt;
@@ -5500,6 +6866,7 @@ class AgentConversationMessageRow extends DataClass
     required this.role,
     required this.content,
     this.toolsJson,
+    this.resultsJson,
     this.planId,
     required this.status,
     required this.createdAt,
@@ -5514,6 +6881,9 @@ class AgentConversationMessageRow extends DataClass
     map['content'] = Variable<String>(content);
     if (!nullToAbsent || toolsJson != null) {
       map['tools_json'] = Variable<String>(toolsJson);
+    }
+    if (!nullToAbsent || resultsJson != null) {
+      map['results_json'] = Variable<String>(resultsJson);
     }
     if (!nullToAbsent || planId != null) {
       map['plan_id'] = Variable<String>(planId);
@@ -5533,6 +6903,9 @@ class AgentConversationMessageRow extends DataClass
       toolsJson: toolsJson == null && nullToAbsent
           ? const Value.absent()
           : Value(toolsJson),
+      resultsJson: resultsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(resultsJson),
       planId: planId == null && nullToAbsent
           ? const Value.absent()
           : Value(planId),
@@ -5553,6 +6926,7 @@ class AgentConversationMessageRow extends DataClass
       role: serializer.fromJson<String>(json['role']),
       content: serializer.fromJson<String>(json['content']),
       toolsJson: serializer.fromJson<String?>(json['toolsJson']),
+      resultsJson: serializer.fromJson<String?>(json['resultsJson']),
       planId: serializer.fromJson<String?>(json['planId']),
       status: serializer.fromJson<String>(json['status']),
       createdAt: serializer.fromJson<String>(json['createdAt']),
@@ -5568,6 +6942,7 @@ class AgentConversationMessageRow extends DataClass
       'role': serializer.toJson<String>(role),
       'content': serializer.toJson<String>(content),
       'toolsJson': serializer.toJson<String?>(toolsJson),
+      'resultsJson': serializer.toJson<String?>(resultsJson),
       'planId': serializer.toJson<String?>(planId),
       'status': serializer.toJson<String>(status),
       'createdAt': serializer.toJson<String>(createdAt),
@@ -5581,6 +6956,7 @@ class AgentConversationMessageRow extends DataClass
     String? role,
     String? content,
     Value<String?> toolsJson = const Value.absent(),
+    Value<String?> resultsJson = const Value.absent(),
     Value<String?> planId = const Value.absent(),
     String? status,
     String? createdAt,
@@ -5591,6 +6967,7 @@ class AgentConversationMessageRow extends DataClass
     role: role ?? this.role,
     content: content ?? this.content,
     toolsJson: toolsJson.present ? toolsJson.value : this.toolsJson,
+    resultsJson: resultsJson.present ? resultsJson.value : this.resultsJson,
     planId: planId.present ? planId.value : this.planId,
     status: status ?? this.status,
     createdAt: createdAt ?? this.createdAt,
@@ -5607,6 +6984,9 @@ class AgentConversationMessageRow extends DataClass
       role: data.role.present ? data.role.value : this.role,
       content: data.content.present ? data.content.value : this.content,
       toolsJson: data.toolsJson.present ? data.toolsJson.value : this.toolsJson,
+      resultsJson: data.resultsJson.present
+          ? data.resultsJson.value
+          : this.resultsJson,
       planId: data.planId.present ? data.planId.value : this.planId,
       status: data.status.present ? data.status.value : this.status,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
@@ -5622,6 +7002,7 @@ class AgentConversationMessageRow extends DataClass
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('toolsJson: $toolsJson, ')
+          ..write('resultsJson: $resultsJson, ')
           ..write('planId: $planId, ')
           ..write('status: $status, ')
           ..write('createdAt: $createdAt')
@@ -5637,6 +7018,7 @@ class AgentConversationMessageRow extends DataClass
     role,
     content,
     toolsJson,
+    resultsJson,
     planId,
     status,
     createdAt,
@@ -5651,6 +7033,7 @@ class AgentConversationMessageRow extends DataClass
           other.role == this.role &&
           other.content == this.content &&
           other.toolsJson == this.toolsJson &&
+          other.resultsJson == this.resultsJson &&
           other.planId == this.planId &&
           other.status == this.status &&
           other.createdAt == this.createdAt);
@@ -5664,6 +7047,7 @@ class AgentConversationMessagesCompanion
   final Value<String> role;
   final Value<String> content;
   final Value<String?> toolsJson;
+  final Value<String?> resultsJson;
   final Value<String?> planId;
   final Value<String> status;
   final Value<String> createdAt;
@@ -5675,6 +7059,7 @@ class AgentConversationMessagesCompanion
     this.role = const Value.absent(),
     this.content = const Value.absent(),
     this.toolsJson = const Value.absent(),
+    this.resultsJson = const Value.absent(),
     this.planId = const Value.absent(),
     this.status = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -5687,6 +7072,7 @@ class AgentConversationMessagesCompanion
     required String role,
     required String content,
     this.toolsJson = const Value.absent(),
+    this.resultsJson = const Value.absent(),
     this.planId = const Value.absent(),
     this.status = const Value.absent(),
     required String createdAt,
@@ -5704,6 +7090,7 @@ class AgentConversationMessagesCompanion
     Expression<String>? role,
     Expression<String>? content,
     Expression<String>? toolsJson,
+    Expression<String>? resultsJson,
     Expression<String>? planId,
     Expression<String>? status,
     Expression<String>? createdAt,
@@ -5716,6 +7103,7 @@ class AgentConversationMessagesCompanion
       if (role != null) 'role': role,
       if (content != null) 'content': content,
       if (toolsJson != null) 'tools_json': toolsJson,
+      if (resultsJson != null) 'results_json': resultsJson,
       if (planId != null) 'plan_id': planId,
       if (status != null) 'status': status,
       if (createdAt != null) 'created_at': createdAt,
@@ -5730,6 +7118,7 @@ class AgentConversationMessagesCompanion
     Value<String>? role,
     Value<String>? content,
     Value<String?>? toolsJson,
+    Value<String?>? resultsJson,
     Value<String?>? planId,
     Value<String>? status,
     Value<String>? createdAt,
@@ -5742,6 +7131,7 @@ class AgentConversationMessagesCompanion
       role: role ?? this.role,
       content: content ?? this.content,
       toolsJson: toolsJson ?? this.toolsJson,
+      resultsJson: resultsJson ?? this.resultsJson,
       planId: planId ?? this.planId,
       status: status ?? this.status,
       createdAt: createdAt ?? this.createdAt,
@@ -5770,6 +7160,9 @@ class AgentConversationMessagesCompanion
     if (toolsJson.present) {
       map['tools_json'] = Variable<String>(toolsJson.value);
     }
+    if (resultsJson.present) {
+      map['results_json'] = Variable<String>(resultsJson.value);
+    }
     if (planId.present) {
       map['plan_id'] = Variable<String>(planId.value);
     }
@@ -5794,6 +7187,7 @@ class AgentConversationMessagesCompanion
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('toolsJson: $toolsJson, ')
+          ..write('resultsJson: $resultsJson, ')
           ..write('planId: $planId, ')
           ..write('status: $status, ')
           ..write('createdAt: $createdAt, ')
@@ -5816,6 +7210,8 @@ abstract class _$IntelligenceDatabase extends GeneratedDatabase {
     this,
   );
   late final $EmbeddingItemsTable embeddingItems = $EmbeddingItemsTable(this);
+  late final $MediaTechnicalProfilesTable mediaTechnicalProfiles =
+      $MediaTechnicalProfilesTable(this);
   late final $WatchEventsTable watchEvents = $WatchEventsTable(this);
   late final $AgentRunsTable agentRuns = $AgentRunsTable(this);
   late final $SmartCollectionsTable smartCollections = $SmartCollectionsTable(
@@ -5835,6 +7231,7 @@ abstract class _$IntelligenceDatabase extends GeneratedDatabase {
     transcriptSegments,
     contentSegments,
     embeddingItems,
+    mediaTechnicalProfiles,
     watchEvents,
     agentRuns,
     smartCollections,
@@ -7468,6 +8865,610 @@ typedef $$EmbeddingItemsTableProcessedTableManager =
       EmbeddingItemRow,
       PrefetchHooks Function()
     >;
+typedef $$MediaTechnicalProfilesTableCreateCompanionBuilder =
+    MediaTechnicalProfilesCompanion Function({
+      required String id,
+      required String assetId,
+      Value<String?> mediaId,
+      Value<String> status,
+      Value<int> probeVersion,
+      Value<String?> container,
+      Value<int?> durationMs,
+      Value<String?> videoCodec,
+      Value<String?> videoProfile,
+      Value<int?> videoLevel,
+      Value<int?> width,
+      Value<int?> height,
+      Value<String?> pixelFormat,
+      Value<String?> colorTransfer,
+      Value<String?> colorPrimaries,
+      Value<String?> colorSpace,
+      Value<int?> bitDepth,
+      Value<int?> bitRate,
+      Value<double?> frameRate,
+      Value<String> audioTracksJson,
+      Value<String> subtitleTracksJson,
+      Value<String> attachmentsJson,
+      Value<String?> error,
+      required String probedAt,
+      Value<int> rowid,
+    });
+typedef $$MediaTechnicalProfilesTableUpdateCompanionBuilder =
+    MediaTechnicalProfilesCompanion Function({
+      Value<String> id,
+      Value<String> assetId,
+      Value<String?> mediaId,
+      Value<String> status,
+      Value<int> probeVersion,
+      Value<String?> container,
+      Value<int?> durationMs,
+      Value<String?> videoCodec,
+      Value<String?> videoProfile,
+      Value<int?> videoLevel,
+      Value<int?> width,
+      Value<int?> height,
+      Value<String?> pixelFormat,
+      Value<String?> colorTransfer,
+      Value<String?> colorPrimaries,
+      Value<String?> colorSpace,
+      Value<int?> bitDepth,
+      Value<int?> bitRate,
+      Value<double?> frameRate,
+      Value<String> audioTracksJson,
+      Value<String> subtitleTracksJson,
+      Value<String> attachmentsJson,
+      Value<String?> error,
+      Value<String> probedAt,
+      Value<int> rowid,
+    });
+
+class $$MediaTechnicalProfilesTableFilterComposer
+    extends Composer<_$IntelligenceDatabase, $MediaTechnicalProfilesTable> {
+  $$MediaTechnicalProfilesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get assetId => $composableBuilder(
+    column: $table.assetId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mediaId => $composableBuilder(
+    column: $table.mediaId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get probeVersion => $composableBuilder(
+    column: $table.probeVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get container => $composableBuilder(
+    column: $table.container,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get videoCodec => $composableBuilder(
+    column: $table.videoCodec,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get videoProfile => $composableBuilder(
+    column: $table.videoProfile,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get videoLevel => $composableBuilder(
+    column: $table.videoLevel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get pixelFormat => $composableBuilder(
+    column: $table.pixelFormat,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get colorTransfer => $composableBuilder(
+    column: $table.colorTransfer,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get colorPrimaries => $composableBuilder(
+    column: $table.colorPrimaries,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get colorSpace => $composableBuilder(
+    column: $table.colorSpace,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get bitDepth => $composableBuilder(
+    column: $table.bitDepth,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get bitRate => $composableBuilder(
+    column: $table.bitRate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get frameRate => $composableBuilder(
+    column: $table.frameRate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get audioTracksJson => $composableBuilder(
+    column: $table.audioTracksJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get subtitleTracksJson => $composableBuilder(
+    column: $table.subtitleTracksJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get error => $composableBuilder(
+    column: $table.error,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get probedAt => $composableBuilder(
+    column: $table.probedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$MediaTechnicalProfilesTableOrderingComposer
+    extends Composer<_$IntelligenceDatabase, $MediaTechnicalProfilesTable> {
+  $$MediaTechnicalProfilesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get assetId => $composableBuilder(
+    column: $table.assetId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mediaId => $composableBuilder(
+    column: $table.mediaId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get probeVersion => $composableBuilder(
+    column: $table.probeVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get container => $composableBuilder(
+    column: $table.container,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get videoCodec => $composableBuilder(
+    column: $table.videoCodec,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get videoProfile => $composableBuilder(
+    column: $table.videoProfile,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get videoLevel => $composableBuilder(
+    column: $table.videoLevel,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get pixelFormat => $composableBuilder(
+    column: $table.pixelFormat,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get colorTransfer => $composableBuilder(
+    column: $table.colorTransfer,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get colorPrimaries => $composableBuilder(
+    column: $table.colorPrimaries,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get colorSpace => $composableBuilder(
+    column: $table.colorSpace,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get bitDepth => $composableBuilder(
+    column: $table.bitDepth,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get bitRate => $composableBuilder(
+    column: $table.bitRate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get frameRate => $composableBuilder(
+    column: $table.frameRate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get audioTracksJson => $composableBuilder(
+    column: $table.audioTracksJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get subtitleTracksJson => $composableBuilder(
+    column: $table.subtitleTracksJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get error => $composableBuilder(
+    column: $table.error,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get probedAt => $composableBuilder(
+    column: $table.probedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$MediaTechnicalProfilesTableAnnotationComposer
+    extends Composer<_$IntelligenceDatabase, $MediaTechnicalProfilesTable> {
+  $$MediaTechnicalProfilesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get assetId =>
+      $composableBuilder(column: $table.assetId, builder: (column) => column);
+
+  GeneratedColumn<String> get mediaId =>
+      $composableBuilder(column: $table.mediaId, builder: (column) => column);
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<int> get probeVersion => $composableBuilder(
+    column: $table.probeVersion,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get container =>
+      $composableBuilder(column: $table.container, builder: (column) => column);
+
+  GeneratedColumn<int> get durationMs => $composableBuilder(
+    column: $table.durationMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get videoCodec => $composableBuilder(
+    column: $table.videoCodec,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get videoProfile => $composableBuilder(
+    column: $table.videoProfile,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get videoLevel => $composableBuilder(
+    column: $table.videoLevel,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get width =>
+      $composableBuilder(column: $table.width, builder: (column) => column);
+
+  GeneratedColumn<int> get height =>
+      $composableBuilder(column: $table.height, builder: (column) => column);
+
+  GeneratedColumn<String> get pixelFormat => $composableBuilder(
+    column: $table.pixelFormat,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get colorTransfer => $composableBuilder(
+    column: $table.colorTransfer,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get colorPrimaries => $composableBuilder(
+    column: $table.colorPrimaries,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get colorSpace => $composableBuilder(
+    column: $table.colorSpace,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get bitDepth =>
+      $composableBuilder(column: $table.bitDepth, builder: (column) => column);
+
+  GeneratedColumn<int> get bitRate =>
+      $composableBuilder(column: $table.bitRate, builder: (column) => column);
+
+  GeneratedColumn<double> get frameRate =>
+      $composableBuilder(column: $table.frameRate, builder: (column) => column);
+
+  GeneratedColumn<String> get audioTracksJson => $composableBuilder(
+    column: $table.audioTracksJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get subtitleTracksJson => $composableBuilder(
+    column: $table.subtitleTracksJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get attachmentsJson => $composableBuilder(
+    column: $table.attachmentsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get error =>
+      $composableBuilder(column: $table.error, builder: (column) => column);
+
+  GeneratedColumn<String> get probedAt =>
+      $composableBuilder(column: $table.probedAt, builder: (column) => column);
+}
+
+class $$MediaTechnicalProfilesTableTableManager
+    extends
+        RootTableManager<
+          _$IntelligenceDatabase,
+          $MediaTechnicalProfilesTable,
+          MediaTechnicalProfileRow,
+          $$MediaTechnicalProfilesTableFilterComposer,
+          $$MediaTechnicalProfilesTableOrderingComposer,
+          $$MediaTechnicalProfilesTableAnnotationComposer,
+          $$MediaTechnicalProfilesTableCreateCompanionBuilder,
+          $$MediaTechnicalProfilesTableUpdateCompanionBuilder,
+          (
+            MediaTechnicalProfileRow,
+            BaseReferences<
+              _$IntelligenceDatabase,
+              $MediaTechnicalProfilesTable,
+              MediaTechnicalProfileRow
+            >,
+          ),
+          MediaTechnicalProfileRow,
+          PrefetchHooks Function()
+        > {
+  $$MediaTechnicalProfilesTableTableManager(
+    _$IntelligenceDatabase db,
+    $MediaTechnicalProfilesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$MediaTechnicalProfilesTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$MediaTechnicalProfilesTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$MediaTechnicalProfilesTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> assetId = const Value.absent(),
+                Value<String?> mediaId = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> probeVersion = const Value.absent(),
+                Value<String?> container = const Value.absent(),
+                Value<int?> durationMs = const Value.absent(),
+                Value<String?> videoCodec = const Value.absent(),
+                Value<String?> videoProfile = const Value.absent(),
+                Value<int?> videoLevel = const Value.absent(),
+                Value<int?> width = const Value.absent(),
+                Value<int?> height = const Value.absent(),
+                Value<String?> pixelFormat = const Value.absent(),
+                Value<String?> colorTransfer = const Value.absent(),
+                Value<String?> colorPrimaries = const Value.absent(),
+                Value<String?> colorSpace = const Value.absent(),
+                Value<int?> bitDepth = const Value.absent(),
+                Value<int?> bitRate = const Value.absent(),
+                Value<double?> frameRate = const Value.absent(),
+                Value<String> audioTracksJson = const Value.absent(),
+                Value<String> subtitleTracksJson = const Value.absent(),
+                Value<String> attachmentsJson = const Value.absent(),
+                Value<String?> error = const Value.absent(),
+                Value<String> probedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => MediaTechnicalProfilesCompanion(
+                id: id,
+                assetId: assetId,
+                mediaId: mediaId,
+                status: status,
+                probeVersion: probeVersion,
+                container: container,
+                durationMs: durationMs,
+                videoCodec: videoCodec,
+                videoProfile: videoProfile,
+                videoLevel: videoLevel,
+                width: width,
+                height: height,
+                pixelFormat: pixelFormat,
+                colorTransfer: colorTransfer,
+                colorPrimaries: colorPrimaries,
+                colorSpace: colorSpace,
+                bitDepth: bitDepth,
+                bitRate: bitRate,
+                frameRate: frameRate,
+                audioTracksJson: audioTracksJson,
+                subtitleTracksJson: subtitleTracksJson,
+                attachmentsJson: attachmentsJson,
+                error: error,
+                probedAt: probedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String assetId,
+                Value<String?> mediaId = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> probeVersion = const Value.absent(),
+                Value<String?> container = const Value.absent(),
+                Value<int?> durationMs = const Value.absent(),
+                Value<String?> videoCodec = const Value.absent(),
+                Value<String?> videoProfile = const Value.absent(),
+                Value<int?> videoLevel = const Value.absent(),
+                Value<int?> width = const Value.absent(),
+                Value<int?> height = const Value.absent(),
+                Value<String?> pixelFormat = const Value.absent(),
+                Value<String?> colorTransfer = const Value.absent(),
+                Value<String?> colorPrimaries = const Value.absent(),
+                Value<String?> colorSpace = const Value.absent(),
+                Value<int?> bitDepth = const Value.absent(),
+                Value<int?> bitRate = const Value.absent(),
+                Value<double?> frameRate = const Value.absent(),
+                Value<String> audioTracksJson = const Value.absent(),
+                Value<String> subtitleTracksJson = const Value.absent(),
+                Value<String> attachmentsJson = const Value.absent(),
+                Value<String?> error = const Value.absent(),
+                required String probedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => MediaTechnicalProfilesCompanion.insert(
+                id: id,
+                assetId: assetId,
+                mediaId: mediaId,
+                status: status,
+                probeVersion: probeVersion,
+                container: container,
+                durationMs: durationMs,
+                videoCodec: videoCodec,
+                videoProfile: videoProfile,
+                videoLevel: videoLevel,
+                width: width,
+                height: height,
+                pixelFormat: pixelFormat,
+                colorTransfer: colorTransfer,
+                colorPrimaries: colorPrimaries,
+                colorSpace: colorSpace,
+                bitDepth: bitDepth,
+                bitRate: bitRate,
+                frameRate: frameRate,
+                audioTracksJson: audioTracksJson,
+                subtitleTracksJson: subtitleTracksJson,
+                attachmentsJson: attachmentsJson,
+                error: error,
+                probedAt: probedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$MediaTechnicalProfilesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$IntelligenceDatabase,
+      $MediaTechnicalProfilesTable,
+      MediaTechnicalProfileRow,
+      $$MediaTechnicalProfilesTableFilterComposer,
+      $$MediaTechnicalProfilesTableOrderingComposer,
+      $$MediaTechnicalProfilesTableAnnotationComposer,
+      $$MediaTechnicalProfilesTableCreateCompanionBuilder,
+      $$MediaTechnicalProfilesTableUpdateCompanionBuilder,
+      (
+        MediaTechnicalProfileRow,
+        BaseReferences<
+          _$IntelligenceDatabase,
+          $MediaTechnicalProfilesTable,
+          MediaTechnicalProfileRow
+        >,
+      ),
+      MediaTechnicalProfileRow,
+      PrefetchHooks Function()
+    >;
 typedef $$WatchEventsTableCreateCompanionBuilder =
     WatchEventsCompanion Function({
       required String id,
@@ -8519,6 +10520,7 @@ typedef $$AgentConversationMessagesTableCreateCompanionBuilder =
       required String role,
       required String content,
       Value<String?> toolsJson,
+      Value<String?> resultsJson,
       Value<String?> planId,
       Value<String> status,
       required String createdAt,
@@ -8532,6 +10534,7 @@ typedef $$AgentConversationMessagesTableUpdateCompanionBuilder =
       Value<String> role,
       Value<String> content,
       Value<String?> toolsJson,
+      Value<String?> resultsJson,
       Value<String?> planId,
       Value<String> status,
       Value<String> createdAt,
@@ -8574,6 +10577,11 @@ class $$AgentConversationMessagesTableFilterComposer
 
   ColumnFilters<String> get toolsJson => $composableBuilder(
     column: $table.toolsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get resultsJson => $composableBuilder(
+    column: $table.resultsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -8632,6 +10640,11 @@ class $$AgentConversationMessagesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get resultsJson => $composableBuilder(
+    column: $table.resultsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get planId => $composableBuilder(
     column: $table.planId,
     builder: (column) => ColumnOrderings(column),
@@ -8676,6 +10689,11 @@ class $$AgentConversationMessagesTableAnnotationComposer
 
   GeneratedColumn<String> get toolsJson =>
       $composableBuilder(column: $table.toolsJson, builder: (column) => column);
+
+  GeneratedColumn<String> get resultsJson => $composableBuilder(
+    column: $table.resultsJson,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<String> get planId =>
       $composableBuilder(column: $table.planId, builder: (column) => column);
@@ -8739,6 +10757,7 @@ class $$AgentConversationMessagesTableTableManager
                 Value<String> role = const Value.absent(),
                 Value<String> content = const Value.absent(),
                 Value<String?> toolsJson = const Value.absent(),
+                Value<String?> resultsJson = const Value.absent(),
                 Value<String?> planId = const Value.absent(),
                 Value<String> status = const Value.absent(),
                 Value<String> createdAt = const Value.absent(),
@@ -8750,6 +10769,7 @@ class $$AgentConversationMessagesTableTableManager
                 role: role,
                 content: content,
                 toolsJson: toolsJson,
+                resultsJson: resultsJson,
                 planId: planId,
                 status: status,
                 createdAt: createdAt,
@@ -8763,6 +10783,7 @@ class $$AgentConversationMessagesTableTableManager
                 required String role,
                 required String content,
                 Value<String?> toolsJson = const Value.absent(),
+                Value<String?> resultsJson = const Value.absent(),
                 Value<String?> planId = const Value.absent(),
                 Value<String> status = const Value.absent(),
                 required String createdAt,
@@ -8774,6 +10795,7 @@ class $$AgentConversationMessagesTableTableManager
                 role: role,
                 content: content,
                 toolsJson: toolsJson,
+                resultsJson: resultsJson,
                 planId: planId,
                 status: status,
                 createdAt: createdAt,
@@ -8822,6 +10844,11 @@ class $IntelligenceDatabaseManager {
       $$ContentSegmentsTableTableManager(_db, _db.contentSegments);
   $$EmbeddingItemsTableTableManager get embeddingItems =>
       $$EmbeddingItemsTableTableManager(_db, _db.embeddingItems);
+  $$MediaTechnicalProfilesTableTableManager get mediaTechnicalProfiles =>
+      $$MediaTechnicalProfilesTableTableManager(
+        _db,
+        _db.mediaTechnicalProfiles,
+      );
   $$WatchEventsTableTableManager get watchEvents =>
       $$WatchEventsTableTableManager(_db, _db.watchEvents);
   $$AgentRunsTableTableManager get agentRuns =>

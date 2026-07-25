@@ -10,8 +10,10 @@ import '../data/intelligence/ai_job_repository.dart';
 import '../data/intelligence/intelligence_asset_repository.dart';
 import '../data/intelligence/intelligence_database.dart';
 import '../data/intelligence/intelligence_search_repository.dart';
+import '../data/intelligence/media_technical_profile_repository.dart';
 import '../data/intelligence/smart_collection_repository.dart';
 import '../data/intelligence/watch_event_repository.dart';
+import '../data/models/media.dart';
 import '../providers/data_providers.dart';
 import '../services/intelligence/media_identity_service.dart';
 import '../services/intelligence/media_context_service.dart';
@@ -27,6 +29,7 @@ import '../services/intelligence/library_intelligence_indexer.dart';
 import '../services/intelligence/local_embedding_service.dart';
 import '../services/intelligence/local_rule_agent_planner.dart';
 import '../services/intelligence/media_intelligence_service.dart';
+import '../services/intelligence/media_probe_service.dart';
 import '../services/intelligence/offline_media_agent_engine.dart';
 import '../services/intelligence/personal_memory_service.dart';
 import '../services/intelligence/semantic_search_service.dart';
@@ -34,6 +37,55 @@ import '../services/intelligence/subtitle_generation_service.dart';
 import '../services/intelligence/smart_skip_service.dart';
 import '../services/intelligence/subtitle_ingest_service.dart';
 import '../services/intelligence/transcript_service.dart';
+import '../services/metadata/tmdb_metadata_service.dart';
+
+AgentMetadataMatchCandidate? _selectAgentMetadataCandidate(
+  Media media,
+  String query,
+  List<TmdbSearchResult> results,
+) {
+  final normalizedQuery = _normalizeAgentMetadataTitle(query);
+  if (normalizedQuery.isEmpty) return null;
+  final exact = results
+      .where(
+        (item) => _normalizeAgentMetadataTitle(item.title) == normalizedQuery,
+      )
+      .toList(growable: false);
+  if (exact.isEmpty) return null;
+
+  TmdbSearchResult? selected;
+  var confidence = '标题唯一匹配';
+  if (exact.length == 1) {
+    selected = exact.single;
+  } else {
+    final sourceYear = media.year.trim();
+    if (sourceYear.isNotEmpty) {
+      final sameYear = exact
+          .where((item) => item.releaseDate.startsWith(sourceYear))
+          .toList(growable: false);
+      if (sameYear.length == 1) {
+        selected = sameYear.single;
+        confidence = '标题和年份一致';
+      }
+    }
+  }
+  if (selected == null) return null;
+
+  return AgentMetadataMatchCandidate(
+    tmdbId: selected.id,
+    type: selected.type,
+    title: selected.title,
+    year: selected.releaseDate.length >= 4
+        ? selected.releaseDate.substring(0, 4)
+        : '',
+    confidence: confidence,
+  );
+}
+
+String _normalizeAgentMetadataTitle(String value) => value
+    .trim()
+    .toLowerCase()
+    .replaceAll(RegExp(r'[\s\-_.:：·/\\()（）\[\]【】]'), '');
 
 final intelligenceDatabaseProvider = Provider<IntelligenceDatabase>((ref) {
   final database = IntelligenceDatabase();
@@ -84,6 +136,20 @@ final intelligenceSearchRepositoryProvider =
       (ref) =>
           IntelligenceSearchRepository(ref.watch(intelligenceDatabaseProvider)),
     );
+
+final mediaTechnicalProfileRepositoryProvider =
+    Provider<MediaTechnicalProfileRepository>(
+      (ref) => MediaTechnicalProfileRepository(
+        ref.watch(intelligenceDatabaseProvider),
+      ),
+    );
+
+final mediaProbeServiceProvider = Provider<MediaProbeService>(
+  (ref) => MediaProbeService(
+    assets: ref.watch(intelligenceAssetRepositoryProvider),
+    profiles: ref.watch(mediaTechnicalProfileRepositoryProvider),
+  ),
+);
 
 final watchEventRepositoryProvider = Provider<WatchEventRepository>(
   (ref) => WatchEventRepository(ref.watch(intelligenceDatabaseProvider)),
@@ -194,11 +260,33 @@ final mediaAgentServiceProvider = FutureProvider<MediaAgentService>((
 ) async {
   final config = await ref.watch(configProvider.future);
   final intelligence = await ref.watch(mediaIntelligenceServiceProvider.future);
+  final tmdbApiKey = config.tmdbApiKey.trim();
   final service = MediaAgentService(
     mediaRepository: ref.watch(mediaRepositoryProvider),
     progressRepository: ref.watch(playbackProgressRepositoryProvider),
     runs: ref.watch(agentRunRepositoryProvider),
     collections: ref.watch(smartCollectionRepositoryProvider),
+    intelligenceIndexer: ref.watch(libraryIntelligenceIndexerProvider),
+    mediaProbeService: ref.watch(mediaProbeServiceProvider),
+    subtitleTargetLanguage: config.aiTargetLanguage,
+    metadataCandidateFinder: tmdbApiKey.isEmpty
+        ? null
+        : (media, query) async {
+            final results = await ref
+                .read(tmdbMetadataProvider)
+                .searchAll(query, tmdbApiKey);
+            return _selectAgentMetadataCandidate(media, query, results);
+          },
+    metadataMatcher: tmdbApiKey.isEmpty
+        ? null
+        : (mediaId, tmdbId, type) => ref
+              .read(libraryMetadataSyncProvider)
+              .manualMatch(
+                mediaId: mediaId,
+                tmdbId: tmdbId,
+                type: type,
+                apiKey: tmdbApiKey,
+              ),
     planner: CompositeMediaAgentPlanner(
       local: const LocalRuleAgentPlanner(),
       remote: config.geminiApiKey.trim().isEmpty
@@ -248,6 +336,7 @@ final conversationalAgentEngineProvider =
         agentService: service,
         semanticSearch: ref.watch(semanticSearchServiceProvider),
         intelligenceIndexer: ref.watch(libraryIntelligenceIndexerProvider),
+        mediaProbeService: ref.watch(mediaProbeServiceProvider),
       );
     });
 
@@ -267,6 +356,7 @@ final agentConversationServiceProvider = Provider<AgentConversationService>((
         agentService: service,
         semanticSearch: ref.read(semanticSearchServiceProvider),
         intelligenceIndexer: ref.read(libraryIntelligenceIndexerProvider),
+        mediaProbeService: ref.read(mediaProbeServiceProvider),
       );
       final offlineResult = await offline.tryHandle(userPrompt);
       if (offlineResult != null) return offlineResult;

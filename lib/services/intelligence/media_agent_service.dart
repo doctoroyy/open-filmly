@@ -8,10 +8,34 @@ import '../../data/intelligence/smart_collection_repository.dart';
 import '../../data/models/media.dart';
 import '../../data/repositories/media_repository.dart';
 import '../../data/repositories/playback_progress_repository.dart';
+import '../playback/external_subtitle_finder.dart';
 import 'agent_planner.dart';
+import 'library_intelligence_indexer.dart';
 import 'local_rule_agent_planner.dart';
+import 'media_probe_service.dart';
+import 'subtitle_readiness_service.dart';
 
 typedef AgentSubtitleGenerator = Future<List<String>> Function(Media media);
+typedef AgentMetadataCandidateFinder =
+    Future<AgentMetadataMatchCandidate?> Function(Media media, String query);
+typedef AgentMetadataMatcher =
+    Future<bool> Function(String mediaId, int tmdbId, MediaType type);
+
+class AgentMetadataMatchCandidate {
+  const AgentMetadataMatchCandidate({
+    required this.tmdbId,
+    required this.type,
+    required this.title,
+    required this.year,
+    required this.confidence,
+  });
+
+  final int tmdbId;
+  final MediaType type;
+  final String title;
+  final String year;
+  final String confidence;
+}
 
 /// Executes a deliberately small, safe set of local-media automations.
 /// Every operation is persisted as a preview first and requires an explicit
@@ -19,6 +43,8 @@ typedef AgentSubtitleGenerator = Future<List<String>> Function(Media media);
 /// this service.
 class MediaAgentService {
   static const longUnwatchedDays = 90;
+  static const intelligenceRepairBatchLimit = 50;
+  static const metadataRematchBatchLimit = 10;
 
   MediaAgentService({
     required this.mediaRepository,
@@ -26,6 +52,11 @@ class MediaAgentService {
     required this.runs,
     required this.collections,
     this.subtitleGenerator,
+    this.metadataCandidateFinder,
+    this.metadataMatcher,
+    this.intelligenceIndexer,
+    this.mediaProbeService,
+    this.subtitleTargetLanguage = 'zh-CN',
     this.planner,
   });
 
@@ -34,6 +65,11 @@ class MediaAgentService {
   final AgentRunRepository runs;
   final SmartCollectionRepository collections;
   final AgentSubtitleGenerator? subtitleGenerator;
+  final AgentMetadataCandidateFinder? metadataCandidateFinder;
+  final AgentMetadataMatcher? metadataMatcher;
+  final LibraryIntelligenceIndexer? intelligenceIndexer;
+  final MediaProbeService? mediaProbeService;
+  final String subtitleTargetLanguage;
   final MediaAgentPlanner? planner;
 
   Future<MediaAgentPlan> planFromRequest(String request) async {
@@ -61,9 +97,12 @@ class MediaAgentService {
     String? collectionName,
   }) async {
     final media = await mediaRepository.browse(deduplicateShows: false);
+    final metadataMatches = <Map<String, dynamic>>[];
     final candidates = switch (operation) {
-      MediaAgentOperation.batchSubtitles =>
-        media.where(_isSubtitleCandidate).toList(),
+      MediaAgentOperation.batchSubtitles => await _subtitleCandidates(
+        media,
+        query,
+      ),
       MediaAgentOperation.findDuplicates => _duplicateCandidates(media),
       MediaAgentOperation.inspectLowQuality =>
         media.where(_isLowQuality).toList(),
@@ -71,6 +110,13 @@ class MediaAgentService {
         media,
         query,
       ),
+      MediaAgentOperation.rematchMetadata => await _metadataRematchCandidates(
+        media,
+        query,
+        metadataMatches,
+      ),
+      MediaAgentOperation.rebuildIntelligenceIndex =>
+        await _intelligenceRepairCandidates(media, query),
       MediaAgentOperation.listUnwatched => await _unwatchedCandidates(media),
       MediaAgentOperation.customFilter => await _collectionCandidates(
         media,
@@ -81,15 +127,21 @@ class MediaAgentService {
     final name = collectionName?.trim().isNotEmpty == true
         ? collectionName!.trim()
         : (query.trim().isEmpty ? '智能合集' : query.trim());
-    final planId = '${DateTime.now().microsecondsSinceEpoch}-${operation.name}';
+    final createdAt = DateTime.now();
+    final planId = '${createdAt.microsecondsSinceEpoch}-${operation.name}';
+    final metadataByMediaId = {
+      for (final match in metadataMatches)
+        match['mediaId']?.toString() ?? '': match,
+    };
     final preview = candidates
         .take(50)
         .map(
           (item) => AgentPreviewItem(
             title: item.title,
-            detail: _previewDetail(operation, item),
+            detail: operation == MediaAgentOperation.rematchMetadata
+                ? _metadataPreviewDetail(item, metadataByMediaId[item.id])
+                : _previewDetail(operation, item),
             mediaId: item.id,
-            path: _mediaPath(item),
           ),
         )
         .toList(growable: false);
@@ -101,12 +153,20 @@ class MediaAgentService {
       preview: preview,
       parameters: {
         'mediaIds': candidates.map((item) => item.id).toList(growable: false),
+        'snapshotCreatedAt': createdAt.toIso8601String(),
+        'snapshotCount': candidates.length,
         if (operation == MediaAgentOperation.smartCollection) ...{
           'query': query.trim(),
           'name': name,
         },
+        if (operation == MediaAgentOperation.batchSubtitles) ...{
+          'query': query.trim(),
+          'targetLanguage': subtitleTargetLanguage,
+        },
+        if (operation == MediaAgentOperation.rematchMetadata)
+          'metadataMatches': metadataMatches,
       },
-      createdAt: DateTime.now(),
+      createdAt: createdAt,
     );
     await runs.create(plan);
     return plan;
@@ -122,6 +182,25 @@ class MediaAgentService {
     return (await runs.getById(planId))!;
   }
 
+  Future<MediaAgentRun> cancel(String planId) async {
+    final run = await runs.getById(planId);
+    if (run == null) throw StateError('找不到 Agent 计划');
+    if (run.status != MediaAgentRunStatus.planned &&
+        run.status != MediaAgentRunStatus.confirmed) {
+      throw StateError('这个计划当前不能取消：${run.status.name}');
+    }
+    await runs.setStatus(
+      planId,
+      MediaAgentRunStatus.cancelled,
+      result: {
+        'outcome': 'cancelled',
+        'summary': '计划已取消，未执行任何操作。',
+        'cancelledAt': DateTime.now().toIso8601String(),
+      },
+    );
+    return (await runs.getById(planId))!;
+  }
+
   Future<MediaAgentRun> execute(String planId) async {
     final run = await runs.getById(planId);
     if (run == null) throw StateError('找不到 Agent 计划');
@@ -131,10 +210,19 @@ class MediaAgentService {
     await runs.setStatus(planId, MediaAgentRunStatus.running);
     try {
       final result = await _execute(run);
+      final outcome = result['outcome']?.toString();
+      final status = switch (outcome) {
+        'failed' => MediaAgentRunStatus.failed,
+        'partial' => MediaAgentRunStatus.partial,
+        _ => MediaAgentRunStatus.succeeded,
+      };
       await runs.setStatus(
         planId,
-        MediaAgentRunStatus.succeeded,
+        status,
         result: result,
+        error: status == MediaAgentRunStatus.failed
+            ? result['summary']?.toString()
+            : null,
       );
     } catch (error) {
       await runs.setStatus(
@@ -149,31 +237,20 @@ class MediaAgentService {
   Future<MediaAgentRun> undo(String runId) async {
     final run = await runs.getById(runId);
     if (run == null) throw StateError('找不到 Agent 执行记录');
-    if (run.status != MediaAgentRunStatus.succeeded) {
+    if (run.status != MediaAgentRunStatus.succeeded &&
+        run.status != MediaAgentRunStatus.partial) {
       throw StateError('只有成功执行的记录可以撤销');
     }
-    switch (run.operation) {
-      case MediaAgentOperation.batchSubtitles:
-        final raw = run.result['artifacts'];
-        if (raw is List) {
-          for (final value in raw) {
-            final path = value.toString();
-            if (path.isEmpty) continue;
-            final file = File(path);
-            if (await file.exists()) await file.delete();
-          }
-        }
-      case MediaAgentOperation.smartCollection:
-        final collectionId = run.result['collectionId']?.toString();
-        if (collectionId != null && collectionId.isNotEmpty) {
-          await collections.deleteById(collectionId);
-        }
-      case MediaAgentOperation.findDuplicates ||
-          MediaAgentOperation.inspectLowQuality ||
-          MediaAgentOperation.listUnwatched ||
-          MediaAgentOperation.customFilter ||
-          MediaAgentOperation.libraryReport:
-        break;
+    if (!run.operation.canUndo) {
+      throw StateError('这个操作不能完整撤销，因此不会显示虚假的撤销状态');
+    }
+    final collectionId = run.result['collectionId']?.toString();
+    if (collectionId == null || collectionId.isEmpty) {
+      throw StateError('找不到可撤销的合集记录');
+    }
+    await collections.deleteById(collectionId);
+    if (await collections.getById(collectionId) != null) {
+      throw StateError('撤销后验证失败：合集仍然存在');
     }
     await runs.setStatus(runId, MediaAgentRunStatus.undone);
     return (await runs.getById(runId))!;
@@ -185,7 +262,10 @@ class MediaAgentService {
   Future<void> recoverInterrupted() => runs.recoverInterrupted();
 
   Future<Map<String, dynamic>> _execute(MediaAgentRun run) async {
-    final ids = _stringList(run.plan.parameters['mediaIds']);
+    final ids = _stringList(
+      run.plan.parameters['mediaIds'],
+    ).toSet().toList(growable: false);
+    final verifiedAt = DateTime.now().toIso8601String();
     switch (run.operation) {
       case MediaAgentOperation.batchSubtitles:
         final generator = subtitleGenerator;
@@ -193,45 +273,326 @@ class MediaAgentService {
           throw StateError('本地 AI Worker 未配置，无法批量生成字幕');
         }
         final artifacts = <String>[];
-        final errors = <String>[];
+        final errors = <Map<String, String>>[];
+        final skipped = <Map<String, String>>[];
         var processed = 0;
+        var eligible = 0;
+        var alreadySatisfied = 0;
+        var unavailable = 0;
         for (final id in ids) {
           final media = await mediaRepository.getById(id);
           if (media == null) {
-            errors.add('$id: 媒体不存在');
+            unavailable++;
+            skipped.add({'title': _planTitle(run, id), 'reason': '媒体记录已不存在'});
             continue;
           }
+          final path = _mediaPath(media);
+          if (path == null || !await File(path).exists()) {
+            unavailable++;
+            skipped.add({'title': media.title, 'reason': '本地文件当前不可访问'});
+            continue;
+          }
+          final sidecars = await ExternalSubtitleFinder.findFor(path);
+          final probe = mediaProbeService;
+          final profile = probe == null ? null : await probe.probeMedia(media);
+          final targetLanguage =
+              run.plan.parameters['targetLanguage']?.toString().trim() ?? '';
+          final readiness = const SubtitleReadinessService().assess(
+            profile,
+            sidecars: sidecars,
+            targetLanguage: targetLanguage.isEmpty
+                ? subtitleTargetLanguage
+                : targetLanguage,
+          );
+          if (readiness.isSearchReady) {
+            alreadySatisfied++;
+            skipped.add({'title': media.title, 'reason': readiness.summary});
+            continue;
+          }
+          if (probe != null) {
+            if (readiness.state == SubtitleReadinessState.unavailable) {
+              unavailable++;
+              skipped.add({'title': media.title, 'reason': readiness.summary});
+              continue;
+            }
+          }
+
+          eligible++;
           try {
-            artifacts.addAll(await generator(media));
+            final generated = await generator(media);
+            final verified = <String>[];
+            for (final artifact in generated) {
+              if (artifact.trim().isEmpty) continue;
+              if (await File(artifact).exists()) verified.add(artifact);
+            }
+            if (verified.isEmpty) {
+              errors.add({'title': media.title, 'reason': '生成器没有留下可验证的字幕文件'});
+              continue;
+            }
+            artifacts.addAll(verified);
             processed++;
           } catch (error) {
-            errors.add('${media.title}: $error');
+            errors.add({'title': media.title, 'reason': error.toString()});
           }
         }
-        if (processed == 0 && ids.isNotEmpty) {
-          throw StateError(errors.join('\n'));
-        }
+
+        final outcome =
+            errors.isEmpty && unavailable == 0 && processed == eligible
+            ? 'succeeded'
+            : (processed > 0 || alreadySatisfied > 0 ? 'partial' : 'failed');
+        final summary =
+            '计划 ${ids.length} 项；生成 $processed 项，已有可搜索文本字幕 '
+            '$alreadySatisfied 项，'
+            '不可用 $unavailable 项，失败 ${errors.length} 项；'
+            '验证到 ${artifacts.length} 个字幕文件。';
         return {
+          'outcome': outcome,
+          'summary': summary,
+          'planned': ids.length,
+          'eligible': eligible,
           'processed': processed,
+          'alreadySatisfied': alreadySatisfied,
+          'unavailable': unavailable,
           'failed': errors.length,
           'errors': errors,
+          'skipped': skipped,
           'artifacts': artifacts,
+          'verifiedArtifactCount': artifacts.length,
+          'verified': outcome == 'succeeded',
+          'verifiedAt': verifiedAt,
         };
       case MediaAgentOperation.findDuplicates:
       case MediaAgentOperation.inspectLowQuality:
       case MediaAgentOperation.listUnwatched:
       case MediaAgentOperation.customFilter:
       case MediaAgentOperation.libraryReport:
-        return {'mediaIds': ids, 'count': ids.length};
+        final existing = <String>[];
+        final missing = <String>[];
+        for (final id in ids) {
+          if (await mediaRepository.getById(id) == null) {
+            missing.add(_planTitle(run, id));
+          } else {
+            existing.add(id);
+          }
+        }
+        return {
+          'outcome': missing.isEmpty ? 'succeeded' : 'partial',
+          'summary':
+              '重新验证 ${ids.length} 项，仍存在 ${existing.length} 项，'
+              '已失效 ${missing.length} 项。本操作只生成报告。',
+          'mediaIds': existing,
+          'count': existing.length,
+          'missingTitles': missing,
+          'readOnly': true,
+          'verified': true,
+          'verifiedAt': verifiedAt,
+        };
       case MediaAgentOperation.smartCollection:
         final name = run.plan.parameters['name']?.toString() ?? '智能合集';
         final query = run.plan.parameters['query']?.toString() ?? '';
+        final existing = <String>[];
+        final missing = <String>[];
+        for (final id in ids) {
+          if (await mediaRepository.getById(id) == null) {
+            missing.add(_planTitle(run, id));
+          } else {
+            existing.add(id);
+          }
+        }
+        if (existing.isEmpty) {
+          return {
+            'outcome': 'failed',
+            'summary': '执行前复核后没有仍然存在的媒体，未创建合集。',
+            'planned': ids.length,
+            'missingTitles': missing,
+            'verified': false,
+            'verifiedAt': verifiedAt,
+          };
+        }
         final collection = await collections.upsert(
           name: name,
           query: query,
-          mediaIds: ids,
+          mediaIds: existing,
         );
-        return {'collectionId': collection.id, 'mediaIds': ids};
+        final persisted = await collections.getById(collection.id);
+        final verified =
+            persisted != null &&
+            persisted.mediaIds.toSet().containsAll(existing) &&
+            existing.toSet().containsAll(persisted.mediaIds);
+        return {
+          'outcome': verified
+              ? (missing.isEmpty ? 'succeeded' : 'partial')
+              : 'failed',
+          'summary': verified
+              ? '已创建并验证“$name”，包含 ${existing.length} 项；'
+                    '执行前失效 ${missing.length} 项。'
+              : '合集写入后验证失败。',
+          'collectionId': collection.id,
+          'mediaIds': existing,
+          'planned': ids.length,
+          'missingTitles': missing,
+          'verified': verified,
+          'verifiedAt': verifiedAt,
+        };
+      case MediaAgentOperation.rematchMetadata:
+        final matcher = metadataMatcher;
+        if (matcher == null) {
+          throw StateError('TMDB 元数据匹配服务不可用');
+        }
+        final matches = _mapList(run.plan.parameters['metadataMatches']);
+        var applied = 0;
+        var alreadyMatched = 0;
+        var stale = 0;
+        var unavailable = 0;
+        final errors = <Map<String, String>>[];
+        final skipped = <Map<String, String>>[];
+        for (final match in matches) {
+          final id = match['mediaId']?.toString() ?? '';
+          final tmdbId = _intValue(match['tmdbId']);
+          final type = MediaType.fromString(match['type']?.toString());
+          if (!ids.contains(id) || id.isEmpty || tmdbId == null) {
+            errors.add({'title': '无效候选', 'reason': '计划中的 TMDB 候选不完整'});
+            continue;
+          }
+          final media = await mediaRepository.getById(id);
+          if (media == null) {
+            unavailable++;
+            skipped.add({'title': _planTitle(run, id), 'reason': '媒体记录已不存在'});
+            continue;
+          }
+          if (_matchesTmdb(media, tmdbId, type)) {
+            alreadyMatched++;
+            skipped.add({
+              'title': media.title,
+              'reason': '执行前复核时已匹配到该 TMDB 条目',
+            });
+            continue;
+          }
+
+          final sourceTitle = match['sourceTitle']?.toString() ?? '';
+          final sourceYear = match['sourceYear']?.toString() ?? '';
+          if (media.title != sourceTitle || media.year != sourceYear) {
+            stale++;
+            skipped.add({'title': media.title, 'reason': '计划生成后元数据已经变化，未覆盖'});
+            continue;
+          }
+
+          try {
+            final success = await matcher(id, tmdbId, type);
+            if (!success) {
+              errors.add({'title': media.title, 'reason': 'TMDB 详情获取或写入失败'});
+              continue;
+            }
+            if (!await _verifyMetadataMatch(
+              mediaId: id,
+              tmdbId: tmdbId,
+              type: type,
+              candidateTitle: match['title']?.toString() ?? '',
+            )) {
+              errors.add({'title': media.title, 'reason': '写入后未能验证 TMDB 身份'});
+              continue;
+            }
+            applied++;
+          } catch (_) {
+            errors.add({'title': media.title, 'reason': '元数据匹配执行失败'});
+          }
+        }
+
+        final outcome =
+            errors.isEmpty &&
+                unavailable == 0 &&
+                stale == 0 &&
+                applied + alreadyMatched == matches.length
+            ? 'succeeded'
+            : (applied > 0 || alreadyMatched > 0 ? 'partial' : 'failed');
+        return {
+          'outcome': outcome,
+          'summary':
+              '计划 ${matches.length} 项；应用并验证 $applied 项，'
+              '执行前已匹配 $alreadyMatched 项，计划后变化 $stale 项，'
+              '不可用 $unavailable 项，失败 ${errors.length} 项。',
+          'planned': matches.length,
+          'applied': applied,
+          'alreadyMatched': alreadyMatched,
+          'stale': stale,
+          'unavailable': unavailable,
+          'failed': errors.length,
+          'errors': errors,
+          'skipped': skipped,
+          'verified': outcome == 'succeeded',
+          'verifiedAt': verifiedAt,
+        };
+      case MediaAgentOperation.rebuildIntelligenceIndex:
+        final indexer = intelligenceIndexer;
+        if (indexer == null) {
+          throw StateError('Media Intelligence 索引器不可用');
+        }
+        var repaired = 0;
+        var alreadyCurrent = 0;
+        var unavailable = 0;
+        final errors = <Map<String, String>>[];
+        final skipped = <Map<String, String>>[];
+        for (final id in ids) {
+          final media = await mediaRepository.getById(id);
+          if (media == null) {
+            unavailable++;
+            skipped.add({'title': _planTitle(run, id), 'reason': '媒体记录已不存在'});
+            continue;
+          }
+
+          final before = await indexer.assessMedia(media);
+          if (before.state == IntelligenceIndexState.current) {
+            alreadyCurrent++;
+            skipped.add({'title': media.title, 'reason': '执行前复核时索引已经完整'});
+            continue;
+          }
+          if (before.state == IntelligenceIndexState.unsupported ||
+              before.state == IntelligenceIndexState.unavailable) {
+            unavailable++;
+            skipped.add({'title': media.title, 'reason': before.reason});
+            continue;
+          }
+
+          try {
+            final indexed = await indexer.indexMedia(media);
+            if (indexed == null) {
+              unavailable++;
+              skipped.add({'title': media.title, 'reason': '本地来源当前不可索引'});
+              continue;
+            }
+            final after = await indexer.assessMedia(media);
+            if (after.state != IntelligenceIndexState.current) {
+              errors.add({'title': media.title, 'reason': after.reason});
+              continue;
+            }
+            repaired++;
+          } catch (_) {
+            errors.add({'title': media.title, 'reason': '索引重建失败'});
+          }
+        }
+
+        final outcome =
+            errors.isEmpty &&
+                unavailable == 0 &&
+                repaired + alreadyCurrent == ids.length
+            ? 'succeeded'
+            : (repaired > 0 || alreadyCurrent > 0 ? 'partial' : 'failed');
+        return {
+          'outcome': outcome,
+          'summary':
+              '计划 ${ids.length} 项；修复并验证 $repaired 项，'
+              '执行前已恢复 $alreadyCurrent 项，不可用 $unavailable 项，'
+              '失败 ${errors.length} 项。',
+          'planned': ids.length,
+          'repaired': repaired,
+          'alreadyCurrent': alreadyCurrent,
+          'unavailable': unavailable,
+          'failed': errors.length,
+          'errors': errors,
+          'skipped': skipped,
+          'verified': outcome == 'succeeded',
+          'verifiedAt': verifiedAt,
+        };
     }
   }
 
@@ -281,10 +642,7 @@ class MediaAgentService {
       r'未观看|未看|没看|unwatched(?:\s*:\s*true)?',
     ).hasMatch(normalized);
     final normalizedTerms = normalized
-        .replaceAll(
-          RegExp(r'未观看|未看|没看|unwatched(?:\s*:\s*true)?'),
-          ' ',
-        )
+        .replaceAll(RegExp(r'未观看|未看|没看|unwatched(?:\s*:\s*true)?'), ' ')
         .replaceAll(RegExp(r'\b(?:and|or)\b|且|以及|并且|genre\s*:'), ' ')
         .split(RegExp(r'\s+'))
         .map((term) => term.trim())
@@ -310,9 +668,124 @@ class MediaAgentService {
     return matches;
   }
 
-  bool _isSubtitleCandidate(Media item) {
-    final path = _mediaPath(item);
-    if (path == null) return false;
+  Future<List<Media>> _subtitleCandidates(
+    List<Media> media,
+    String query,
+  ) async {
+    final candidates = <Media>[];
+    for (final item in media) {
+      if (!_matchesMediaQuery(item, query)) continue;
+      final path = _mediaPath(item);
+      if (path == null || !_isSupportedVideo(path)) continue;
+      if (!await File(path).exists()) continue;
+      try {
+        final sidecars = await ExternalSubtitleFinder.findFor(path);
+        final profile = await mediaProbeService?.profiles.getLatestByMediaId(
+          item.id,
+        );
+        final readiness = const SubtitleReadinessService().assess(
+          profile,
+          sidecars: sidecars,
+          targetLanguage: subtitleTargetLanguage,
+        );
+        if (readiness.isSearchReady) continue;
+        candidates.add(item);
+      } catch (_) {
+        // An unreadable directory is not a safe write target.
+      }
+    }
+    return candidates;
+  }
+
+  Future<List<Media>> _metadataRematchCandidates(
+    List<Media> media,
+    String query,
+    List<Map<String, dynamic>> matches,
+  ) async {
+    final normalizedQuery = query.trim();
+    if (normalizedQuery.isEmpty) {
+      throw StateError('修正元数据前，请明确提供影片或剧集名称');
+    }
+    final finder = metadataCandidateFinder;
+    if (finder == null) {
+      throw StateError('TMDB 元数据候选服务不可用');
+    }
+
+    final candidates = <Media>[];
+    for (final item in media) {
+      if (!_matchesMetadataQuery(item, normalizedQuery)) continue;
+      final candidate = await finder(item, normalizedQuery);
+      if (candidate == null) continue;
+      candidates.add(item);
+      matches.add({
+        'mediaId': item.id,
+        'sourceTitle': item.title,
+        'sourceYear': item.year,
+        'tmdbId': candidate.tmdbId,
+        'type': candidate.type.value,
+        'title': candidate.title,
+        'year': candidate.year,
+        'confidence': candidate.confidence,
+      });
+      if (candidates.length >= metadataRematchBatchLimit) break;
+    }
+    return candidates;
+  }
+
+  bool _matchesMetadataQuery(Media item, String query) {
+    final terms = query
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((term) => term.isNotEmpty)
+        .toList(growable: false);
+    final haystack = [
+      item.title,
+      item.year,
+      item.path,
+      item.fullPath ?? '',
+    ].join(' ').toLowerCase();
+    return terms.every(haystack.contains);
+  }
+
+  Future<List<Media>> _intelligenceRepairCandidates(
+    List<Media> media,
+    String query,
+  ) async {
+    final indexer = intelligenceIndexer;
+    if (indexer == null) {
+      throw StateError('Media Intelligence 索引器不可用');
+    }
+    final candidates = <Media>[];
+    for (final item in media) {
+      if (!_matchesMediaQuery(item, query)) continue;
+      final assessment = await indexer.assessMedia(item);
+      if (!assessment.needsRepair) continue;
+      candidates.add(item);
+      if (candidates.length >= intelligenceRepairBatchLimit) break;
+    }
+    return candidates;
+  }
+
+  bool _matchesMediaQuery(Media item, String query) {
+    final normalized = query.trim().toLowerCase();
+    if (normalized.isEmpty) return true;
+    final terms = normalized
+        .split(RegExp(r'\s+'))
+        .where((term) => term.isNotEmpty)
+        .toList(growable: false);
+    final haystack = [
+      item.title,
+      item.year,
+      item.type.name,
+      item.path,
+      item.fullPath ?? '',
+      ...item.genres,
+    ].join(' ').toLowerCase();
+    return terms.every(haystack.contains);
+  }
+
+  bool _isSupportedVideo(String path) {
     final extension = p.extension(path).toLowerCase();
     return const {
       '.mp4',
@@ -348,21 +821,80 @@ class MediaAgentService {
 
   String _previewDetail(MediaAgentOperation operation, Media item) =>
       switch (operation) {
-        MediaAgentOperation.batchSubtitles => _mediaPath(item) ?? '仅支持本地文件',
+        MediaAgentOperation.batchSubtitles => '本地文件 · 缺少已确认的目标语言文本字幕 · 执行前复核',
         MediaAgentOperation.findDuplicates => '文件指纹：${item.fileHash ?? '未记录'}',
         MediaAgentOperation.inspectLowQuality => '文件名/路径包含低分辨率标记',
         MediaAgentOperation.smartCollection => [
           item.year,
           ...item.genres,
         ].where((value) => value.isNotEmpty).join(' · '),
+        MediaAgentOperation.rematchMetadata => '等待明确的 TMDB 候选',
+        MediaAgentOperation.rebuildIntelligenceIndex => '当前文件的 AI 索引缺失或不完整',
         MediaAgentOperation.listUnwatched => '没有发现观看进度',
         MediaAgentOperation.customFilter => [
           item.year,
           if (item.rating != null) '⭐ ${item.rating}',
           ...item.genres,
         ].where((value) => value.isNotEmpty).join(' · '),
-        MediaAgentOperation.libraryReport => '媒体类型: ${item.type.name} · 年份: ${item.year}',
+        MediaAgentOperation.libraryReport =>
+          '媒体类型: ${item.type.name} · 年份: ${item.year}',
       };
+
+  String _metadataPreviewDetail(Media media, Map<String, dynamic>? match) {
+    if (match == null) return '没有可安全确认的 TMDB 候选';
+    final candidateTitle = match['title']?.toString() ?? '';
+    final candidateYear = match['year']?.toString() ?? '';
+    final tmdbId = match['tmdbId']?.toString() ?? '';
+    final confidence = match['confidence']?.toString() ?? '';
+    final before = [
+      media.title,
+      if (media.year.isNotEmpty) '(${media.year})',
+    ].join(' ');
+    final after = [
+      candidateTitle,
+      if (candidateYear.isNotEmpty) '($candidateYear)',
+    ].join(' ');
+    return '$before → $after · TMDB #$tmdbId'
+        '${confidence.isEmpty ? '' : ' · $confidence'}';
+  }
+
+  bool _matchesTmdb(Media media, int tmdbId, MediaType type) =>
+      media.tmdbId?.toString() == tmdbId.toString() && media.type == type;
+
+  Future<bool> _verifyMetadataMatch({
+    required String mediaId,
+    required int tmdbId,
+    required MediaType type,
+    required String candidateTitle,
+  }) async {
+    final direct = await mediaRepository.getById(mediaId);
+    if (direct != null && _matchesTmdb(direct, tmdbId, type)) return true;
+
+    // TV rematching may consolidate legacy season rows. In that case the
+    // original row can disappear, so verify the resulting canonical show.
+    final normalizedCandidate = _normalizedTitle(candidateTitle);
+    final all = await mediaRepository.browse(deduplicateShows: false);
+    return all.any(
+      (item) =>
+          _matchesTmdb(item, tmdbId, type) &&
+          (normalizedCandidate.isEmpty ||
+              _normalizedTitle(item.title) == normalizedCandidate),
+    );
+  }
+
+  String _normalizedTitle(String value) => value
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\-_.:：·/\\()（）\[\]【】]'), '');
+
+  String _planTitle(MediaAgentRun run, String mediaId) {
+    for (final item in run.preview) {
+      if (item.mediaId == mediaId && item.title.trim().isNotEmpty) {
+        return item.title;
+      }
+    }
+    return '已失效媒体';
+  }
 
   String _description(
     MediaAgentOperation operation,
@@ -371,14 +903,23 @@ class MediaAgentService {
     String collectionName,
   ) {
     return switch (operation) {
-      MediaAgentOperation.batchSubtitles => '将为 $count 个本地视频生成字幕缓存，不改写原视频文件。',
+      MediaAgentOperation.batchSubtitles =>
+        '将为 $count 个缺少 $subtitleTargetLanguage 可搜索文本字幕的本地视频'
+            '生成字幕缓存，不改写原视频文件。',
       MediaAgentOperation.findDuplicates => '发现 $count 个可能重复的媒体条目，只生成报告，不删除文件。',
       MediaAgentOperation.inspectLowQuality =>
         '发现 $count 个疑似低画质媒体，只生成报告，不移动文件。',
       MediaAgentOperation.smartCollection =>
         '将创建“$collectionName”，包含 $count 个媒体条目，规则：${query.trim().isEmpty ? '当前筛选结果' : query.trim()}。',
+      MediaAgentOperation.rematchMetadata =>
+        '将把 $count 个明确选中的本地条目匹配到预览中的 TMDB 候选；'
+            '每批最多 $metadataRematchBatchLimit 项，模糊候选不会进入计划。',
+      MediaAgentOperation.rebuildIntelligenceIndex =>
+        '将重新建立并验证 $count 个本地媒体的 AI 索引；每批最多 '
+            '$intelligenceRepairBatchLimit 项，不修改核心媒体库。',
       MediaAgentOperation.listUnwatched => '发现 $count 个没有观看记录的媒体，只生成清单。',
-      MediaAgentOperation.customFilter => '符合筛选条件的媒体共有 $count 项，查询规则：${query.trim().isEmpty ? '默认全库' : query.trim()}。',
+      MediaAgentOperation.customFilter =>
+        '符合筛选条件的媒体共有 $count 项，查询规则：${query.trim().isEmpty ? '默认全库' : query.trim()}。',
       MediaAgentOperation.libraryReport => '媒体库全盘扫描完成，共统计 $count 项媒体数据。',
     };
   }
@@ -389,4 +930,17 @@ class MediaAgentService {
             .where((item) => item.isNotEmpty)
             .toList(growable: false)
       : const [];
+
+  List<Map<String, dynamic>> _mapList(Object? value) => value is List
+      ? value
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList(growable: false)
+      : const [];
+
+  int? _intValue(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '');
+  }
 }
