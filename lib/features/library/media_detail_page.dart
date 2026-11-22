@@ -95,6 +95,7 @@ class _FallbackNetworkImage extends StatelessWidget {
   Widget _buildAt(BuildContext context, int index) {
     if (index < candidates.length) {
       return FilmlyNetworkImage(
+        key: ValueKey('${index}_${candidates[index]}'),
         imageUrl: candidates[index],
         fit: BoxFit.cover,
         alignment: alignment,
@@ -887,13 +888,19 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
 
   @override
   Widget build(BuildContext context) {
-    final details = ref.watch(
+    final episodeMeta = ref.watch(
       episodeDetailsProvider((
         showId: widget.show.id,
         season: widget.episode.seasonNumber,
         episode: widget.episode.episodeNumber,
-      )).select((a) => a.asData?.value),
+      )).select(
+        (a) => (
+          isLoading: a.isLoading && !a.hasValue,
+          details: a.asData?.value,
+        ),
+      ),
     );
+    final details = episodeMeta.details;
     final title = details?.name.isNotEmpty == true
         ? details!.name
         : (widget.episode.title.isEmpty
@@ -940,7 +947,9 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        _still(details?.stillUrl),
+                        episodeMeta.isLoading
+                            ? _stillPlaceholder()
+                            : _still(details?.stillUrl),
                         if (!isMobile)
                           AnimatedOpacity(
                             opacity: _hovered ? 1 : 0,

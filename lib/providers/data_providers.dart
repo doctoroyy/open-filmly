@@ -275,17 +275,16 @@ typedef SeasonRef = ({String showId, int season});
 /// Identifies one episode of one show for the episode-details lookup.
 typedef EpisodeRef = ({String showId, int season, int episode});
 
-/// 按季批量获取并持久化缓存分集元数据（keepAlive + 30 天 SQLite 缓存 + 过期后台刷新）。
+/// 按季批量获取并持久化缓存分集元数据（`autoDispose` + 仅非空结果 `keepAlive` + 30 天 SQLite 缓存 + 过期后台刷新）。
 ///
-/// 彻底替代逐集并发请求：每季仅发一次 `GET /tv/{id}/season/{s}`，
-/// 网络失败时返回空 Map 以便 UI 平滑回退到剧集封面，不阻塞界面。
+/// 彻底替代逐集并发请求：每季仅发一次 `GET /tv/{id}/season/{s}`；
+/// 仅当结果非空时调用 `ref.keepAlive()` 驻留内存；网络异常返回空 Map 时不保活，
+/// 退出详情页即自动销毁，以便下次进入详情页自动重试，同时 UI 平滑回退展示剧集封面。
 final seasonEpisodesProvider =
-    FutureProvider.family<Map<int, TmdbEpisodeDetails>, SeasonRef>((
+    FutureProvider.autoDispose.family<Map<int, TmdbEpisodeDetails>, SeasonRef>((
       ref,
       key,
     ) async {
-      ref.keepAlive();
-
       final show = await ref.watch(mediaByIdProvider(key.showId).future);
       final tmdbId = show?.tmdbId;
       if (tmdbId == null) return const {};
@@ -300,6 +299,7 @@ final seasonEpisodesProvider =
       final apiKey = config.tmdbApiKey.trim();
 
       if (cached != null && cached.episodes.isNotEmpty) {
+        ref.keepAlive();
         if (cacheService.isExpired(cached) && apiKey.isNotEmpty) {
           unawaited(
             cacheService
@@ -324,28 +324,65 @@ final seasonEpisodesProvider =
       if (apiKey.isEmpty) return const {};
 
       try {
-        return await cacheService.fetchAndCache(
+        final fresh = await cacheService.fetchAndCache(
           tmdbId: tmdbId,
           seasonNumber: key.season,
           apiKey: apiKey,
         );
+        if (fresh.isNotEmpty) {
+          ref.keepAlive();
+        }
+        return fresh;
       } catch (_) {
-        // 单季网络异常时降级返回空 Map，由 UI 平滑回退展示剧集封面。
+        // 单季网络异常时降级返回空 Map（不保活），退出后自动销毁以便下次重进重试。
         return const {};
       }
     });
 
-/// 单集 TMDB 元数据：从整季批量缓存 [seasonEpisodesProvider] 读取对应集，
-/// 彻底消除详情页按集逐个发起并发请求的连接风暴。
+/// 单集 TMDB 元数据（`autoDispose` + 仅非空 `keepAlive`）：
+/// 优先从整季批量缓存 [seasonEpisodesProvider] 读取对应集；
+/// 若整季返回空或缺少该集，则回退请求单集元数据，避免局部缺集误展示剧集主图。
 final episodeDetailsProvider =
-    FutureProvider.family<TmdbEpisodeDetails?, EpisodeRef>((ref, key) async {
+    FutureProvider.autoDispose.family<TmdbEpisodeDetails?, EpisodeRef>((
+      ref,
+      key,
+    ) async {
       final seasonEpisodes = await ref.watch(
         seasonEpisodesProvider((
           showId: key.showId,
           season: key.season,
         )).future,
       );
-      return seasonEpisodes[key.episode];
+      final hit = seasonEpisodes[key.episode];
+      if (hit != null) {
+        ref.keepAlive();
+        return hit;
+      }
+
+      final show = await ref.watch(mediaByIdProvider(key.showId).future);
+      final tmdbId = show?.tmdbId;
+      if (tmdbId == null) return null;
+
+      final config = await ref.watch(configProvider.future);
+      final apiKey = config.tmdbApiKey.trim();
+      if (apiKey.isEmpty) return null;
+
+      try {
+        final single = await ref
+            .watch(tmdbMetadataProvider)
+            .fetchEpisodeDetails(
+              tvId: tmdbId,
+              seasonNumber: key.season,
+              episodeNumber: key.episode,
+              apiKey: apiKey,
+            );
+        if (single != null) {
+          ref.keepAlive();
+        }
+        return single;
+      } catch (_) {
+        return null;
+      }
     });
 
 /// 详情页「相关演员」横向栏的演员列表（开启 keepAlive + 30 天持久化缓存）。

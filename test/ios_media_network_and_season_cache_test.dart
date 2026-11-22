@@ -440,6 +440,99 @@ void main() {
       );
       expect(result, isEmpty);
     });
+
+    test('seasonEpisodesProvider 网络失败返回空 Map 时不永久 keepAlive，恢复网络重新订阅可拉取', () async {
+      var failFirst = true;
+      handler = (request) async {
+        if (failFirst) {
+          return http.Response('error', 503);
+        }
+        if (request.url.path == '/3/tv/66732/season/1') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'episodes': [
+                  {
+                    'episode_number': 1,
+                    'name': '恢复后的第一集',
+                    'overview': '',
+                    'still_path': '/recovered_s1e1.jpg',
+                    'air_date': '2016-07-15',
+                    'vote_average': 8.6,
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('', 404);
+      };
+
+      final container = createContainer();
+      const seasonKey = (showId: 'tv-66732', season: 1);
+
+      final sub1 = container.listen(seasonEpisodesProvider(seasonKey), (_, _) {});
+      final first = await container.read(seasonEpisodesProvider(seasonKey).future);
+      expect(first, isEmpty);
+
+      // 释放所有监听后，未 keepAlive 的失败态应自动销毁；恢复网络后再次订阅必须重新请求成功
+      sub1.close();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      failFirst = false;
+
+      final sub2 = container.listen(seasonEpisodesProvider(seasonKey), (_, _) {});
+      addTearDown(sub2.close);
+      final recovered = await container.read(
+        seasonEpisodesProvider(seasonKey).future,
+      );
+      expect(recovered[1]?.name, '恢复后的第一集');
+      expect(
+        recovered[1]?.stillUrl,
+        'https://image.tmdb.org/t/p/w500/recovered_s1e1.jpg',
+      );
+    });
+
+    test('episodeDetailsProvider 在整季返回空或缺集时回退单集 fetchEpisodeDetails', () async {
+      handler = (request) async {
+        if (request.url.path == '/3/tv/66732/season/1') {
+          return http.Response(jsonEncode({'episodes': []}), 200);
+        }
+        if (request.url.path == '/3/tv/66732/season/1/episode/1') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'episode_number': 1,
+                'name': '单集回退标题',
+                'overview': '单集简介',
+                'still_path': '/single_ep1.jpg',
+                'air_date': '2016-07-15',
+                'vote_average': 8.7,
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('', 404);
+      };
+
+      final container = createContainer();
+      final detail = await container.read(
+        episodeDetailsProvider((
+          showId: 'tv-66732',
+          season: 1,
+          episode: 1,
+        )).future,
+      );
+
+      expect(detail?.name, '单集回退标题');
+      expect(
+        detail?.stillUrl,
+        'https://image.tmdb.org/t/p/w500/single_ep1.jpg',
+      );
+    });
   });
 
   group('分集剧照多级回退链与演员错误诊断 Widget 测试', () {
@@ -639,6 +732,166 @@ void main() {
       // 清空剩余重试定时器，确保无 pending timer 泄漏
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('_EpisodeCard 加载中不提前渲染剧集 backdrop，加载完成后渲染各集独立剧照', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(520, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final mediaRepo = MediaRepository(db);
+      final episodeRepo = EpisodeRepository(db);
+      final configRepo = ConfigRepository(db);
+
+      await mediaRepo.upsert(
+        Media(
+          id: 'tv-show-2',
+          title: '怪奇物语',
+          year: '2016',
+          type: MediaType.tv,
+          path: '/tv/st2',
+          posterPath: 'https://image.tmdb.org/t/p/w500/st2_poster.jpg',
+          detailsJson: jsonEncode({
+            'tmdbId': 66732,
+            'backdrop_path': '/st2_backdrop.jpg',
+          }),
+        ),
+      );
+      await episodeRepo.upsert(
+        const Episode(
+          id: 'tv-show-2_s1e1',
+          showId: 'tv-show-2',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          title: '第1集',
+          path: '/tv/st2/S01E01.mkv',
+        ),
+      );
+      await episodeRepo.upsert(
+        const Episode(
+          id: 'tv-show-2_s1e2',
+          showId: 'tv-show-2',
+          seasonNumber: 1,
+          episodeNumber: 2,
+          title: '第2集',
+          path: '/tv/st2/S01E02.mkv',
+        ),
+      );
+      await configRepo.save(const AppConfig(tmdbApiKey: 'valid-key'));
+
+      final seasonCompleter = Completer<http.Response>();
+      final client = MockClient((request) async {
+        if (request.url.path == '/3/tv/66732/season/1') {
+          return seasonCompleter.future;
+        }
+        return http.Response(jsonEncode({'cast': []}), 200);
+      });
+      final tmdb = TmdbMetadataService(client);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            tmdbMetadataProvider.overrideWithValue(tmdb),
+            tmdbSeasonCacheProvider.overrideWithValue(
+              TmdbSeasonCacheService(db, tmdb),
+            ),
+            tmdbCreditsCacheProvider.overrideWithValue(
+              TmdbCreditsCacheService(db, tmdb),
+            ),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: const MediaDetailPage(id: 'tv-show-2'),
+          ),
+        ),
+      );
+
+      // 让 FutureProvider 进入 loading 状态
+      await tester.pump();
+      await tester.pump();
+
+      final card1Finder = find.byKey(const Key('episode_card_tv-show-2_s1e1'));
+      final card2Finder = find.byKey(const Key('episode_card_tv-show-2_s1e2'));
+      expect(card1Finder, findsOneWidget);
+      expect(card2Finder, findsOneWidget);
+
+      // 加载过程中只显示占位 E01 / E02，不提前使用剧集 backdrop 填充每集封面
+      expect(
+        find.descendant(
+          of: card1Finder,
+          matching: find.byType(FilmlyNetworkImage),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: card2Finder,
+          matching: find.byType(FilmlyNetworkImage),
+        ),
+        findsNothing,
+      );
+
+      // 完成整季返回后，每集独立展示自己的 stillUrl 且带有唯一 ValueKey
+      seasonCompleter.complete(
+        http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'episodes': [
+                {
+                  'episode_number': 1,
+                  'name': '向导',
+                  'overview': '',
+                  'still_path': '/ep1_still.jpg',
+                  'air_date': '2016-07-15',
+                  'vote_average': 8.2,
+                },
+                {
+                  'episode_number': 2,
+                  'name': '怪人',
+                  'overview': '',
+                  'still_path': '/ep2_still.jpg',
+                  'air_date': '2016-07-15',
+                  'vote_average': 8.4,
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final img1 = tester.widget<FilmlyNetworkImage>(
+        find.descendant(
+          of: card1Finder,
+          matching: find.byType(FilmlyNetworkImage),
+        ),
+      );
+      final img2 = tester.widget<FilmlyNetworkImage>(
+        find.descendant(
+          of: card2Finder,
+          matching: find.byType(FilmlyNetworkImage),
+        ),
+      );
+      expect(img1.imageUrl, 'https://image.tmdb.org/t/p/w500/ep1_still.jpg');
+      expect(
+        img1.key,
+        const ValueKey('0_https://image.tmdb.org/t/p/w500/ep1_still.jpg'),
+      );
+      expect(img2.imageUrl, 'https://image.tmdb.org/t/p/w500/ep2_still.jpg');
+      expect(
+        img2.key,
+        const ValueKey('0_https://image.tmdb.org/t/p/w500/ep2_still.jpg'),
+      );
     });
   });
 }
