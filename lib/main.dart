@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_skill/flutter_skill.dart';
 import 'package:window_manager/window_manager.dart';
@@ -25,6 +27,18 @@ Future<void> main(List<String> args) async {
   if (PlatformCapabilities.isDesktop) {
     await _runDesktop(args);
     return;
+  }
+
+  // 手机端非播放页锁定竖屏（参考 iOS 网易爆米花），避免退出横屏播放器后卡在横屏。
+  // iPad / 平板（shortestSide >= 600）保持自由旋转。
+  final view = ui.PlatformDispatcher.instance.implicitView;
+  if (view != null) {
+    final logicalSize = view.physicalSize / view.devicePixelRatio;
+    if (logicalSize.shortestSide < 600) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+      ]);
+    }
   }
 
   runApp(const ProviderScope(child: OpenFilmlyApp()));

@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,7 +25,7 @@ class AddResourceSourcePage extends StatelessWidget {
   }
 
   void _openEditor(BuildContext context, ResourceSourceType type) {
-    context.go(
+    context.push(
       Uri(
         path: '/sources/edit',
         queryParameters: {'type': type.name},
@@ -35,6 +36,7 @@ class AddResourceSourcePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
@@ -44,26 +46,14 @@ class AddResourceSourcePage extends StatelessWidget {
             child: ListView(
               physics: const BouncingScrollPhysics(),
               padding: EdgeInsets.fromLTRB(
-                isMobile ? 20 : 36,
-                isMobile ? 18 : 28,
-                isMobile ? 20 : 36,
+                hPad,
+                isMobile ? 14 : 28,
+                hPad,
                 40,
               ),
               children: [
                 _PageHeader(title: '添加新文件源', onBack: () => _back(context)),
-                const SizedBox(height: 28),
-                _SourceSection(
-                  title: '发现可用资源',
-                  children: [
-                    _SourceOptionTile(
-                      icon: Icons.cloud_download_rounded,
-                      title: '中国移动云盘',
-                      badge: '领流量',
-                      enabled: false,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 24),
                 _SourceSection(
                   title: '本地存储',
                   children: [
@@ -71,7 +61,7 @@ class AddResourceSourcePage extends StatelessWidget {
                       icon: Icons.folder_copy_rounded,
                       title: '本地目录',
                       subtitle: '浏览设备或电脑上的文件夹',
-                      onTap: () => context.go('/sources/local'),
+                      onTap: () => context.push('/sources/local'),
                     ),
                   ],
                 ),
@@ -120,20 +110,19 @@ class AddResourceSourcePage extends StatelessWidget {
                 ),
                 const SizedBox(height: 22),
                 _SourceSection(
-                  title: '云盘',
+                  title: '云盘（即将支持）',
                   children: [
-                    for (final item in const [
-                      ('百度网盘', ''),
-                      ('115 网盘', '超高清'),
-                      ('光鸣云盘', 'New'),
-                      ('天翼云盘', '领会员'),
-                      ('阿里云盘', ''),
-                      ('123 云盘', '不限速'),
+                    for (final name in const [
+                      '阿里云盘',
+                      '百度网盘',
+                      '115 网盘',
+                      '123 云盘',
+                      '天翼云盘',
                     ])
                       _SourceOptionTile(
                         icon: Icons.cloud_rounded,
-                        title: item.$1,
-                        badge: item.$2.isEmpty ? null : item.$2,
+                        title: name,
+                        badge: '即将支持',
                         enabled: false,
                       ),
                   ],
@@ -360,12 +349,16 @@ class _ResourceSourceEditorPageState
     final configAsync = ref.watch(configProvider);
     if (configAsync.hasValue) _prefill(configAsync.value!);
     final isMobile = PlatformCapabilities.isMobile;
-    final title = '添加 ${widget.type.label}';
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
+    final isEditing = widget.sourceId != null;
+    final title = isEditing
+        ? '编辑 ${widget.type.label}'
+        : '添加 ${widget.type.label}';
     return Scaffold(
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: configAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const Center(child: FilmlyLoadingIndicator()),
           error: (error, _) => Center(child: Text('加载配置失败：$error')),
           data: (_) => Center(
             child: ConstrainedBox(
@@ -373,14 +366,14 @@ class _ResourceSourceEditorPageState
               child: ListView(
                 physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(
-                  isMobile ? 20 : 36,
-                  isMobile ? 18 : 28,
-                  isMobile ? 20 : 36,
+                  hPad,
+                  isMobile ? 14 : 28,
+                  hPad,
                   36,
                 ),
                 children: [
                   _PageHeader(title: title, onBack: _back),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 24),
                   _editorCard(),
                   if (_error != null) ...[
                     const SizedBox(height: 14),
@@ -392,17 +385,13 @@ class _ResourceSourceEditorPageState
                   const SizedBox(height: 24),
                   FilmlyGlassButton(
                     key: const Key('resource_source_save_button'),
-                    label: _saving ? '保存中…' : '确认添加',
+                    label: _saving ? '保存中…' : (isEditing ? '保存修改' : '确认添加'),
                     icon: _saving ? null : Icons.check_rounded,
                     accent: true,
                     leading: _saving
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
+                        ? const FilmlyLoadingIndicator(
+                            radius: 8,
+                            color: Colors.white,
                           )
                         : null,
                     onTap: _saving ? null : _save,
@@ -419,9 +408,10 @@ class _ResourceSourceEditorPageState
   Widget _editorCard() {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.78),
-        borderRadius: BorderRadius.circular(20),
+        color: FilmlyPalette.card,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: FilmlyPalette.divider),
+        boxShadow: FilmlyPalette.cardShadow,
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
@@ -500,6 +490,43 @@ class _ResourceSourceEditorPageState
   }
 
   Widget _protocolField() {
+    if (PlatformCapabilities.isIOS) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(left: 2, bottom: 8),
+            child: Text(
+              '协议',
+              style: TextStyle(
+                color: FilmlyPalette.textSecondary,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: double.infinity,
+            child: CupertinoSlidingSegmentedControl<String>(
+              groupValue: _protocol,
+              children: const {
+                'http': Padding(
+                  padding: EdgeInsets.symmetric(vertical: 7),
+                  child: Text('HTTP', style: TextStyle(fontSize: 13.5)),
+                ),
+                'https': Padding(
+                  padding: EdgeInsets.symmetric(vertical: 7),
+                  child: Text('HTTPS', style: TextStyle(fontSize: 13.5)),
+                ),
+              },
+              onValueChanged: (value) {
+                if (value != null) setState(() => _protocol = value);
+              },
+            ),
+          ),
+        ],
+      );
+    }
     return InputDecorator(
       decoration: _inputDecoration('协议'),
       child: DropdownButtonHideUnderline(
@@ -600,9 +627,10 @@ class _SourceSection extends StatelessWidget {
         ),
         DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.78),
+            color: FilmlyPalette.card,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: FilmlyPalette.divider),
+            boxShadow: FilmlyPalette.cardShadow,
           ),
           child: Column(children: result),
         ),

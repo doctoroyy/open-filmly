@@ -205,7 +205,7 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: configAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const Center(child: FilmlyLoadingIndicator()),
           error: (e, _) => Center(child: Text('加载失败：$e')),
           data: (config) => _body(context, config.selectedFolders),
         ),
@@ -215,7 +215,12 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
 
   Widget _body(BuildContext context, List<String> folders) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
+      padding: EdgeInsets.fromLTRB(
+        FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+        PlatformCapabilities.isMobile ? 12 : 28,
+        FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+        24,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -256,11 +261,7 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               FilmlyGlassButton(
                 label: _scanning ? '扫描中…' : '扫描全部',
                 leading: _scanning
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const FilmlyLoadingIndicator(radius: 8)
                     : null,
                 icon: _scanning ? null : Icons.refresh_rounded,
                 onTap: _scanning || folders.isEmpty ? null : _scanAll,
@@ -268,11 +269,7 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               FilmlyGlassButton(
                 label: _enriching ? '抓取中…' : '重新匹配元数据',
                 leading: _enriching
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const FilmlyLoadingIndicator(radius: 8)
                     : null,
                 icon: _enriching ? null : Icons.auto_awesome_rounded,
                 onTap: _enriching
@@ -300,6 +297,7 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
   }
 
   Widget _emptyState() {
+    final isMobile = PlatformCapabilities.isMobile;
     return Expanded(
       child: Center(
         child: Column(
@@ -309,8 +307,10 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               width: 78,
               height: 78,
               decoration: BoxDecoration(
-                color: FilmlyPalette.surface,
-                borderRadius: BorderRadius.circular(28),
+                color: FilmlyPalette.card,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: FilmlyPalette.divider),
+                boxShadow: FilmlyPalette.cardShadow,
               ),
               child: const Icon(
                 Icons.folder_open_rounded,
@@ -319,9 +319,9 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
-              '还没有添加文件夹',
-              style: TextStyle(
+            Text(
+              isMobile ? '还没有导入本地视频' : '还没有添加文件夹',
+              style: const TextStyle(
                 color: FilmlyPalette.textPrimary,
                 fontSize: 20,
                 fontWeight: FontWeight.w700,
@@ -329,9 +329,12 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               ),
             ),
             const SizedBox(height: 10),
-            const Text(
-              '点击上方“添加文件夹”选择包含影片的目录。',
-              style: TextStyle(
+            Text(
+              isMobile
+                  ? '点击上方“导入视频”选择设备中的本地视频。'
+                  : '点击上方“添加文件夹”选择包含影片的目录。',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
                 color: FilmlyPalette.textSecondary,
                 fontSize: 14,
                 fontWeight: FontWeight.w400,
@@ -345,9 +348,10 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
 
   Widget _folderTile(String path) {
     return FilmlyGlassPanel(
-      borderRadius: BorderRadius.circular(24),
-      color: FilmlyPalette.surface,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      borderRadius: BorderRadius.circular(16),
+      color: FilmlyPalette.card,
+      boxShadow: FilmlyPalette.cardShadow,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Row(
         children: [
           Container(
@@ -355,7 +359,7 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
             height: 42,
             decoration: BoxDecoration(
               color: const Color(0xFF66A3FF).withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: const Icon(
               Icons.folder_rounded,
@@ -370,25 +374,26 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
               style: const TextStyle(
                 color: FilmlyPalette.textPrimary,
                 fontSize: 14,
-                fontWeight: FontWeight.w400,
+                fontWeight: FontWeight.w500,
               ),
               overflow: TextOverflow.ellipsis,
             ),
           ),
           const SizedBox(width: 12),
-          GestureDetector(
+          FilmlyTapScale(
             onTap: () => _removeFolder(path),
+            pressedScale: 0.9,
             child: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
+              width: 32,
+              height: 32,
+              decoration: const BoxDecoration(
                 color: FilmlyPalette.surface,
-                borderRadius: BorderRadius.circular(12),
+                shape: BoxShape.circle,
               ),
               child: const Icon(
                 Icons.close_rounded,
                 color: FilmlyPalette.textSecondary,
-                size: 18,
+                size: 17,
               ),
             ),
           ),

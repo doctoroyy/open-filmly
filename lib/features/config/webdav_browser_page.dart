@@ -11,6 +11,7 @@ import '../../services/library/media_library_entry_factory.dart';
 import '../../services/playback/external_subtitle_finder.dart';
 import '../../services/playback/playback_source_resolver.dart';
 import '../../services/webdav/webdav_service.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../widgets/filmly_design.dart';
 import '../player/player_page.dart';
 
@@ -93,6 +94,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
   bool _prefilled = false;
   bool _loading = false;
   bool _importing = false;
+  bool _obscurePass = true;
   String? _error;
 
   /// Directory stack; empty means the server root ('/').
@@ -404,7 +406,12 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
+          padding: EdgeInsets.fromLTRB(
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            PlatformCapabilities.isMobile ? 12 : 28,
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            24,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -417,6 +424,12 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                 subtitle: _connected
                     ? '已连接 · ${_currentPath == '/' ? '根目录' : _currentPath}'
                     : '连接到 WebDAV 兼容的云存储或 NAS',
+                trailing: _connected
+                    ? FilmlyIconButton(
+                        icon: Icons.link_off_rounded,
+                        onTap: _disconnect,
+                      )
+                    : null,
               ),
               const SizedBox(height: 24),
               if (!_connected) _connectForm() else _browser(),
@@ -434,11 +447,29 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _field(_urlCtrl, 'WebDAV 地址', 'https://dav.example.com/dav'),
-            const SizedBox(height: 14),
-            _field(_userCtrl, '用户名（可选）', 'username'),
-            const SizedBox(height: 14),
-            _field(_passCtrl, '密码（可选）', '••••••', obscure: true),
+            FilmlyGlassPanel(
+              borderRadius: BorderRadius.circular(18),
+              color: FilmlyPalette.card,
+              boxShadow: FilmlyPalette.cardShadow,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _field(_urlCtrl, 'WebDAV 地址', 'https://dav.example.com/dav'),
+                  const SizedBox(height: 14),
+                  _field(_userCtrl, '用户名（可选）', 'username'),
+                  const SizedBox(height: 14),
+                  _field(
+                    _passCtrl,
+                    '密码（可选）',
+                    '••••••',
+                    obscure: _obscurePass,
+                    onToggleObscure: () =>
+                        setState(() => _obscurePass = !_obscurePass),
+                  ),
+                ],
+              ),
+            ),
             if (_error != null) ...[
               const SizedBox(height: 16),
               Text(
@@ -446,17 +477,13 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                 style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
               ),
             ],
-            const SizedBox(height: 24),
+            const SizedBox(height: 22),
             FilmlyGlassButton(
               label: _connecting ? '连接中…' : '连接',
               icon: _connecting ? null : Icons.link_rounded,
               accent: true,
               leading: _connecting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
+                  ? const FilmlyLoadingIndicator(radius: 8)
                   : null,
               onTap: _connecting ? null : _connect,
             ),
@@ -486,11 +513,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                 icon: _importing ? null : Icons.download_rounded,
                 accent: true,
                 leading: _importing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const FilmlyLoadingIndicator(radius: 8)
                     : null,
                 onTap: _importing ? null : _importCurrentFolder,
               ),
@@ -500,11 +523,6 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                     ? Icons.deselect_rounded
                     : Icons.select_all_rounded,
                 onTap: _loading ? null : _toggleSelectAll,
-              ),
-              FilmlyGlassButton(
-                label: '断开',
-                icon: Icons.link_off_rounded,
-                onTap: _disconnect,
               ),
             ],
           ),
@@ -525,7 +543,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
           const SizedBox(height: 12),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? const Center(child: FilmlyLoadingIndicator())
                 : _entries.isEmpty
                 ? const Center(
                     child: Text(
@@ -558,12 +576,14 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
 
     return Opacity(
       opacity: tappable ? 1 : 0.5,
-      child: GestureDetector(
+      child: FilmlyTapScale(
         onTap: tappable ? () => _onTapEntry(entry) : null,
+        pressedScale: 0.98,
         child: FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(18),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          borderRadius: BorderRadius.circular(14),
+          color: FilmlyPalette.card,
+          boxShadow: FilmlyPalette.cardShadow,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
               Icon(icon, color: color, size: 22),
@@ -610,6 +630,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
     String label,
     String hint, {
     bool obscure = false,
+    VoidCallback? onToggleObscure,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -623,26 +644,49 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
           ),
         ),
         const SizedBox(height: 8),
-        FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(14),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          child: TextField(
-            controller: controller,
-            obscureText: obscure,
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: 15,
-            ),
-            cursorColor: FilmlyPalette.accent,
-            decoration: InputDecoration(
-              hintText: hint,
-              hintStyle: const TextStyle(
-                color: FilmlyPalette.textMuted,
-                fontSize: 15,
+        Container(
+          decoration: BoxDecoration(
+            color: FilmlyPalette.background,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: FilmlyPalette.divider),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  obscureText: obscure,
+                  style: const TextStyle(
+                    color: FilmlyPalette.textPrimary,
+                    fontSize: 15,
+                  ),
+                  cursorColor: FilmlyPalette.accent,
+                  decoration: InputDecoration(
+                    hintText: hint,
+                    hintStyle: const TextStyle(
+                      color: FilmlyPalette.textMuted,
+                      fontSize: 15,
+                    ),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                ),
               ),
-              border: InputBorder.none,
-            ),
+              if (onToggleObscure != null)
+                IconButton(
+                  onPressed: onToggleObscure,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 19,
+                    color: FilmlyPalette.textMuted,
+                  ),
+                ),
+            ],
           ),
         ),
       ],

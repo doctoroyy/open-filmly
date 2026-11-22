@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/platform_capabilities.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../widgets/filmly_design.dart';
 import '../../data/intelligence/watch_event_repository.dart';
@@ -71,14 +72,17 @@ class PersonalMemoryPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final summary = ref.watch(personalMemorySummaryProvider);
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: summary.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const Center(child: FilmlyLoadingIndicator()),
           error: (error, _) => Center(child: Text('读取观看记忆失败：$error')),
           data: (value) => ListView(
-            padding: const EdgeInsets.fromLTRB(24, 22, 24, 36),
+            physics: const BouncingScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 22, hPad, 36),
             children: [
               Row(
                 children: [
@@ -88,12 +92,14 @@ class PersonalMemoryPage extends ConsumerWidget {
                         context.canPop() ? context.pop() : context.go('/me'),
                   ),
                   const SizedBox(width: 14),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Personal Film Memory',
+                      '观看记忆',
                       style: TextStyle(
-                        fontSize: 26,
+                        color: FilmlyPalette.textPrimary,
+                        fontSize: isMobile ? 24 : 26,
                         fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
                       ),
                     ),
                   ),
@@ -109,16 +115,23 @@ class PersonalMemoryPage extends ConsumerWidget {
                 '你的观看记忆默认只保存在本机，用来理解你看过什么、反复看过什么以及偏好的主题。',
                 style: TextStyle(color: FilmlyPalette.textMuted, height: 1.45),
               ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  _stat('观看媒体', value.watchedAssets.toString()),
-                  _stat('看完', value.completedAssets.toString()),
-                  _stat('重复观看', value.repeatAssets.toString()),
-                  _stat('事件', value.totalEvents.toString()),
-                ],
+              const SizedBox(height: 18),
+              FilmlyGlassPanel(
+                borderRadius: BorderRadius.circular(16),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 16,
+                ),
+                child: Row(
+                  children: [
+                    _stat('观看媒体', value.watchedAssets.toString()),
+                    _stat('看完', value.completedAssets.toString()),
+                    _stat('重复观看', value.repeatAssets.toString()),
+                    _stat('事件', value.totalEvents.toString()),
+                  ],
+                ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
               _section(
                 title: '偏好主题',
                 child: value.topicCounts.isEmpty
@@ -173,7 +186,11 @@ class PersonalMemoryPage extends ConsumerWidget {
       children: [
         Text(
           value,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          style: const TextStyle(
+            color: FilmlyPalette.textPrimary,
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         const SizedBox(height: 4),
         Text(
@@ -191,7 +208,14 @@ class PersonalMemoryPage extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              title,
+              style: const TextStyle(
+                color: FilmlyPalette.textPrimary,
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             const SizedBox(height: 12),
             child,
           ],

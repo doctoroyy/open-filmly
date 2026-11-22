@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/platform/open_player.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
 import '../../data/intelligence/agent_models.dart';
 import '../../features/player/player_page.dart';
@@ -442,22 +443,22 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Rename conversation'),
+        title: const Text('重命名对话'),
         content: TextField(
           controller: controller,
           autofocus: true,
           onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
-          decoration: const InputDecoration(hintText: 'Conversation title'),
+          decoration: const InputDecoration(hintText: '输入对话标题'),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
+            child: const Text('取消'),
           ),
           FilledButton(
             onPressed: () =>
                 Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('Save'),
+            child: const Text('保存'),
           ),
         ],
       ),
@@ -470,18 +471,18 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     return await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('Delete conversation?'),
+            title: const Text('删除此对话？'),
             content: Text(
-              '“${conversation.title}” and its local messages will be removed. Your media, collections, and completed plans will stay intact.',
+              '将移除“${conversation.title}”及其本地对话记录。你的媒体文件、智能合集和已完成的计划不会受影响。',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('Cancel'),
+                child: const Text('取消'),
               ),
               FilledButton.tonal(
                 onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('Delete'),
+                child: const Text('删除'),
               ),
             ],
           ),
@@ -504,7 +505,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F5F2),
+      backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -518,11 +519,11 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                     width: constraints.maxWidth >= 1120 ? _railWidth : 232,
                     child: _conversationRail(),
                   ),
-                  const VerticalDivider(width: 1, color: Color(0xFFE5E2DC)),
+                  const VerticalDivider(width: 1, color: FilmlyPalette.divider),
                 ],
                 Expanded(child: _thread(railVisible: railVisible)),
                 if (drawerInline) ...[
-                  const VerticalDivider(width: 1, color: Color(0xFFE5E2DC)),
+                  const VerticalDivider(width: 1, color: FilmlyPalette.divider),
                   SizedBox(
                     width: _drawerWidth,
                     child: _planDetailPanel(_detailRun!),
@@ -544,12 +545,12 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           children: [
             const Expanded(
               child: Text(
-                'CONVERSATIONS',
+                '对话列表',
                 style: TextStyle(
                   color: FilmlyPalette.textMuted,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.05,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
                 ),
               ),
             ),
@@ -567,10 +568,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               await _startNewConversation();
             },
             icon: const Icon(Icons.edit_outlined, size: 16),
-            label: const Text('New conversation'),
+            label: const Text('新对话'),
             style: OutlinedButton.styleFrom(
               foregroundColor: FilmlyPalette.textPrimary,
-              side: const BorderSide(color: Color(0xFFE5E2DC)),
+              side: const BorderSide(color: FilmlyPalette.divider),
               padding: const EdgeInsets.symmetric(vertical: 11),
             ),
           ),
@@ -590,7 +591,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               _showArchived ? Icons.inbox_outlined : Icons.archive_outlined,
               size: 15,
             ),
-            label: Text(_showArchived ? 'Active conversations' : 'Archived'),
+            label: Text(_showArchived ? '进行中' : '已归档'),
             style: TextButton.styleFrom(
               foregroundColor: FilmlyPalette.textSecondary,
               textStyle: const TextStyle(
@@ -607,7 +608,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
 
     if (_loading) {
       children.add(
-        const Expanded(child: Center(child: CircularProgressIndicator())),
+        const Expanded(child: Center(child: FilmlyLoadingIndicator())),
       );
     } else if (_conversations.isEmpty) {
       children.add(
@@ -618,8 +619,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               alignment: Alignment.topLeft,
               child: Text(
                 _showArchived
-                    ? 'No archived conversations.'
-                    : 'Your saved questions and plans will appear here.',
+                    ? '暂无已归档的对话。'
+                    : '你保存的提问与整理计划都会出现在这里。',
                 style: const TextStyle(
                   color: FilmlyPalette.textMuted,
                   fontSize: 12,
@@ -635,7 +636,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     }
 
     return DecoratedBox(
-      decoration: const BoxDecoration(color: Color(0xFFFFFDFC)),
+      decoration: const BoxDecoration(color: FilmlyPalette.card),
       child: Column(children: children),
     );
   }
@@ -760,7 +761,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               ),
             ),
             PopupMenuButton<_ConversationAction>(
-              tooltip: 'Conversation options',
+              tooltip: '对话操作',
               icon: const Icon(
                 Icons.more_horiz_rounded,
                 size: 18,
@@ -771,26 +772,26 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               itemBuilder: (context) => [
                 const PopupMenuItem(
                   value: _ConversationAction.rename,
-                  child: Text('Rename'),
+                  child: Text('重命名'),
                 ),
                 PopupMenuItem(
                   value: conversation.isPinned
                       ? _ConversationAction.unpin
                       : _ConversationAction.pin,
-                  child: Text(conversation.isPinned ? 'Unpin' : 'Pin'),
+                  child: Text(conversation.isPinned ? '取消置顶' : '置顶'),
                 ),
                 PopupMenuItem(
                   value: conversation.isArchived
                       ? _ConversationAction.unarchive
                       : _ConversationAction.archive,
                   child: Text(
-                    conversation.isArchived ? 'Unarchive' : 'Archive',
+                    conversation.isArchived ? '取消归档' : '归档',
                   ),
                 ),
                 const PopupMenuDivider(),
                 const PopupMenuItem(
                   value: _ConversationAction.delete,
-                  child: Text('Delete'),
+                  child: Text('删除'),
                 ),
               ],
             ),
@@ -805,7 +806,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     return Column(
       children: [
         _threadHeader(conversation, railVisible: railVisible),
-        const Divider(height: 1, color: Color(0xFFE5E2DC)),
+        const Divider(height: 1, color: FilmlyPalette.divider),
         Expanded(child: _threadBody()),
         if (_error != null) _errorPanel(),
         _composer(),
@@ -817,13 +818,26 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     AgentConversation? conversation, {
     required bool railVisible,
   }) {
+    final isMobile = PlatformCapabilities.isMobile;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 16, 20, 14),
+      padding: EdgeInsets.fromLTRB(
+        isMobile ? 16 : 22,
+        isMobile ? 12 : 16,
+        isMobile ? 12 : 20,
+        12,
+      ),
       child: Row(
         children: [
           if (!railVisible) ...[
+            FilmlyIconButton(
+              icon: Icons.chevron_left_rounded,
+              size: 36,
+              radius: 18,
+              onTap: () => context.canPop() ? context.pop() : context.go('/me'),
+            ),
+            const SizedBox(width: 6),
             IconButton(
-              tooltip: 'Conversations',
+              tooltip: '对话列表',
               onPressed: _openConversationSheet,
               icon: const Icon(Icons.forum_outlined),
             ),
@@ -857,7 +871,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                       children: [
                         Flexible(
                           child: Text(
-                            conversation?.title ?? 'New conversation',
+                            conversation?.title ?? '新对话',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -883,8 +897,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 const SizedBox(height: 2),
                 Text(
                   conversation == null
-                      ? 'Local draft · saved after your first message'
-                      : 'Local conversation · ${_relativeTime(conversation.updatedAt)}',
+                      ? '本地草稿 · 发送首条消息后自动保存'
+                      : '本地对话 · ${_relativeTime(conversation.updatedAt)}',
                   style: const TextStyle(
                     color: FilmlyPalette.textMuted,
                     fontSize: 11,
@@ -895,60 +909,75 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           ),
           if (conversation != null)
             PopupMenuButton<_ConversationAction>(
-              tooltip: 'Conversation options',
+              tooltip: '对话操作',
               onSelected: (action) =>
                   _handleConversationAction(action, conversation),
               itemBuilder: (context) => [
                 const PopupMenuItem(
                   value: _ConversationAction.rename,
-                  child: Text('Rename'),
+                  child: Text('重命名'),
                 ),
                 PopupMenuItem(
                   value: conversation.isPinned
                       ? _ConversationAction.unpin
                       : _ConversationAction.pin,
-                  child: Text(conversation.isPinned ? 'Unpin' : 'Pin'),
+                  child: Text(conversation.isPinned ? '取消置顶' : '置顶'),
                 ),
                 PopupMenuItem(
                   value: conversation.isArchived
                       ? _ConversationAction.unarchive
                       : _ConversationAction.archive,
                   child: Text(
-                    conversation.isArchived ? 'Unarchive' : 'Archive',
+                    conversation.isArchived ? '取消归档' : '归档',
                   ),
                 ),
                 const PopupMenuDivider(),
                 const PopupMenuItem(
                   value: _ConversationAction.delete,
-                  child: Text('Delete'),
+                  child: Text('删除'),
                 ),
               ],
             ),
-          TextButton.icon(
-            key: const Key('agent_open_command_palette'),
-            onPressed: () => MediaCommandPalette.show(context),
-            icon: const Icon(Icons.search_rounded, size: 17),
-            label: const Text('Search  ⌘K'),
-            style: TextButton.styleFrom(
-              foregroundColor: FilmlyPalette.textSecondary,
-              textStyle: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+          if (isMobile)
+            IconButton(
+              key: const Key('agent_open_command_palette'),
+              tooltip: '搜索影片',
+              onPressed: () => MediaCommandPalette.show(context),
+              icon: const Icon(
+                Icons.search_rounded,
+                size: 20,
+                color: FilmlyPalette.textSecondary,
+              ),
+            )
+          else
+            TextButton.icon(
+              key: const Key('agent_open_command_palette'),
+              onPressed: () => MediaCommandPalette.show(context),
+              icon: const Icon(Icons.search_rounded, size: 17),
+              label: const Text('搜索  ⌘K'),
+              style: TextButton.styleFrom(
+                foregroundColor: FilmlyPalette.textSecondary,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
         ],
       ),
     );
   }
 
   Widget _threadBody() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const Center(child: FilmlyLoadingIndicator());
     if (_messages.isEmpty) return _emptyThread();
+    final hPad = FilmlyMetrics.pageHorizontalPadding(
+      PlatformCapabilities.isMobile,
+    );
     return ListView.builder(
       controller: _scrollController,
       key: const Key('agent_conversation_thread'),
-      padding: const EdgeInsets.fromLTRB(28, 26, 28, 20),
+      padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 20),
       itemCount: _messages.length + (_thinking ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == _messages.length) return _thinkingIndicator();
@@ -958,18 +987,20 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Widget _emptyThread() {
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Align(
       alignment: Alignment.topCenter,
       child: SingleChildScrollView(
         key: const Key('agent_conversation_empty'),
-        padding: const EdgeInsets.fromLTRB(28, 54, 28, 28),
+        padding: EdgeInsets.fromLTRB(hPad, isMobile ? 36 : 54, hPad, 28),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Start with a question.',
+                '从你想找的影片或问题开始',
                 style: TextStyle(
                   color: FilmlyPalette.textPrimary,
                   fontSize: 24,
@@ -978,9 +1009,11 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Use a conversation when you want an answer with context or a safe library plan. For a title or a scene, press ⌘K.',
-                style: TextStyle(
+              Text(
+                isMobile
+                    ? '通过对话快速找片、分析观影记录或生成安全的影视库整理计划。'
+                    : '通过对话获取带上下文的回答或安全的影视库整理计划；快速检索片名或台词可按 ⌘K。',
+                style: const TextStyle(
                   color: FilmlyPalette.textSecondary,
                   height: 1.5,
                   fontSize: 14,
@@ -1007,8 +1040,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     onPressed: _thinking ? null : () => _sendMessage(text),
     style: TextButton.styleFrom(
       foregroundColor: FilmlyPalette.textPrimary,
-      backgroundColor: const Color(0xFFFFFDFC),
-      side: const BorderSide(color: Color(0xFFE5E2DC)),
+      backgroundColor: FilmlyPalette.card,
+      side: const BorderSide(color: FilmlyPalette.divider),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     ),
     child: Text(
@@ -1048,7 +1081,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                user ? 'YOU' : (system ? 'FILMLY · NOTICE' : 'FILMLY'),
+                user ? '我' : (system ? 'FILMLY · 提示' : 'FILMLY'),
                 style: TextStyle(
                   color: system
                       ? const Color(0xFFA85C16)
@@ -1076,7 +1109,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               if (message.toolsUsed.isNotEmpty) ...[
                 const SizedBox(height: 9),
                 Text(
-                  'Sources: ${message.toolsUsed.map(_toolLabel).join(' · ')}',
+                  '数据来源：${message.toolsUsed.map(_toolLabel).join(' · ')}',
                   style: const TextStyle(
                     color: FilmlyPalette.textMuted,
                     fontSize: 11,
@@ -1387,24 +1420,19 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     key: const Key('agent_thinking_indicator'),
     alignment: Alignment.center,
     child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: 720),
-      child: Padding(
+      constraints: const BoxConstraints(maxWidth: 720),
+      child: const Padding(
         padding: EdgeInsets.only(bottom: 22),
         child: Row(
           children: [
-            SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            FilmlyLoadingIndicator(radius: 7),
             SizedBox(width: 9),
             Text(
-              'FILMLY · reviewing your library',
+              '正在检索你的影视库…',
               style: TextStyle(
                 color: FilmlyPalette.textMuted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.35,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],
@@ -1421,9 +1449,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       key: const Key('agent_plan_panel'),
       padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFFDFC),
+        color: FilmlyPalette.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE5E2DC)),
+        border: Border.all(color: FilmlyPalette.divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1446,12 +1474,11 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 ),
               ),
               Text(
-                '${preview.length} ITEMS',
+                '共 ${preview.length} 项',
                 style: const TextStyle(
                   color: FilmlyPalette.textMuted,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ],
@@ -1461,9 +1488,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             _planStatusLabel(run.status),
             style: const TextStyle(
               color: FilmlyPalette.textMuted,
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.85,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 6),
@@ -1478,7 +1504,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             const SizedBox(height: 11),
             DecoratedBox(
               decoration: BoxDecoration(
-                color: const Color(0xFFF6F5F2),
+                color: FilmlyPalette.background,
                 borderRadius: BorderRadius.circular(9),
               ),
               child: Column(
@@ -1521,8 +1547,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   ),
                   child: Text(
                     preview.length > 3
-                        ? 'View all ${preview.length} titles'
-                        : 'Inspect plan',
+                        ? '查看全部 ${preview.length} 项'
+                        : '查看计划详情',
                   ),
                 ),
               ),
@@ -1540,7 +1566,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     final hasMatches = preview.isNotEmpty;
     return DecoratedBox(
       key: const Key('agent_plan_detail_drawer'),
-      decoration: const BoxDecoration(color: Color(0xFFFFFDFC)),
+      decoration: const BoxDecoration(color: FilmlyPalette.card),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1550,18 +1576,17 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               children: [
                 const Expanded(
                   child: Text(
-                    'PLAN DETAIL',
+                    '计划详情',
                     style: TextStyle(
                       color: FilmlyPalette.textMuted,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.05,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 IconButton(
                   key: const Key('agent_close_plan_detail'),
-                  tooltip: 'Close',
+                  tooltip: '关闭',
                   onPressed: () {
                     if (sheet) {
                       Navigator.of(context).pop();
@@ -1591,9 +1616,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               _planStatusLabel(run.status),
               style: const TextStyle(
                 color: FilmlyPalette.textMuted,
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.85,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
@@ -1608,14 +1632,14 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               ),
             ),
           ),
-          const Divider(height: 1, color: Color(0xFFE5E2DC)),
+          const Divider(height: 1, color: FilmlyPalette.divider),
           Expanded(
             child: preview.isEmpty
                 ? const Center(
                     child: Padding(
                       padding: EdgeInsets.all(18),
                       child: Text(
-                        'No affected titles in this plan yet.',
+                        '该计划暂无受影响的影片条目。',
                         style: TextStyle(
                           color: FilmlyPalette.textMuted,
                           fontSize: 12,
@@ -1713,7 +1737,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                     },
                   ),
           ),
-          const Divider(height: 1, color: Color(0xFFE5E2DC)),
+          const Divider(height: 1, color: FilmlyPalette.divider),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
             child: _planAction(run, hasMatches: hasMatches),
@@ -1726,7 +1750,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   Widget _planAction(MediaAgentRun run, {required bool hasMatches}) {
     if (!hasMatches && run.status == MediaAgentRunStatus.planned) {
       return const Text(
-        'No local matches yet. Nothing can change until this plan has scope.',
+        '暂未匹配到本地条目，因此不会执行任何改动。',
         style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
       );
     }
@@ -1736,7 +1760,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         primaryKey: const Key('agent_confirm_plan_button'),
         primaryLabel: run.operation == MediaAgentOperation.namingDryRun
             ? '复核指纹并确认'
-            : 'Review & confirm',
+            : '复核并确认',
         primaryIcon: Icons.check_circle_outline_rounded,
         onPrimaryTap: () => _confirmPlan(run),
       ),
@@ -1745,7 +1769,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         primaryKey: const Key('agent_execute_plan_button'),
         primaryLabel: run.operation == MediaAgentOperation.namingDryRun
             ? '验证 dry-run 日志'
-            : 'Execute plan',
+            : '执行计划',
         primaryIcon: run.operation == MediaAgentOperation.namingDryRun
             ? Icons.fact_check_outlined
             : Icons.play_arrow_rounded,
@@ -1754,28 +1778,22 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       MediaAgentRunStatus.succeeded => _completedPlanAction(run),
       MediaAgentRunStatus.partial => _completedPlanAction(run, partial: true),
       MediaAgentRunStatus.cancelled => Text(
-        run.result['summary']?.toString() ?? 'Cancelled. No changes were made.',
+        run.result['summary']?.toString() ?? '已取消，未做任何改动。',
         style: const TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
       ),
       MediaAgentRunStatus.undone => const Text(
-        'Undone',
+        '已撤销',
         style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
       ),
       MediaAgentRunStatus.running => const Row(
         children: [
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
+          FilmlyLoadingIndicator(radius: 7),
           SizedBox(width: 8),
-          Text('Working…', style: TextStyle(fontSize: 12)),
+          Text('正在执行…', style: TextStyle(fontSize: 12)),
         ],
       ),
       MediaAgentRunStatus.failed => Text(
-        run.error?.isNotEmpty == true
-            ? run.error!
-            : 'The plan did not complete.',
+        run.error?.isNotEmpty == true ? run.error! : '计划未能完成。',
         style: const TextStyle(color: Color(0xFF9A3D21), fontSize: 12),
       ),
     };
@@ -1801,7 +1819,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         ),
         FilmlyGlassButton(
           key: const Key('agent_cancel_plan_button'),
-          label: 'Cancel plan',
+          label: '取消计划',
           icon: Icons.close_rounded,
           onTap: () => _cancelPlan(run),
         ),
@@ -1820,7 +1838,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                partial ? 'Completed with exceptions' : 'Verified',
+                partial ? '部分完成（含异常）' : '已验证',
                 style: TextStyle(
                   color: partial
                       ? const Color(0xFFA85C16)
@@ -1847,7 +1865,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           const SizedBox(width: 12),
           FilmlyGlassButton(
             key: const Key('agent_undo_plan_button'),
-            label: 'Undo',
+            label: '撤销',
             icon: Icons.undo_rounded,
             onTap: () => _undoRun(run),
           ),
@@ -1856,79 +1874,83 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     );
   }
 
-  Widget _composer() => CallbackShortcuts(
-    bindings: <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.enter, meta: true): () {
-        if (!_thinking) _sendMessage();
+  Widget _composer() {
+    final hPad = FilmlyMetrics.pageHorizontalPadding(
+      PlatformCapabilities.isMobile,
+    );
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () {
+          if (!_thinking) _sendMessage();
+        },
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () {
+          if (!_thinking) _sendMessage();
+        },
       },
-      const SingleActivator(LogicalKeyboardKey.enter, control: true): () {
-        if (!_thinking) _sendMessage();
-      },
-    },
-    child: Container(
-      padding: const EdgeInsets.fromLTRB(28, 12, 28, 20),
-      decoration: const BoxDecoration(color: Color(0xFFF6F5F2)),
-      child: Align(
-        alignment: Alignment.center,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 56),
-            padding: const EdgeInsets.fromLTRB(13, 7, 8, 7),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFFDFC),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: const Color(0xFFE5E2DC)),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x0D000000),
-                  blurRadius: 18,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('agent_request_input'),
-                    controller: _inputController,
-                    minLines: 1,
-                    maxLines: 4,
-                    textInputAction: TextInputAction.newline,
-                    onSubmitted: (_) => _sendMessage(),
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      hintText: 'Ask about your library or describe a task…',
-                      hintStyle: TextStyle(color: FilmlyPalette.textMuted),
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 9,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 16),
+        decoration: const BoxDecoration(color: FilmlyPalette.background),
+        child: Align(
+          alignment: Alignment.center,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 54),
+              padding: const EdgeInsets.fromLTRB(13, 6, 8, 6),
+              decoration: BoxDecoration(
+                color: FilmlyPalette.card,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: FilmlyPalette.divider),
+                boxShadow: FilmlyPalette.cardShadow,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('agent_request_input'),
+                      controller: _inputController,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.newline,
+                      onSubmitted: (_) => _sendMessage(),
+                      decoration: const InputDecoration(
+                        border: InputBorder.none,
+                        hintText: '问点关于影视库的问题，或下达整理任务…',
+                        hintStyle: TextStyle(color: FilmlyPalette.textMuted),
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 9,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                FilmlyGlassButton(
-                  key: const Key('agent_gemini_plan_button'),
-                  label: 'Send',
-                  icon: Icons.arrow_upward_rounded,
-                  accent: true,
-                  height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 13),
-                  onTap: _thinking ? null : () => _sendMessage(),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  FilmlyGlassButton(
+                    key: const Key('agent_gemini_plan_button'),
+                    label: '发送',
+                    icon: Icons.arrow_upward_rounded,
+                    accent: true,
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                    onTap: _thinking ? null : () => _sendMessage(),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _errorPanel() => Container(
     width: double.infinity,
-    margin: const EdgeInsets.fromLTRB(28, 0, 28, 8),
+    margin: EdgeInsets.fromLTRB(
+      FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+      0,
+      FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+      8,
+    ),
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
     decoration: BoxDecoration(
       color: const Color(0xFFFFECEB),
@@ -1959,35 +1981,35 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   String _sectionFor(AgentConversation conversation) {
-    if (_showArchived) return 'Archived';
-    if (conversation.isPinned) return 'Pinned';
+    if (_showArchived) return '已归档';
+    if (conversation.isPinned) return '置顶';
     final now = DateTime.now();
     final updated = conversation.updatedAt.toLocal();
-    if (DateUtils.isSameDay(now, updated)) return 'Today';
+    if (DateUtils.isSameDay(now, updated)) return '今天';
     if (DateUtils.isSameDay(now.subtract(const Duration(days: 1)), updated)) {
-      return 'Yesterday';
+      return '昨天';
     }
-    if (now.difference(updated).inDays < 7) return 'Previous 7 days';
-    return 'Earlier';
+    if (now.difference(updated).inDays < 7) return '最近 7 天';
+    return '更早';
   }
 
   String _relativeTime(DateTime value) {
     final delta = DateTime.now().difference(value.toLocal());
-    if (delta.inMinutes < 1) return 'updated just now';
-    if (delta.inHours < 1) return 'updated ${delta.inMinutes} min ago';
-    if (delta.inDays < 1) return 'updated ${delta.inHours} hr ago';
-    return 'updated ${delta.inDays} days ago';
+    if (delta.inMinutes < 1) return '刚刚更新';
+    if (delta.inHours < 1) return '${delta.inMinutes} 分钟前更新';
+    if (delta.inDays < 1) return '${delta.inHours} 小时前更新';
+    return '${delta.inDays} 天前更新';
   }
 
   String _planStatusLabel(MediaAgentRunStatus status) => switch (status) {
-    MediaAgentRunStatus.planned => 'PLAN · REVIEW BEFORE EXECUTION',
-    MediaAgentRunStatus.confirmed => 'CONFIRMED · READY TO EXECUTE',
-    MediaAgentRunStatus.running => 'RUNNING',
-    MediaAgentRunStatus.succeeded => 'COMPLETED',
-    MediaAgentRunStatus.partial => 'COMPLETED · REVIEW EXCEPTIONS',
-    MediaAgentRunStatus.failed => 'FAILED',
-    MediaAgentRunStatus.cancelled => 'CANCELLED',
-    MediaAgentRunStatus.undone => 'UNDONE',
+    MediaAgentRunStatus.planned => '待复核 · 确认后执行',
+    MediaAgentRunStatus.confirmed => '已确认 · 等待执行',
+    MediaAgentRunStatus.running => '执行中',
+    MediaAgentRunStatus.succeeded => '已完成',
+    MediaAgentRunStatus.partial => '部分完成 · 请查看异常',
+    MediaAgentRunStatus.failed => '执行失败',
+    MediaAgentRunStatus.cancelled => '已取消',
+    MediaAgentRunStatus.undone => '已撤销',
   };
 
   String _toolLabel(String tool) => tool.replaceAll('_', ' ');

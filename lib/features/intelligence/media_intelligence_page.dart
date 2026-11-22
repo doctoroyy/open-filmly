@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/platform_capabilities.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../services/intelligence/library_intelligence_indexer.dart';
 import '../../widgets/filmly_design.dart';
@@ -96,14 +97,17 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
   @override
   Widget build(BuildContext context) {
     final counts = _counts;
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F5F2),
+      backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 860),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(28, 28, 28, 40),
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 28, hPad, 40),
               children: [
                 Row(
                   children: [
@@ -113,12 +117,12 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                           context.canPop() ? context.pop() : context.go('/'),
                     ),
                     const SizedBox(width: 14),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Media Intelligence',
+                        '媒体智能引擎',
                         style: TextStyle(
                           color: FilmlyPalette.textPrimary,
-                          fontSize: 28,
+                          fontSize: isMobile ? 24 : 28,
                           fontWeight: FontWeight.w700,
                           letterSpacing: -0.4,
                         ),
@@ -126,7 +130,7 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                     ),
                     TextButton(
                       onPressed: _loading || _indexing ? null : _refresh,
-                      child: const Text('Refresh'),
+                      child: const Text('刷新'),
                     ),
                   ],
                 ),
@@ -139,36 +143,48 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                     fontSize: 14,
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 40),
-                    child: Center(child: CircularProgressIndicator()),
+                    child: Center(child: FilmlyLoadingIndicator()),
                   )
                 else ...[
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: [
-                      _statCard(
-                        'Library items',
-                        '${counts?['libraryItems'] ?? 0}',
-                      ),
-                      _statCard(
-                        'Intelligence assets',
-                        '${counts?['intelligenceAssets'] ?? 0}',
-                      ),
-                      _statCard(
-                        'With transcripts',
-                        '${counts?['assetsWithTranscripts'] ?? 0}',
-                      ),
-                      _statCard(
-                        'Linked to media',
-                        '${counts?['linkedAssets'] ?? 0}',
-                      ),
-                    ],
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cols = constraints.maxWidth >= 640 ? 4 : 2;
+                      const gap = 12.0;
+                      final cardWidth =
+                          (constraints.maxWidth - gap * (cols - 1)) / cols;
+                      return Wrap(
+                        spacing: gap,
+                        runSpacing: gap,
+                        children: [
+                          _statCard(
+                            '媒体库条目',
+                            '${counts?['libraryItems'] ?? 0}',
+                            width: cardWidth,
+                          ),
+                          _statCard(
+                            '智能资产',
+                            '${counts?['intelligenceAssets'] ?? 0}',
+                            width: cardWidth,
+                          ),
+                          _statCard(
+                            '已有字幕',
+                            '${counts?['assetsWithTranscripts'] ?? 0}',
+                            width: cardWidth,
+                          ),
+                          _statCard(
+                            '已关联媒体',
+                            '${counts?['linkedAssets'] ?? 0}',
+                            width: cardWidth,
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 20),
                   FilmlyGlassPanel(
                     borderRadius: BorderRadius.circular(16),
                     padding: const EdgeInsets.all(18),
@@ -176,8 +192,9 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Build the understanding layer',
+                          '构建本地语义理解层',
                           style: TextStyle(
+                            color: FilmlyPalette.textPrimary,
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
                           ),
@@ -187,7 +204,7 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                           '1. 扫描本地媒体并注册稳定资产身份\n'
                           '2. 自动导入同目录 .srt / .vtt 字幕旁车\n'
                           '3. 生成场景分段（含片头/片尾启发式）\n'
-                          '4. 写入离线语义向量，供 Ask Filmly 与 Companion 使用',
+                          '4. 写入离线语义向量，供「问 Filmly」与观影伴侣使用',
                           style: TextStyle(
                             color: FilmlyPalette.textSecondary,
                             height: 1.55,
@@ -195,27 +212,29 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                           ),
                         ),
                         const SizedBox(height: 16),
-                        Row(
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             FilmlyGlassButton(
                               key: const Key('intelligence_index_library'),
-                              label: _indexing ? 'Indexing…' : 'Index library',
+                              label: _indexing ? '正在索引…' : '开始索引',
                               icon: Icons.auto_awesome_motion_rounded,
                               accent: true,
                               onTap: _indexing ? null : _indexLibrary,
                             ),
-                            const SizedBox(width: 12),
                             TextButton(
                               onPressed: () => context.push('/ask'),
-                              child: const Text('Open Ask Filmly'),
+                              child: const Text('问 Filmly'),
                             ),
                             TextButton(
                               onPressed: () => context.push('/agent'),
-                              child: const Text('Open Conversations'),
+                              child: const Text('影音助手'),
                             ),
                             TextButton(
                               onPressed: () => context.push('/collections'),
-                              child: const Text('Smart Collections'),
+                              child: const Text('智能合集'),
                             ),
                           ],
                         ),
@@ -232,11 +251,11 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                         if (_lastRun != null) ...[
                           const SizedBox(height: 14),
                           Text(
-                            'Last run: scanned ${_lastRun!.scanned}, '
-                            'indexed ${_lastRun!.indexed}, '
-                            'with transcripts ${_lastRun!.withTranscripts}, '
-                            'skipped ${_lastRun!.skipped}'
-                            '${_lastRun!.errors.isEmpty ? '' : ', errors ${_lastRun!.errors.length}'}',
+                            '上次运行：扫描 ${_lastRun!.scanned}，'
+                            '已索引 ${_lastRun!.indexed}，'
+                            '含字幕 ${_lastRun!.withTranscripts}，'
+                            '跳过 ${_lastRun!.skipped}'
+                            '${_lastRun!.errors.isEmpty ? '' : '，错误 ${_lastRun!.errors.length}'}',
                             style: const TextStyle(
                               color: FilmlyPalette.textSecondary,
                               fontSize: 12,
@@ -273,9 +292,9 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
     );
   }
 
-  Widget _statCard(String label, String value) {
+  Widget _statCard(String label, String value, {required double width}) {
     return SizedBox(
-      width: 180,
+      width: width,
       child: FilmlyGlassPanel(
         borderRadius: BorderRadius.circular(14),
         padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
@@ -285,6 +304,7 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
             Text(
               value,
               style: const TextStyle(
+                color: FilmlyPalette.textPrimary,
                 fontSize: 24,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.4,
@@ -295,7 +315,7 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
               label,
               style: const TextStyle(
                 color: FilmlyPalette.textMuted,
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),
             ),

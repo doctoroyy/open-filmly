@@ -7,6 +7,7 @@ import '../../data/models/resource_source.dart';
 import '../../providers/data_providers.dart';
 import '../../providers/smb_providers.dart';
 import '../../services/emby/emby_service.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../widgets/filmly_design.dart';
 
 /// Connect to an Emby/Jellyfin server and import its library in one step.
@@ -30,6 +31,7 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
   bool _connected = false;
   bool _importing = false;
   bool _prefilled = false;
+  bool _obscurePass = true;
   String? _error;
   String? _status;
 
@@ -206,7 +208,12 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
+          padding: EdgeInsets.fromLTRB(
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            PlatformCapabilities.isMobile ? 12 : 28,
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            24,
+          ),
           child: ListView(
             physics: const BouncingScrollPhysics(),
             children: [
@@ -219,11 +226,29 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
                 subtitle: _connected ? '已连接' : '连接到 Emby 或 Jellyfin 媒体服务器',
               ),
               const SizedBox(height: 24),
-              _field(_urlCtrl, '服务器地址', 'http://192.168.1.10:8096'),
-              const SizedBox(height: 14),
-              _field(_userCtrl, '用户名', 'username'),
-              const SizedBox(height: 14),
-              _field(_passCtrl, '密码', '••••••', obscure: true),
+              FilmlyGlassPanel(
+                borderRadius: BorderRadius.circular(18),
+                color: FilmlyPalette.card,
+                boxShadow: FilmlyPalette.cardShadow,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _field(_urlCtrl, '服务器地址', 'http://192.168.1.10:8096'),
+                    const SizedBox(height: 14),
+                    _field(_userCtrl, '用户名', 'username'),
+                    const SizedBox(height: 14),
+                    _field(
+                      _passCtrl,
+                      '密码',
+                      '••••••',
+                      obscure: _obscurePass,
+                      onToggleObscure: () =>
+                          setState(() => _obscurePass = !_obscurePass),
+                    ),
+                  ],
+                ),
+              ),
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -273,17 +298,14 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
     );
   }
 
-  Widget _spinner() => const SizedBox(
-    width: 16,
-    height: 16,
-    child: CircularProgressIndicator(strokeWidth: 2),
-  );
+  Widget _spinner() => const FilmlyLoadingIndicator(radius: 8);
 
   Widget _field(
     TextEditingController controller,
     String label,
     String hint, {
     bool obscure = false,
+    VoidCallback? onToggleObscure,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,26 +319,49 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
           ),
         ),
         const SizedBox(height: 8),
-        FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(14),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          child: TextField(
-            controller: controller,
-            obscureText: obscure,
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: 15,
-            ),
-            cursorColor: FilmlyPalette.accent,
-            decoration: InputDecoration(
-              hintText: hint,
-              hintStyle: const TextStyle(
-                color: FilmlyPalette.textMuted,
-                fontSize: 15,
+        Container(
+          decoration: BoxDecoration(
+            color: FilmlyPalette.background,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: FilmlyPalette.divider),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  obscureText: obscure,
+                  style: const TextStyle(
+                    color: FilmlyPalette.textPrimary,
+                    fontSize: 15,
+                  ),
+                  cursorColor: FilmlyPalette.accent,
+                  decoration: InputDecoration(
+                    hintText: hint,
+                    hintStyle: const TextStyle(
+                      color: FilmlyPalette.textMuted,
+                      fontSize: 15,
+                    ),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                ),
               ),
-              border: InputBorder.none,
-            ),
+              if (onToggleObscure != null)
+                IconButton(
+                  onPressed: onToggleObscure,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 19,
+                    color: FilmlyPalette.textMuted,
+                  ),
+                ),
+            ],
           ),
         ),
       ],

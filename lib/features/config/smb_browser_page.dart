@@ -14,6 +14,7 @@ import '../../services/playback/external_subtitle_finder.dart';
 import '../../services/playback/playback_source_resolver.dart';
 import '../../services/smb/smb_proxy_server.dart';
 import '../../services/smb/smb_service.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../widgets/filmly_design.dart';
 import '../player/player_page.dart';
 
@@ -62,6 +63,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
   bool _connected = false;
   bool _prefilled = false;
   bool _loading = false;
+  bool _obscurePass = true;
   bool _importing = false;
   String? _error;
 
@@ -512,7 +514,12 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(32, 28, 32, 24),
+          padding: EdgeInsets.fromLTRB(
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            PlatformCapabilities.isMobile ? 12 : 28,
+            FilmlyMetrics.pageHorizontalPadding(PlatformCapabilities.isMobile),
+            24,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -550,45 +557,58 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _field(
-            _hostCtrl,
-            '主机地址',
-            '192.168.1.100',
-            key: const Key('smb_host_input'),
-            onSubmit: _connect,
-          ),
-          const SizedBox(height: 14),
-          _field(
-            _shareCtrl,
-            '共享名（选填，留空自动发现）',
-            'Media',
-            key: const Key('smb_share_input'),
-            onSubmit: _connect,
-          ),
-          const SizedBox(height: 14),
-          _field(
-            _userCtrl,
-            '用户名',
-            'guest',
-            key: const Key('smb_user_input'),
-            onSubmit: _connect,
-          ),
-          const SizedBox(height: 14),
-          _field(
-            _passCtrl,
-            '密码',
-            '••••••',
-            key: const Key('smb_pass_input'),
-            obscure: true,
-            onSubmit: _connect,
-          ),
-          const SizedBox(height: 14),
-          _field(
-            _domainCtrl,
-            '域 / 工作组（可选）',
-            'WORKGROUP',
-            key: const Key('smb_domain_input'),
-            onSubmit: _connect,
+          FilmlyGlassPanel(
+            borderRadius: BorderRadius.circular(18),
+            color: FilmlyPalette.card,
+            boxShadow: FilmlyPalette.cardShadow,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _field(
+                  _hostCtrl,
+                  '主机地址',
+                  '192.168.1.100',
+                  key: const Key('smb_host_input'),
+                  onSubmit: _connect,
+                ),
+                const SizedBox(height: 14),
+                _field(
+                  _shareCtrl,
+                  '共享名（选填，留空自动发现）',
+                  'Media',
+                  key: const Key('smb_share_input'),
+                  onSubmit: _connect,
+                ),
+                const SizedBox(height: 14),
+                _field(
+                  _userCtrl,
+                  '用户名',
+                  'guest',
+                  key: const Key('smb_user_input'),
+                  onSubmit: _connect,
+                ),
+                const SizedBox(height: 14),
+                _field(
+                  _passCtrl,
+                  '密码',
+                  '••••••',
+                  key: const Key('smb_pass_input'),
+                  obscure: _obscurePass,
+                  onToggleObscure: () =>
+                      setState(() => _obscurePass = !_obscurePass),
+                  onSubmit: _connect,
+                ),
+                const SizedBox(height: 14),
+                _field(
+                  _domainCtrl,
+                  '域 / 工作组（可选）',
+                  'WORKGROUP',
+                  key: const Key('smb_domain_input'),
+                  onSubmit: _connect,
+                ),
+              ],
+            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 16),
@@ -598,7 +618,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
               style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
             ),
           ],
-          const SizedBox(height: 24),
+          const SizedBox(height: 22),
           FilmlyGlassButton(
             key: const Key('smb_connect_button'),
             label: _connecting ? '连接中…' : '连接',
@@ -666,7 +686,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
 
   Widget _buildEntries() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: FilmlyLoadingIndicator());
     }
     if (_entries.isEmpty) {
       // Discovery found nothing (or empty folder) — offer direct share entry.
@@ -698,13 +718,15 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
 
     return Opacity(
       opacity: tappable ? 1 : 0.5,
-      child: GestureDetector(
+      child: FilmlyTapScale(
         key: Key('entry_${entry.name}'),
         onTap: tappable ? () => _onTap(entry) : null,
+        pressedScale: 0.98,
         child: FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(18),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          borderRadius: BorderRadius.circular(14),
+          color: FilmlyPalette.card,
+          boxShadow: FilmlyPalette.cardShadow,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
               Icon(icon, color: color, size: 22),
@@ -829,6 +851,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
     String hint, {
     Key? key,
     bool obscure = false,
+    VoidCallback? onToggleObscure,
     VoidCallback? onSubmit,
   }) {
     return Column(
@@ -845,41 +868,58 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
           ),
           const SizedBox(height: 8),
         ],
-        FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(14),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          child: TextField(
-            key: key,
-            controller: controller,
-            obscureText: obscure,
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: 15,
-            ),
-            cursorColor: FilmlyPalette.accent,
-            onSubmitted: onSubmit == null ? null : (_) => onSubmit(),
-            decoration: InputDecoration(
-              hintText: hint,
-              hintStyle: const TextStyle(
-                color: FilmlyPalette.textMuted,
-                fontSize: 15,
+        Container(
+          decoration: BoxDecoration(
+            color: FilmlyPalette.background,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: FilmlyPalette.divider),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: key,
+                  controller: controller,
+                  obscureText: obscure,
+                  style: const TextStyle(
+                    color: FilmlyPalette.textPrimary,
+                    fontSize: 15,
+                  ),
+                  cursorColor: FilmlyPalette.accent,
+                  onSubmitted: onSubmit == null ? null : (_) => onSubmit(),
+                  decoration: InputDecoration(
+                    hintText: hint,
+                    hintStyle: const TextStyle(
+                      color: FilmlyPalette.textMuted,
+                      fontSize: 15,
+                    ),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                ),
               ),
-              border: InputBorder.none,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 12),
-            ),
+              if (onToggleObscure != null)
+                IconButton(
+                  onPressed: onToggleObscure,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 19,
+                    color: FilmlyPalette.textMuted,
+                  ),
+                ),
+            ],
           ),
         ),
       ],
     );
   }
 
-  Widget _spinner() => const SizedBox(
-    width: 16,
-    height: 16,
-    child: CircularProgressIndicator(strokeWidth: 2),
-  );
+  Widget _spinner() => const FilmlyLoadingIndicator(radius: 8);
 }
 
 class _SmbSelectionImportPanel extends StatelessWidget {

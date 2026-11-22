@@ -242,6 +242,11 @@ class PlaybackService {
       await _invoke('setAudioTrack', {'trackId': id});
     }
     _currentAudioTrack = track;
+    if (!_disposed) {
+      _tracksController.add(
+        PlaybackTracks(audio: _audioTracks, subtitle: _subtitleTracks),
+      );
+    }
   }
 
   Future<void> setSubtitleTrack(PlaybackSubtitleTrack track) async {
@@ -261,6 +266,14 @@ class PlaybackService {
         await mobile.setSpuTrack(int.tryParse(track.id) ?? -1);
       }
       _currentSubtitleTrack = track;
+      if (!_disposed) {
+        _tracksController.add(
+          PlaybackTracks(audio: _audioTracks, subtitle: _subtitleTracks),
+        );
+      }
+      if (track.uri) {
+        _scheduleMobileTrackRefresh(const Duration(milliseconds: 300));
+      }
       return;
     }
     if (track.uri) {
@@ -404,13 +417,10 @@ class PlaybackService {
         VlcVideoOptions.skipFrames(true),
       ]),
       subtitle: VlcSubtitleOptions([
-        VlcSubtitleOptions.font(
-          defaultTargetPlatform == TargetPlatform.android
-              ? 'Noto Sans CJK SC'
-              : 'PingFang SC',
-        ),
+        // iOS 已内置并向 CoreText 注册静态 Noto Sans CJK SC 字体，Android 亦使用同名 CJK 字体。
+        VlcSubtitleOptions.font('Noto Sans CJK SC'),
         VlcSubtitleOptions.relativeFontSize(18),
-        VlcSubtitleOptions.backgroundOpacity(72),
+        VlcSubtitleOptions.backgroundOpacity(64),
         VlcSubtitleOptions.outlineOpacity(255),
         VlcSubtitleOptions.outlineThickness(VlcSubtitleThickness.normal),
       ]),

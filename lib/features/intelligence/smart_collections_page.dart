@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
 import '../../data/intelligence/agent_models.dart';
 import '../../data/models/media.dart';
@@ -9,14 +10,16 @@ import '../../providers/data_providers.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../widgets/filmly_design.dart';
 
-/// Browse Agent-created smart collections as first-class library shelves.
+/// 浏览由影音助手创建的智能合集。
 class SmartCollectionsPage extends ConsumerWidget {
   const SmartCollectionsPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F5F2),
+      backgroundColor: FilmlyPalette.background,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -26,7 +29,8 @@ class SmartCollectionsPage extends ConsumerWidget {
               builder: (context, snapshot) {
                 final collections = snapshot.data ?? const <SmartCollection>[];
                 return ListView(
-                  padding: const EdgeInsets.fromLTRB(28, 28, 28, 40),
+                  physics: const BouncingScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 28, hPad, 40),
                   children: [
                     Row(
                       children: [
@@ -37,11 +41,12 @@ class SmartCollectionsPage extends ConsumerWidget {
                               : context.go('/'),
                         ),
                         const SizedBox(width: 14),
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            'Smart Collections',
+                            '智能合集',
                             style: TextStyle(
-                              fontSize: 28,
+                              color: FilmlyPalette.textPrimary,
+                              fontSize: isMobile ? 24 : 28,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -0.4,
                             ),
@@ -49,31 +54,34 @@ class SmartCollectionsPage extends ConsumerWidget {
                         ),
                         TextButton(
                           onPressed: () => context.push('/agent'),
-                          child: const Text('Ask Filmly to create one'),
+                          child: const Text('AI 创建'),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
                     const Text(
-                      '由 Media Agent 生成的可编辑合集。它们只保存媒体引用，不会复制或移动文件。',
+                      '由影音助手生成的可编辑合集。它们只保存媒体引用，不会复制或移动文件。',
                       style: TextStyle(
                         color: FilmlyPalette.textSecondary,
                         height: 1.45,
                       ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 20),
                     if (snapshot.connectionState == ConnectionState.waiting)
                       const Padding(
                         padding: EdgeInsets.only(top: 40),
-                        child: Center(child: CircularProgressIndicator()),
+                        child: Center(child: FilmlyLoadingIndicator()),
                       )
                     else if (collections.isEmpty)
                       FilmlyGlassPanel(
                         borderRadius: BorderRadius.circular(16),
                         padding: const EdgeInsets.all(20),
                         child: const Text(
-                          '还没有智能合集。打开 Conversations，试着说：\n“建一个轻松的科幻片合集”。',
-                          style: TextStyle(height: 1.5),
+                          '还没有智能合集。打开影音助手，试着说：\n“建一个轻松的科幻片合集”。',
+                          style: TextStyle(
+                            color: FilmlyPalette.textPrimary,
+                            height: 1.5,
+                          ),
                         ),
                       )
                     else
@@ -112,13 +120,14 @@ class _CollectionCard extends ConsumerWidget {
                 child: Text(
                   collection.name,
                   style: const TextStyle(
+                    color: FilmlyPalette.textPrimary,
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
               Text(
-                '${collection.mediaIds.length} titles',
+                '共 ${collection.mediaIds.length} 部',
                 style: const TextStyle(
                   color: FilmlyPalette.textMuted,
                   fontSize: 12,

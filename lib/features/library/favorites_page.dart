@@ -2,33 +2,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
-
 import '../../providers/data_providers.dart';
 import '../../widgets/filmly_design.dart';
 import '../../widgets/filmly_error_state.dart';
 import '../../widgets/media_poster_card.dart';
 import '../../widgets/responsive_media_grid.dart';
 
-/// Poster wall of the user's favorited items.
+/// 我的收藏海报墙。
 class FavoritesPage extends ConsumerWidget {
   const FavoritesPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     final async = ref.watch(favoritesProvider);
 
     return Scaffold(
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
+        bottom: !PlatformCapabilities.isIOS,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(32, 28, 32, 0),
+          padding: EdgeInsets.fromLTRB(hPad, isMobile ? 12 : 26, hPad, 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               FilmlyInlineHeader(
                 leading: FilmlyIconButton(
                   icon: Icons.chevron_left_rounded,
+                  size: isMobile ? 38 : 40,
+                  radius: isMobile ? 19 : 12,
                   onTap: () =>
                       context.canPop() ? context.pop() : context.go('/'),
                 ),
@@ -37,11 +42,11 @@ class FavoritesPage extends ConsumerWidget {
                     ? '收藏喜欢的影片，方便随时回看。'
                     : '共 ${async.asData!.value.length} 部',
               ),
-              const SizedBox(height: 24),
+              SizedBox(height: isMobile ? 16 : 24),
               Expanded(
                 child: async.when(
                   loading: () =>
-                      const Center(child: CircularProgressIndicator()),
+                      const Center(child: FilmlyLoadingIndicator()),
                   error: (e, _) => FilmlyErrorState(
                     message: '加载失败：$e',
                     onRetry: () => ref.invalidate(favoritesProvider),
@@ -50,10 +55,15 @@ class FavoritesPage extends ConsumerWidget {
                     if (items.isEmpty) return _empty(context);
                     return ListView(
                       physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.only(bottom: 32),
+                      padding: EdgeInsets.only(
+                        bottom: FilmlyMetrics.bottomScrollClearance(isMobile),
+                      ),
                       children: [
                         ResponsiveMediaGrid(
-                          spacing: 20,
+                          spacing: isMobile ? 12 : 20,
+                          targetItemWidth: isMobile ? 106 : 160,
+                          minColumns: isMobile ? 3 : 2,
+                          childAspectRatio: isMobile ? 0.54 : 0.56,
                           padding: EdgeInsets.zero,
                           physics: const NeverScrollableScrollPhysics(),
                           shrinkWrap: true,
@@ -86,32 +96,34 @@ class FavoritesPage extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 78,
-            height: 78,
+            width: 76,
+            height: 76,
             decoration: BoxDecoration(
-              color: FilmlyPalette.surface,
-              borderRadius: BorderRadius.circular(28),
+              color: FilmlyPalette.card,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: FilmlyPalette.divider),
+              boxShadow: FilmlyPalette.cardShadow,
             ),
             child: const Icon(
               Icons.favorite_border_rounded,
-              size: 34,
-              color: FilmlyPalette.textMuted,
+              size: 32,
+              color: Color(0xFFFF3B30),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           const Text(
             '还没有收藏',
             style: TextStyle(
               color: FilmlyPalette.textPrimary,
-              fontSize: 20,
+              fontSize: 19,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.4,
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           const Text(
             '在影片详情页点击 ♥ 即可收藏。',
-            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 14),
+            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 13.5),
           ),
         ],
       ),

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/image/filmly_image_cache.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../data/models/app_config.dart';
 import '../../providers/data_providers.dart';
 import '../../services/data/database_transfer_service.dart';
@@ -41,6 +42,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
 
   bool _filled = false;
   bool _obscurePass = true;
+  bool _obscureTmdb = true;
+  bool _obscureGemini = true;
   bool _saving = false;
   bool _scanning = false;
   bool _clearingCache = false;
@@ -343,8 +346,9 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     return Scaffold(
       backgroundColor: FilmlyPalette.background,
       body: SafeArea(
+        bottom: !PlatformCapabilities.isIOS,
         child: async.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const Center(child: FilmlyLoadingIndicator()),
           error: (e, _) => Center(
             child: Text(
               '加载配置失败：$e',
@@ -361,58 +365,87 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   }
 
   Widget _body(BuildContext context) {
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
+
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 640),
         child: ListView(
           physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(32, 28, 32, 40),
+          padding: EdgeInsets.fromLTRB(
+            hPad,
+            isMobile ? 12 : 28,
+            hPad,
+            FilmlyMetrics.bottomScrollClearance(isMobile),
+          ),
           children: [
             FilmlyInlineHeader(
               leading: FilmlyIconButton(
                 icon: Icons.chevron_left_rounded,
+                size: isMobile ? 38 : 40,
+                radius: isMobile ? 19 : 12,
                 onTap: () => context.canPop() ? context.pop() : context.go('/'),
               ),
               title: '设置',
               subtitle: '管理媒体库、元数据来源与缓存。',
             ),
-            const SizedBox(height: 28),
+            SizedBox(height: isMobile ? 20 : 28),
             _section(
               title: '媒体库',
               children: [
-                _field(
-                  _folders,
-                  '扫描目录（每行一个）',
-                  hint: '/Volumes/Media/Movies\n/Volumes/Media/TV',
-                  maxLines: 4,
-                ),
+                if (!isMobile)
+                  _field(
+                    _folders,
+                    '扫描目录（每行一个）',
+                    hint: '/Volumes/Media/Movies\n/Volumes/Media/TV',
+                    maxLines: 4,
+                  ),
                 _toggleRow(
                   title: '启动时自动扫描',
-                  subtitle: '打开应用时增量扫描已配置目录并补全元数据',
+                  subtitle: '打开应用时增量扫描已配置来源并补全元数据',
                   value: _autoScan,
                   onChanged: (v) => setState(() => _autoScan = v),
                 ),
-                const SizedBox(height: 4),
-                FilmlyGlassButton(
-                  label: _scanning ? '扫描中…' : '保存并扫描目录',
-                  icon: _scanning ? null : Icons.manage_search_rounded,
-                  accent: true,
-                  leading: _scanning ? _spinner() : null,
-                  onTap: _scanning ? null : _scanLibrary,
-                ),
+                if (!isMobile) ...[
+                  const SizedBox(height: 4),
+                  FilmlyGlassButton(
+                    label: _scanning ? '扫描中…' : '保存并扫描目录',
+                    icon: _scanning ? null : Icons.manage_search_rounded,
+                    accent: true,
+                    leading: _scanning ? _spinner() : null,
+                    onTap: _scanning ? null : _scanLibrary,
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             _section(
               title: '元数据 API',
               children: [
-                _field(_tmdb, 'TMDB API Key', hint: '用于抓取海报、评分、简介'),
-                _field(_gemini, 'Gemini API Key（可选）', hint: '用于 AI 智能识别文件名'),
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 12),
+                _field(
+                  _tmdb,
+                  'TMDB API Key',
+                  hint: '用于抓取海报、评分、简介',
+                  obscure: _obscureTmdb,
+                  onToggleObscure: () =>
+                      setState(() => _obscureTmdb = !_obscureTmdb),
+                ),
+                _field(
+                  _gemini,
+                  'Gemini API Key（可选）',
+                  hint: '用于 AI 智能识别文件名',
+                  obscure: _obscureGemini,
+                  onToggleObscure: () =>
+                      setState(() => _obscureGemini = !_obscureGemini),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
                   child: Text(
-                    'API 设置可以单独保存，不需要先填写扫描目录。',
-                    style: TextStyle(
+                    PlatformCapabilities.isMobile
+                        ? '配置完成后点击保存即可立即生效。'
+                        : 'API 设置可以单独保存，不需要先填写扫描目录。',
+                    style: const TextStyle(
                       color: FilmlyPalette.textMuted,
                       fontSize: 12,
                       height: 1.45,
@@ -427,7 +460,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             _section(
               title: 'NAS / SMB 默认连接',
               children: [
@@ -444,23 +477,25 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                 _field(_share, '默认共享（可选）'),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             _section(
               title: 'AI 媒体理解',
               children: [
-                _field(
-                  _aiWorker,
-                  '本地 Worker 路径（可选）',
-                  hint: '/Applications/Open Filmly.app/.../ai-worker',
-                ),
-                _field(
-                  _aiModelDirectory,
-                  '本地模型目录（可选）',
-                  hint: '/Users/你/Models',
-                ),
-                _field(_aiModel, '默认模型', hint: 'tiny'),
-                _field(_aiTargetLanguage, '字幕目标语言', hint: 'zh-CN'),
-                _field(_aiIndexDirectory, 'AI 索引目录（可选）', hint: '留空使用应用支持目录'),
+                if (!isMobile) ...[
+                  _field(
+                    _aiWorker,
+                    '本地 Worker 路径（可选）',
+                    hint: '/Applications/Open Filmly.app/.../ai-worker',
+                  ),
+                  _field(
+                    _aiModelDirectory,
+                    '本地模型目录（可选）',
+                    hint: '/Users/你/Models',
+                  ),
+                  _field(_aiModel, '默认模型', hint: 'tiny'),
+                  _field(_aiTargetLanguage, '字幕目标语言', hint: 'zh-CN'),
+                  _field(_aiIndexDirectory, 'AI 索引目录（可选）', hint: '留空使用应用支持目录'),
+                ],
                 _toggleRow(
                   title: '允许云端处理文本片段',
                   subtitle: '默认关闭；不会自动上传视频文件',
@@ -476,7 +511,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                       setState(() => _aiMemoryEnabled = value),
                 ),
                 const Padding(
-                  padding: EdgeInsets.only(top: 4, bottom: 8),
+                  padding: EdgeInsets.only(top: 4, bottom: 10),
                   child: Text(
                     'AI 索引与媒体库数据库分开保存，删除或重建 AI 索引不会影响媒体、收藏和播放进度。',
                     style: TextStyle(
@@ -492,13 +527,15 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   leading: _saving ? _spinner() : null,
                   onTap: _saving ? null : _save,
                 ),
-                const SizedBox(height: 10),
-                FilmlyGlassButton(
-                  label: _aiWorking ? 'AI 转录中…' : '选择视频生成 AI 字幕',
-                  icon: _aiWorking ? null : Icons.subtitles_outlined,
-                  leading: _aiWorking ? _spinner() : null,
-                  onTap: _aiWorking ? null : _generateAiSubtitle,
-                ),
+                if (!isMobile) ...[
+                  const SizedBox(height: 10),
+                  FilmlyGlassButton(
+                    label: _aiWorking ? 'AI 转录中…' : '选择视频生成 AI 字幕',
+                    icon: _aiWorking ? null : Icons.subtitles_outlined,
+                    leading: _aiWorking ? _spinner() : null,
+                    onTap: _aiWorking ? null : _generateAiSubtitle,
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 24),
@@ -575,9 +612,9 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           ),
         ),
         FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(22),
-          color: FilmlyPalette.surface,
-          padding: const EdgeInsets.all(18),
+          borderRadius: BorderRadius.circular(18),
+          color: FilmlyPalette.card,
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: children,
@@ -611,10 +648,11 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           const SizedBox(height: 8),
           Container(
             decoration: BoxDecoration(
-              color: FilmlyPalette.surface,
-              borderRadius: BorderRadius.circular(14),
+              color: FilmlyPalette.background,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: FilmlyPalette.divider),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
             child: TextField(
               controller: controller,
               obscureText: obscure,
@@ -687,7 +725,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
               ],
             ),
           ),
-          Switch(
+          Switch.adaptive(
             value: value,
             onChanged: onChanged,
             activeTrackColor: FilmlyPalette.accent,
@@ -739,9 +777,5 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     );
   }
 
-  Widget _spinner() => const SizedBox(
-    width: 16,
-    height: 16,
-    child: CircularProgressIndicator(strokeWidth: 2),
-  );
+  Widget _spinner() => const FilmlyLoadingIndicator(radius: 8);
 }

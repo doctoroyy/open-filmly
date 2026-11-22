@@ -1,99 +1,243 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/platform_capabilities.dart';
 import '../../data/models/library_shelf.dart';
+import '../../providers/data_providers.dart';
 import '../../widgets/filmly_design.dart';
 
-/// Mobile "我的" tab — short list, no ActionSheet.
-/// Secondary shelves (动漫/综艺/…) live here as full-page navigations.
-class MePage extends StatelessWidget {
+/// 移动端「我的」页：参考 iOS 网易爆米花个人中心风格，
+/// 顶部展示 Open Filmly 品牌与实时媒体库统计卡片，下方为纯白分组列表。
+class MePage extends ConsumerWidget {
   const MePage({super.key});
 
-  static const _browse = <({LibraryShelf shelf, IconData icon})>[
-    (shelf: LibraryShelf.anime, icon: Icons.animation_rounded),
-    (shelf: LibraryShelf.variety, icon: Icons.live_tv_rounded),
-    (shelf: LibraryShelf.concert, icon: Icons.music_note_rounded),
-    (shelf: LibraryShelf.documentary, icon: Icons.menu_book_rounded),
-    (shelf: LibraryShelf.other, icon: Icons.more_horiz_rounded),
+  static const _browse = <({LibraryShelf shelf, IconData icon, Color tint})>[
+    (
+      shelf: LibraryShelf.anime,
+      icon: Icons.animation_rounded,
+      tint: Color(0xFFFF6B35),
+    ),
+    (
+      shelf: LibraryShelf.variety,
+      icon: Icons.live_tv_rounded,
+      tint: Color(0xFFAF52DE),
+    ),
+    (
+      shelf: LibraryShelf.concert,
+      icon: Icons.music_note_rounded,
+      tint: Color(0xFFFF2D55),
+    ),
+    (
+      shelf: LibraryShelf.documentary,
+      icon: Icons.menu_book_rounded,
+      tint: Color(0xFF34C759),
+    ),
+    (
+      shelf: LibraryShelf.other,
+      icon: Icons.more_horiz_rounded,
+      tint: Color(0xFF8E8E93),
+    ),
   ];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
+
+    final shelfCounts =
+        ref.watch(libraryShelfCountsProvider).asData?.value ?? const {};
+    final favorites = ref.watch(favoritesProvider).asData?.value ?? const [];
+    final config = ref.watch(configProvider).asData?.value;
+
+    final movieCount = shelfCounts[LibraryShelf.movie] ?? 0;
+    final tvCount = shelfCounts[LibraryShelf.tv] ?? 0;
+    final favoriteCount = favorites.length;
+    final sourceCount =
+        config?.resourceSources.where((s) => s.enabled).length ?? 0;
+
     return SafeArea(
+      bottom: !PlatformCapabilities.isIOS,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          hPad,
+          12,
+          hPad,
+          FilmlyMetrics.bottomScrollClearance(isMobile),
+        ),
         children: [
           const Text(
             '我的',
             style: TextStyle(
               color: FilmlyPalette.textPrimary,
-              fontSize: 28,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.8,
+              fontSize: 30,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.9,
+            ),
+          ),
+          const SizedBox(height: 16),
+          // 品牌与实时媒体库统计卡片
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: FilmlyPalette.card,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: FilmlyPalette.divider),
+              boxShadow: FilmlyPalette.cardShadow,
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const FilmlyBrandIcon(size: 52, borderRadius: 14),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Open Filmly',
+                            style: TextStyle(
+                              color: FilmlyPalette.textPrimary,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.4,
+                            ),
+                          ),
+                          SizedBox(height: 3),
+                          Text(
+                            '私人智能影音库 · 无广告纯净观影',
+                            style: TextStyle(
+                              color: FilmlyPalette.textSecondary,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    FilmlyTapScale(
+                      onTap: () => context.push('/config'),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: FilmlyPalette.surface,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.settings_rounded,
+                          color: FilmlyPalette.textSecondary,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Divider(height: 1, color: FilmlyPalette.divider),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    _statCell(
+                      label: '电影',
+                      value: movieCount,
+                      onTap: () => context.push('/movies'),
+                    ),
+                    _statCell(
+                      label: '剧集',
+                      value: tvCount,
+                      onTap: () => context.push('/tv'),
+                    ),
+                    _statCell(
+                      label: '收藏',
+                      value: favoriteCount,
+                      onTap: () => context.push('/favorites'),
+                    ),
+                    _statCell(
+                      label: '文件源',
+                      value: sourceCount,
+                      onTap: () => context.go('/sources'),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 20),
+          _sectionLabel('影音与智能'),
           _section(
             children: [
               _tile(
                 context,
                 icon: Icons.favorite_rounded,
+                tint: const Color(0xFFFF3B30),
                 label: '收藏',
+                trailingText: favoriteCount > 0 ? '$favoriteCount' : null,
                 onTap: () => context.push('/favorites'),
               ),
               _tile(
                 context,
-                icon: Icons.settings_rounded,
-                label: '设置',
-                onTap: () => context.push('/config'),
-              ),
-              _tile(
-                context,
                 icon: Icons.auto_awesome_rounded,
-                label: 'Personal Film Memory',
+                tint: const Color(0xFFAF52DE),
+                label: '观看记忆',
+                subtitle: '观影记录与口味偏好',
                 onTap: () => context.push('/memory'),
               ),
               _tile(
                 context,
-                icon: Icons.hub_outlined,
-                label: 'Media Intelligence',
-                onTap: () => context.push('/intelligence'),
-              ),
-              _tile(
-                context,
-                icon: Icons.collections_bookmark_outlined,
-                label: 'Smart Collections',
+                icon: Icons.collections_bookmark_rounded,
+                tint: const Color(0xFFFF9500),
+                label: '智能合集',
+                subtitle: '按主题自动归类',
                 onTap: () => context.push('/collections'),
               ),
               _tile(
                 context,
+                icon: Icons.hub_outlined,
+                tint: const Color(0xFF007AFF),
+                label: '媒体智能引擎',
+                subtitle: '字幕索引与媒体图谱',
+                onTap: () => context.push('/intelligence'),
+              ),
+              _tile(
+                context,
                 icon: Icons.smart_toy_outlined,
-                label: 'Media Agent',
+                tint: const Color(0xFF34C759),
+                label: '影音助手',
+                subtitle: '自然语言找片与整理',
                 onTap: () => context.push('/agent'),
               ),
             ],
           ),
-          const SizedBox(height: 18),
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 8),
-            child: Text(
-              '浏览分类',
-              style: TextStyle(
-                color: FilmlyPalette.textMuted,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
+          const SizedBox(height: 20),
+          _sectionLabel('浏览分类'),
           _section(
             children: [
               for (final item in _browse)
                 _tile(
                   context,
                   icon: item.icon,
+                  tint: item.tint,
                   label: item.shelf.label,
+                  trailingText: (shelfCounts[item.shelf] ?? 0) > 0
+                      ? '${shelfCounts[item.shelf]}'
+                      : null,
                   onTap: () => context.push(_pathFor(item.shelf)),
                 ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _sectionLabel('应用'),
+          _section(
+            children: [
+              _tile(
+                context,
+                icon: Icons.settings_rounded,
+                tint: const Color(0xFF636366),
+                label: '设置',
+                onTap: () => context.push('/config'),
+              ),
             ],
           ),
         ],
@@ -111,38 +255,151 @@ class MePage extends StatelessWidget {
     LibraryShelf.other => '/other',
   };
 
-  Widget _section({required List<Widget> children}) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: FilmlyPalette.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: FilmlyPalette.divider),
+  Widget _statCell({
+    required String label,
+    required int value,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Column(
+          children: [
+            Text(
+              '$value',
+              style: const TextStyle(
+                color: FilmlyPalette.textPrimary,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: const TextStyle(
+                color: FilmlyPalette.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
-      child: Column(children: children),
+    );
+  }
+
+  Widget _sectionLabel(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 6, bottom: 8),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: FilmlyPalette.textMuted,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _section({required List<Widget> children}) {
+    final separated = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        separated.add(
+          const Divider(
+            height: 1,
+            indent: 58,
+            endIndent: 16,
+            color: FilmlyPalette.divider,
+          ),
+        );
+      }
+      separated.add(children[i]);
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: FilmlyPalette.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: FilmlyPalette.divider),
+        boxShadow: FilmlyPalette.cardShadow,
+      ),
+      child: Column(children: separated),
     );
   }
 
   Widget _tile(
     BuildContext context, {
     required IconData icon,
+    required Color tint,
     required String label,
+    String? subtitle,
+    String? trailingText,
     required VoidCallback onTap,
   }) {
-    return ListTile(
-      leading: Icon(icon, color: FilmlyPalette.accent, size: 22),
-      title: Text(
-        label,
-        style: const TextStyle(
-          color: FilmlyPalette.textPrimary,
-          fontSize: 16,
-          fontWeight: FontWeight.w500,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: tint.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(icon, color: tint, size: 18),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: FilmlyPalette.textPrimary,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: FilmlyPalette.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailingText != null) ...[
+              Text(
+                trailingText,
+                style: const TextStyle(
+                  color: FilmlyPalette.textMuted,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(width: 4),
+            ],
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: FilmlyPalette.textMuted,
+              size: 19,
+            ),
+          ],
         ),
       ),
-      trailing: const Icon(
-        Icons.chevron_right_rounded,
-        color: FilmlyPalette.textMuted,
-      ),
-      onTap: onTap,
     );
   }
 }

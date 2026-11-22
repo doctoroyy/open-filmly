@@ -10,7 +10,8 @@ import '../data/models/media.dart';
 import '../providers/data_providers.dart';
 import 'filmly_design.dart';
 
-/// Rich poster card with hover motion, play affordance, and metadata badges.
+/// 影院海报卡片：参考 iOS 网易爆米花海报墙规范，移动端保持纯净无遮挡高清海报，
+/// 配合轻触回弹缩放与细腻阴影；桌面端悬停时呈现播放图标与上浮反馈。
 class MediaPosterCard extends ConsumerStatefulWidget {
   const MediaPosterCard({
     super.key,
@@ -22,8 +23,7 @@ class MediaPosterCard extends ConsumerStatefulWidget {
   final Media media;
   final VoidCallback? onTap;
 
-  /// When set, the poster image becomes a Hero with this tag so it can fly
-  /// into the detail page. Only set it where the media is unique on screen.
+  /// 当同一媒体在当前屏幕唯一时设置 Hero tag，实现向详情页的平滑过渡。
   final Object? heroTag;
 
   @override
@@ -46,123 +46,151 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
     final episodeCountAsync = widget.media.type == MediaType.tv
         ? ref.watch(episodeCountProvider(widget.media.id))
         : null;
-    final showOverlay = !_supportsHover || _hovered;
+    // 仅在桌面端悬停时显示播放蒙层，移动端彻底保持海报纯净通透。
+    final showHoverPlay = _supportsHover && _hovered;
+    final formattedRating = formatRating(widget.media.rating);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) {
-        if (_supportsHover) setState(() => _hovered = true);
-      },
-      onExit: (_) {
-        if (_supportsHover) setState(() => _hovered = false);
-      },
-      child: GestureDetector(
-        key: widget.key,
-        onTap: widget.onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                transform: Matrix4.translationValues(0, _hovered ? -4 : 0, 0),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.22),
-                      blurRadius: 20,
-                      offset: const Offset(0, 14),
-                    ),
-                  ],
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(
+              0,
+              showHoverPlay ? -4 : 0,
+              0,
+            ),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: showHoverPlay ? 0.22 : 0.13,
+                  ),
+                  blurRadius: showHoverPlay ? 20 : 12,
+                  offset: Offset(0, showHoverPlay ? 10 : 5),
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      widget.heroTag != null
-                          ? Hero(tag: widget.heroTag!, child: _poster(context))
-                          : _poster(context),
-                      AnimatedOpacity(
-                        opacity: showOverlay ? 1 : 0,
-                        duration: const Duration(milliseconds: 220),
-                        child: Container(
-                          color: Colors.black.withValues(alpha: 0.30),
-                          alignment: Alignment.center,
-                          child: ClipOval(
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                              child: Container(
-                                width: 62,
-                                height: 62,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                  shape: BoxShape.circle,
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  widget.heroTag != null
+                      ? Hero(tag: widget.heroTag!, child: _poster(context))
+                      : _poster(context),
+                  // 极细内描边，避免白色/浅色海报边缘融入浅色画布。
+                  IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Colors.black.withValues(alpha: 0.06),
+                          width: 0.6,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_supportsHover)
+                    AnimatedOpacity(
+                      opacity: showHoverPlay ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Container(
+                        color: Colors.black.withValues(alpha: 0.28),
+                        alignment: Alignment.center,
+                        child: ClipOval(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                            child: Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.20),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.28),
                                 ),
-                                child: const Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: Colors.white,
-                                  size: 34,
-                                ),
+                              ),
+                              child: const Icon(
+                                Icons.play_arrow_rounded,
+                                color: Colors.white,
+                                size: 30,
                               ),
                             ),
                           ),
                         ),
                       ),
-                      if (widget.media.rating != null &&
-                          widget.media.rating!.isNotEmpty)
-                        Positioned(
-                          top: 10,
-                          right: 10,
-                          child: _ratingBadge(widget.media.rating!),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              widget.media.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                height: 1.25,
-                letterSpacing: -0.2,
-              ),
-            ),
-            const SizedBox(height: 3),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.media.year.isEmpty ? '—' : widget.media.year,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: FilmlyPalette.textMuted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w400,
                     ),
-                  ),
-                ),
-                if (episodeCountAsync != null)
-                  episodeCountAsync.when(
-                    data: (count) => count > 0
-                        ? _episodeBadge(count)
-                        : const SizedBox.shrink(),
-                    loading: () => const SizedBox.shrink(),
-                    error: (_, _) => const SizedBox.shrink(),
-                  ),
-              ],
+                  if (formattedRating != null && formattedRating.isNotEmpty)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: _ratingBadge(formattedRating),
+                    ),
+                  if (episodeCountAsync != null)
+                    episodeCountAsync.when(
+                      data: (count) => count > 0
+                          ? Positioned(
+                              left: 6,
+                              bottom: 6,
+                              child: _episodeBadge(count),
+                            )
+                          : const SizedBox.shrink(),
+                      loading: () => const SizedBox.shrink(),
+                      error: (_, _) => const SizedBox.shrink(),
+                    ),
+                ],
+              ),
             ),
-          ],
+          ),
         ),
+        const SizedBox(height: 8),
+        Text(
+          widget.media.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: FilmlyPalette.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            height: 1.25,
+            letterSpacing: -0.2,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          widget.media.year.isEmpty ? '—' : widget.media.year,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: FilmlyPalette.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+      ],
+    );
+
+    if (!_supportsHover) {
+      return FilmlyTapScale(
+        key: widget.key,
+        onTap: widget.onTap,
+        pressedScale: 0.96,
+        child: content,
+      );
+    }
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        key: widget.key,
+        onTap: widget.onTap,
+        child: content,
       ),
     );
   }
@@ -195,19 +223,18 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFE4E7EB), Color(0xFFEDF0F3)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFE6E9F0), Color(0xFFF0F2F7)],
         ),
       ),
       alignment: Alignment.center,
-      child: const SizedBox(
-        width: 24,
-        height: 24,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          valueColor: AlwaysStoppedAnimation<Color>(FilmlyPalette.accent),
-        ),
+      child: Icon(
+        widget.media.type == MediaType.tv
+            ? Icons.tv_rounded
+            : Icons.movie_creation_outlined,
+        size: 26,
+        color: FilmlyPalette.textMuted.withValues(alpha: 0.45),
       ),
     );
   }
@@ -216,9 +243,9 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFE4E7EB), Color(0xFFEDF0F3)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF23283A), Color(0xFF151926)],
         ),
       ),
       alignment: Alignment.center,
@@ -229,20 +256,21 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
           Icon(
             widget.media.type == MediaType.tv
                 ? Icons.tv_rounded
-                : Icons.movie_rounded,
-            size: 38,
-            color: FilmlyPalette.textMuted,
+                : Icons.movie_creation_outlined,
+            size: 32,
+            color: Colors.white.withValues(alpha: 0.45),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
             widget.media.title,
             textAlign: TextAlign.center,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: FilmlyPalette.textSecondary,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.85),
               fontSize: 12,
-              fontWeight: FontWeight.w400,
+              fontWeight: FontWeight.w500,
+              height: 1.3,
             ),
           ),
         ],
@@ -251,48 +279,49 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
   }
 
   Widget _ratingBadge(String rating) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.22),
-            borderRadius: BorderRadius.circular(999),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.star_rounded,
+            size: 11,
+            color: FilmlyPalette.ratingGold,
           ),
-          child: Text(
-            formatRating(rating) ?? rating,
+          const SizedBox(width: 2),
+          Text(
+            rating,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              height: 1.1,
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 
   Widget _episodeBadge(int count) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            '共$count集',
-            style: const TextStyle(
-              color: FilmlyPalette.textSecondary,
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        '共$count集',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          height: 1.1,
         ),
       ),
     );

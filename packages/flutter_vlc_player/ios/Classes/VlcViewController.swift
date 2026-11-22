@@ -1,9 +1,37 @@
+import CoreText
 import Flutter
 import Foundation
 import MobileVLCKit
 import UIKit
 
 public class VLCViewController: NSObject, FlutterPlatformView {
+    private static var didRegisterSubtitleFont = false
+
+    /// 注册内置静态 OpenType 中文字体（Noto Sans CJK SC），彻底规避 iOS 18/26 上
+    /// PingFang.ttc (hvgl) 导致的 MobileVLCKit FreeType 中文字幕豆腐块乱码。
+    /// 注意：Darwin 平台 libVLC FreeType 走 CoreText 查表，--freetype-font 必须传
+    /// CoreText 字体族名（"Noto Sans CJK SC"），而非文件系统路径。
+    private static func registerBundledSubtitleFont() -> String? {
+        let assetKey = FlutterDartProject.lookupKey(forAsset: "assets/fonts/NotoSansSC-Regular.otf")
+        let candidatePaths: [String?] = [
+            Bundle.main.path(forResource: assetKey, ofType: nil),
+            Bundle.main.bundlePath + "/" + assetKey,
+            Bundle.main.bundlePath + "/Frameworks/App.framework/flutter_assets/assets/fonts/NotoSansSC-Regular.otf",
+        ]
+        guard let fontPath = candidatePaths.compactMap({ $0 }).first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            NSLog("[FilmlyVLC] Bundled CJK subtitle font not found (assetKey=%@)", assetKey)
+            return nil
+        }
+        if !didRegisterSubtitleFont {
+            didRegisterSubtitleFont = true
+            let fontUrl = URL(fileURLWithPath: fontPath) as CFURL
+            var error: Unmanaged<CFError>?
+            let ok = CTFontManagerRegisterFontsForURL(fontUrl, .process, &error)
+            NSLog("[FilmlyVLC] Registered CJK subtitle font ok=%d path=%@ err=%@", ok ? 1 : 0, fontPath, error?.takeRetainedValue().localizedDescription ?? "none")
+        }
+        return "Noto Sans CJK SC"
+    }
+
     var hostedView: UIView
     var vlcMediaPlayer: VLCMediaPlayer
     var mediaEventChannel: FlutterEventChannel
@@ -27,7 +55,17 @@ public class VLCViewController: NSObject, FlutterPlatformView {
         )
         
         self.hostedView = UIView(frame: frame)
-        self.vlcMediaPlayer = VLCMediaPlayer()
+        var playerOptions: [String] = [
+            "--subsdec-encoding=UTF-8",
+            "--subsdec-autodetect-utf8",
+            "--freetype-rel-fontsize=18",
+            "--freetype-outline-thickness=4",
+            "--freetype-background-opacity=64",
+        ]
+        if let fontFamily = Self.registerBundledSubtitleFont() {
+            playerOptions.append("--freetype-font=\(fontFamily)")
+        }
+        self.vlcMediaPlayer = VLCMediaPlayer(options: playerOptions)
 //        self.vlcMediaPlayer.libraryInstance.debugLogging = true
 //        self.vlcMediaPlayer.libraryInstance.debugLoggingLevel = 3
         self.mediaEventChannel = mediaEventChannel
@@ -130,11 +168,24 @@ public class VLCViewController: NSObject, FlutterPlatformView {
         self.vlcMediaPlayer.currentVideoSubTitleDelay
     }
     
+    /// 将传入的字幕/音轨 URI 稳健解析为 URL，兼容 file://、原始本地路径及含中文/空格路径。
+    private static func resolveSlaveURL(_ uri: String) -> URL? {
+        if let url = URL(string: uri), url.scheme != nil {
+            return url
+        }
+        if let encoded = uri.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+           let url = URL(string: encoded), url.scheme != nil {
+            return url
+        }
+        if uri.hasPrefix("/") {
+            return URL(fileURLWithPath: uri)
+        }
+        return nil
+    }
+
     public func addSubtitleTrack(uri: String, isSelected: Bool) {
-        // TODO: check for file type
-        guard
-            let url = URL(string: uri)
-        else {
+        guard let url = Self.resolveSlaveURL(uri) else {
+            NSLog("[FilmlyVLC] Failed to resolve subtitle URI: %@", uri)
             return
         }
         

@@ -1,6 +1,6 @@
 import 'package:cupertino_native_better/cupertino_native_better.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/models/library_shelf.dart';
@@ -21,6 +21,7 @@ import '../../features/intelligence/smart_collections_page.dart';
 import '../../features/library/favorites_page.dart';
 import '../../features/library/library_page.dart';
 import '../../features/library/media_detail_page.dart';
+import '../../features/library/recent_page.dart';
 import '../../features/player/player_page.dart';
 import '../../features/shell/app_shell.dart';
 import '../../features/sources/local_folders_page.dart';
@@ -71,6 +72,14 @@ Page<void> _tabPage(GoRouterState state, Widget child) {
   return _fadePage(state, child);
 }
 
+/// 二级推送页面：iOS 使用原生 CupertinoPage 支持侧滑返回，其余平台柔和淡入。
+Page<void> _pushPage(GoRouterState state, Widget child) {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+    return CupertinoPage<void>(key: state.pageKey, child: child);
+  }
+  return _fadePage(state, child);
+}
+
 /// Builds the application router. The [initialLocation] override is kept
 /// injectable so widget tests can boot directly into a specific route.
 GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
@@ -100,7 +109,7 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         ),
         GoRoute(
           path: '/ask',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             AskFilmlyPage(initialQuery: state.uri.queryParameters['q']),
           ),
@@ -111,42 +120,41 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         ),
         GoRoute(
           path: '/recent',
-          pageBuilder: (context, state) =>
-              _tabPage(state, const HomePage(initialTab: HomeTab.recent)),
+          pageBuilder: (context, state) => _pushPage(state, const RecentPage()),
         ),
         GoRoute(
           path: '/movies',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.movie)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.movie)),
         ),
         GoRoute(
           path: '/tv',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.tv)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.tv)),
         ),
         GoRoute(
           path: '/favorites',
           pageBuilder: (context, state) =>
-              _fadePage(state, const FavoritesPage()),
+              _pushPage(state, const FavoritesPage()),
         ),
         GoRoute(
           path: '/anime',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.anime)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.anime)),
         ),
         GoRoute(
           path: '/variety',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.variety)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.variety)),
         ),
         GoRoute(
           path: '/concert',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.concert)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.concert)),
         ),
         GoRoute(
           path: '/documentary',
-          pageBuilder: (context, state) => _tabPage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             const LibraryPage(shelf: LibraryShelf.documentary),
           ),
@@ -154,12 +162,12 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         GoRoute(
           path: '/other',
           pageBuilder: (context, state) =>
-              _tabPage(state, const LibraryPage(shelf: LibraryShelf.other)),
+              _pushPage(state, const LibraryPage(shelf: LibraryShelf.other)),
         ),
         GoRoute(
           path: '/unmatched',
           pageBuilder: (context, state) =>
-              _fadePage(state, const LibraryPage(type: MediaType.unknown)),
+              _pushPage(state, const LibraryPage(type: MediaType.unknown)),
         ),
         GoRoute(
           // Media ids are raw file paths / URIs (slashes, spaces, CJK), so
@@ -168,23 +176,23 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
           path: '/media',
           pageBuilder: (context, state) {
             final id = state.uri.queryParameters['id'] ?? '';
-            return _fadePage(state, MediaDetailPage(id: id));
+            return _pushPage(state, MediaDetailPage(id: id));
           },
         ),
         GoRoute(
           path: '/sources',
           pageBuilder: (context, state) =>
-              _fadePage(state, const SourcesPage()),
+              _tabPage(state, const SourcesPage()),
         ),
         GoRoute(
           path: '/sources/local',
           pageBuilder: (context, state) =>
-              _fadePage(state, const LocalFoldersPage()),
+              _pushPage(state, const LocalFoldersPage()),
         ),
         GoRoute(
           path: '/sources/add',
           pageBuilder: (context, state) =>
-              _fadePage(state, const AddResourceSourcePage()),
+              _pushPage(state, const AddResourceSourcePage()),
         ),
         GoRoute(
           path: '/sources/edit',
@@ -194,7 +202,7 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
               (value) => value.name == typeName,
               orElse: () => ResourceSourceType.webdav,
             );
-            return _fadePage(
+            return _pushPage(
               state,
               ResourceSourceEditorPage(
                 type: type,
@@ -205,54 +213,54 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         ),
         GoRoute(
           path: '/smb',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             SmbBrowserPage(sourceId: state.uri.queryParameters['sourceId']),
           ),
         ),
         GoRoute(
           path: '/webdav',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             WebDavBrowserPage(sourceId: state.uri.queryParameters['sourceId']),
           ),
         ),
         GoRoute(
           path: '/emby',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             EmbyBrowserPage(sourceId: state.uri.queryParameters['sourceId']),
           ),
         ),
         GoRoute(
           path: '/config',
-          pageBuilder: (context, state) => _fadePage(state, const ConfigPage()),
+          pageBuilder: (context, state) => _pushPage(state, const ConfigPage()),
         ),
         GoRoute(
           path: '/memory',
           pageBuilder: (context, state) =>
-              _fadePage(state, const PersonalMemoryPage()),
+              _pushPage(state, const PersonalMemoryPage()),
         ),
         GoRoute(
           path: '/intelligence',
           pageBuilder: (context, state) =>
-              _fadePage(state, const MediaIntelligencePage()),
+              _pushPage(state, const MediaIntelligencePage()),
         ),
         GoRoute(
           path: '/collections',
           pageBuilder: (context, state) =>
-              _fadePage(state, const SmartCollectionsPage()),
+              _pushPage(state, const SmartCollectionsPage()),
         ),
         GoRoute(
           path: '/agent',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             MediaAgentPage(initialPrompt: state.uri.queryParameters['prompt']),
           ),
         ),
         GoRoute(
           path: '/agent/:conversationId',
-          pageBuilder: (context, state) => _fadePage(
+          pageBuilder: (context, state) => _pushPage(
             state,
             MediaAgentPage(
               conversationId: state.pathParameters['conversationId'],

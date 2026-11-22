@@ -3,13 +3,14 @@ import 'dart:io';
 import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/image/filmly_image_cache.dart';
 import '../../core/platform/open_player.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
-
 import '../../data/models/continue_watching_item.dart';
 import '../../data/models/library_shelf.dart';
 import '../../data/models/media.dart';
@@ -20,15 +21,14 @@ import '../../widgets/global_search.dart';
 import '../../widgets/media_poster_card.dart';
 import '../player/player_page.dart';
 
-/// Home dashboard, modeled on NetEase 爆米花: a top bar plus horizontally
-/// scrolling shelves (最近观看 landscape, then 收藏 / 电影 / 电视剧 posters).
+/// 首页媒体库视图，参考 iOS 版网易爆米花：
+/// 顶部大标题 + 快捷分类胶囊 + 16:9 续播横滑 + 2:3 海报墙分组，支持下拉刷新。
 enum HomeTab { overview, movies, tv, recent }
 
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key, this.initialTab = HomeTab.overview});
 
-  /// Kept for route compatibility; the NetEase-style home is a single scroll
-  /// so tabs are no longer used for layout.
+  /// 保留路由兼容性；首页采用单页纵向滚动信息流。
   final HomeTab initialTab;
 
   @override
@@ -98,8 +98,11 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final typeCounts =
-        ref.watch(libraryCountsProvider).asData?.value ?? const {};
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
+
+    final countsAsync = ref.watch(libraryCountsProvider);
+    final typeCounts = countsAsync.asData?.value ?? const {};
     final shelfCounts =
         ref.watch(libraryShelfCountsProvider).asData?.value ?? const {};
     final continueItems =
@@ -108,19 +111,22 @@ class _HomePageState extends ConsumerState<HomePage> {
     final movies = ref.watch(featuredMoviesProvider).asData?.value ?? const [];
     final tv = ref.watch(featuredTvProvider).asData?.value ?? const [];
     final recent = ref.watch(recentMediaProvider).asData?.value ?? const [];
-    // Empty library check still uses raw type totals.
+
+    // 首次冷启动数据库尚未返回前展示轻盈加载态，避免误闪「空库引导页」。
+    final isInitialLoading = countsAsync.isLoading && !countsAsync.hasValue;
     final total = typeCounts.values.fold<int>(0, (s, v) => s + v);
     final movieShelfCount = shelfCounts[LibraryShelf.movie] ?? movies.length;
     final tvShelfCount = shelfCounts[LibraryShelf.tv] ?? tv.length;
 
     return SafeArea(
+      bottom: !PlatformCapabilities.isIOS,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _TopBar(
+            totalCount: total,
             refreshing: _refreshing,
             onSearch: () {
-              // Desktop: overlay search. Mobile uses the bottom「搜索」tab.
               if (Platform.isIOS || Platform.isAndroid) {
                 context.go('/search');
               } else {
@@ -129,56 +135,85 @@ class _HomePageState extends ConsumerState<HomePage> {
             },
             onRefresh: _refresh,
             onSources: () => context.go('/sources'),
-            onSettings: () => context.go('/config'),
+            onSettings: () => context.push('/config'),
           ),
           Expanded(
-            child: total == 0
-                ? _emptyLibrary(context)
-                : ListView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.only(top: 8, bottom: 36),
-                    children: [
-                      if (continueItems.isNotEmpty)
-                        _ContinueShelf(
-                          items: continueItems,
-                          onTap: (item) => _resumeMedia(
-                            item.media,
-                            startAt: item.progress.position,
+            child: isInitialLoading
+                ? const Center(child: FilmlyLoadingIndicator())
+                : total == 0
+                ? _emptyLibrary(context, isMobile)
+                : RefreshIndicator.adaptive(
+                    onRefresh: _refresh,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: EdgeInsets.only(
+                        top: 4,
+                        bottom: FilmlyMetrics.bottomScrollClearance(isMobile),
+                      ),
+                      children: [
+                        if (isMobile)
+                          _QuickCategoryStrip(
+                            hPad: hPad,
+                            shelfCounts: shelfCounts,
+                            favoriteCount: favorites.length,
                           ),
-                          onMore: () => context.go('/recent'),
-                        ),
-                      if (favorites.isNotEmpty)
-                        _PosterShelf(
-                          title: '收藏',
-                          items: favorites,
-                          moreLabel: '全部 ${favorites.length}',
-                          onMore: () => context.push('/favorites'),
-                        ),
-                      if (movies.isNotEmpty)
-                        _PosterShelf(
-                          title: '电影',
-                          items: movies,
-                          moreLabel: '全部 $movieShelfCount',
-                          onMore: () => context.go('/movies'),
-                        ),
-                      if (tv.isNotEmpty)
-                        _PosterShelf(
-                          title: '电视剧',
-                          items: tv,
-                          moreLabel: '全部 $tvShelfCount',
-                          onMore: () => context.go('/tv'),
-                        ),
-                      if (continueItems.isEmpty &&
-                          movies.isEmpty &&
-                          tv.isEmpty &&
-                          recent.isNotEmpty)
-                        _PosterShelf(
-                          title: '最近添加',
-                          items: recent,
-                          moreLabel: '',
-                          onMore: null,
-                        ),
-                    ],
+                        if (continueItems.isNotEmpty)
+                          _ContinueShelf(
+                            items: continueItems,
+                            hPad: hPad,
+                            isMobile: isMobile,
+                            onTap: (item) => _resumeMedia(
+                              item.media,
+                              startAt: item.progress.position,
+                            ),
+                            onDetail: (item) => context.push(
+                              mediaDetailLocation(item.media.id),
+                            ),
+                            onMore: () => context.push('/recent'),
+                          ),
+                        if (favorites.isNotEmpty)
+                          _PosterShelf(
+                            title: '收藏',
+                            items: favorites,
+                            hPad: hPad,
+                            isMobile: isMobile,
+                            moreLabel: '全部 ${favorites.length}',
+                            onMore: () => context.push('/favorites'),
+                          ),
+                        if (movies.isNotEmpty)
+                          _PosterShelf(
+                            title: '电影',
+                            items: movies,
+                            hPad: hPad,
+                            isMobile: isMobile,
+                            moreLabel: '全部 $movieShelfCount',
+                            onMore: () => context.push('/movies'),
+                          ),
+                        if (tv.isNotEmpty)
+                          _PosterShelf(
+                            title: '电视剧',
+                            items: tv,
+                            hPad: hPad,
+                            isMobile: isMobile,
+                            moreLabel: '全部 $tvShelfCount',
+                            onMore: () => context.push('/tv'),
+                          ),
+                        if (continueItems.isEmpty &&
+                            movies.isEmpty &&
+                            tv.isEmpty &&
+                            recent.isNotEmpty)
+                          _PosterShelf(
+                            title: '最近添加',
+                            items: recent,
+                            hPad: hPad,
+                            isMobile: isMobile,
+                            moreLabel: '',
+                            onMore: null,
+                          ),
+                      ],
+                    ),
                   ),
           ),
         ],
@@ -186,56 +221,73 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  Widget _emptyLibrary(BuildContext context) {
+  Widget _emptyLibrary(BuildContext context, bool isMobile) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 80,
-            height: 80,
-            decoration: BoxDecoration(
-              color: FilmlyPalette.surface,
-              borderRadius: BorderRadius.circular(28),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          28,
+          0,
+          28,
+          isMobile ? 84 : 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.14),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: const FilmlyBrandIcon(size: 76, borderRadius: 20),
             ),
-            child: const Icon(
-              Icons.video_library_outlined,
-              size: 36,
-              color: FilmlyPalette.textMuted,
+            const SizedBox(height: 22),
+            const Text(
+              '开始构建你的影视库',
+              style: TextStyle(
+                color: FilmlyPalette.textPrimary,
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.4,
+              ),
             ),
-          ),
-          const SizedBox(height: 22),
-          const Text(
-            '开始构建你的影视库',
-            style: TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: 21,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.4,
+            const SizedBox(height: 10),
+            const Text(
+              '添加 NAS、WebDAV 或本地目录后，系统将自动整理并生成高清海报墙。',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: FilmlyPalette.textSecondary,
+                fontSize: 14,
+                height: 1.45,
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            '添加影片来源后，系统会自动扫描、整理并生成海报墙。',
-            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 14),
-          ),
-          const SizedBox(height: 24),
-          FilmlyGlassButton(
-            label: '添加来源',
-            icon: Icons.add_rounded,
-            accent: true,
-            onTap: () => context.go('/sources'),
-          ),
-        ],
+            const SizedBox(height: 24),
+            FilmlyGlassButton(
+              label: '添加来源',
+              icon: Icons.add_rounded,
+              accent: true,
+              height: 46,
+              radius: 14,
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              onTap: () => context.go('/sources'),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// NetEase-style content header: page title on the left, circular actions on
-/// the right (search / refresh / add source).
+/// 顶部栏：左侧大标题（含移动端影片数微提示），右侧圆形玻璃操作按钮。
 class _TopBar extends StatelessWidget {
   const _TopBar({
+    required this.totalCount,
     required this.refreshing,
     required this.onSearch,
     required this.onRefresh,
@@ -243,6 +295,7 @@ class _TopBar extends StatelessWidget {
     required this.onSettings,
   });
 
+  final int totalCount;
   final bool refreshing;
   final VoidCallback onSearch;
   final VoidCallback onRefresh;
@@ -255,25 +308,41 @@ class _TopBar extends StatelessWidget {
     final isMobile = Platform.isIOS || Platform.isAndroid;
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        isMobile ? 20 : 28,
-        isMac ? 34 : (isMobile ? 14 : 18),
-        isMobile ? 18 : 24,
-        10,
+        isMobile ? 16 : 28,
+        isMac ? 34 : (isMobile ? 12 : 18),
+        isMobile ? 16 : 24,
+        8,
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            // Match 爆米花: large title; mobile says 媒体库, desktop 首页.
-            isMobile ? '媒体库' : '首页',
-            style: TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: isMobile ? 28 : 22,
-              fontWeight: FontWeight.w700,
-              letterSpacing: isMobile ? -0.8 : -0.4,
-            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isMobile ? '媒体库' : '首页',
+                style: TextStyle(
+                  color: FilmlyPalette.textPrimary,
+                  fontSize: isMobile ? 30 : 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: isMobile ? -0.9 : -0.4,
+                  height: 1.1,
+                ),
+              ),
+              if (isMobile && totalCount > 0) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '已整理 $totalCount 部影音',
+                  style: const TextStyle(
+                    color: FilmlyPalette.textMuted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
           ),
           const Spacer(),
-          // Mobile: search is a bottom tab — keep only refresh (+ add on desktop).
           if (!isMobile) ...[
             _circleButton(
               context,
@@ -292,16 +361,14 @@ class _TopBar extends StatelessWidget {
             spinning: refreshing,
             key: const Key('home_refresh_button'),
           ),
-          if (!isMobile) ...[
-            const SizedBox(width: 10),
-            _circleButton(
-              context,
-              Icons.add_rounded,
-              onSources,
-              tooltip: '添加来源',
-              key: const Key('home_add_source_button'),
-            ),
-          ],
+          const SizedBox(width: 10),
+          _circleButton(
+            context,
+            Icons.add_rounded,
+            onSources,
+            tooltip: '添加来源',
+            key: const Key('home_add_source_button'),
+          ),
         ],
       ),
     );
@@ -349,7 +416,7 @@ class _TopBar extends StatelessWidget {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            color: FilmlyPalette.surface,
+            color: FilmlyPalette.card,
             shape: BoxShape.circle,
             border: Border.all(color: FilmlyPalette.divider),
           ),
@@ -365,18 +432,153 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-/// A titled shelf header with an optional "全部 N >" action.
+/// 移动端快捷分类胶囊栏（参考 iOS 网易爆米花顶部分类直达）。
+class _QuickCategoryStrip extends StatelessWidget {
+  const _QuickCategoryStrip({
+    required this.hPad,
+    required this.shelfCounts,
+    required this.favoriteCount,
+  });
+
+  final double hPad;
+  final Map<LibraryShelf, int> shelfCounts;
+  final int favoriteCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = <({
+      String label,
+      IconData icon,
+      String path,
+      int count,
+      Color tint,
+    })>[
+      (
+        label: '电影',
+        icon: Icons.movie_rounded,
+        path: '/movies',
+        count: shelfCounts[LibraryShelf.movie] ?? 0,
+        tint: const Color(0xFF007AFF),
+      ),
+      (
+        label: '电视剧',
+        icon: Icons.tv_rounded,
+        path: '/tv',
+        count: shelfCounts[LibraryShelf.tv] ?? 0,
+        tint: const Color(0xFF5856D6),
+      ),
+      (
+        label: '动漫',
+        icon: Icons.animation_rounded,
+        path: '/anime',
+        count: shelfCounts[LibraryShelf.anime] ?? 0,
+        tint: const Color(0xFFFF6B35),
+      ),
+      (
+        label: '纪录片',
+        icon: Icons.menu_book_rounded,
+        path: '/documentary',
+        count: shelfCounts[LibraryShelf.documentary] ?? 0,
+        tint: const Color(0xFF34C759),
+      ),
+      (
+        label: '综艺',
+        icon: Icons.live_tv_rounded,
+        path: '/variety',
+        count: shelfCounts[LibraryShelf.variety] ?? 0,
+        tint: const Color(0xFFAF52DE),
+      ),
+      (
+        label: '收藏',
+        icon: Icons.favorite_rounded,
+        path: '/favorites',
+        count: favoriteCount,
+        tint: const Color(0xFFFF3B30),
+      ),
+    ];
+
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 4),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return FilmlyTapScale(
+            pressedScale: 0.95,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              context.push(item.path);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: FilmlyPalette.card,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: FilmlyPalette.divider),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x06000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(item.icon, size: 15, color: item.tint),
+                  const SizedBox(width: 6),
+                  Text(
+                    item.label,
+                    style: const TextStyle(
+                      color: FilmlyPalette.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (item.count > 0) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      '${item.count}',
+                      style: const TextStyle(
+                        color: FilmlyPalette.textMuted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 分组标题栏，带「全部 N >」入口。
 class _ShelfHeader extends StatelessWidget {
-  const _ShelfHeader({required this.title, this.moreLabel, this.onMore});
+  const _ShelfHeader({
+    required this.title,
+    required this.hPad,
+    this.moreLabel,
+    this.onMore,
+  });
 
   final String title;
+  final double hPad;
   final String? moreLabel;
   final VoidCallback? onMore;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 18, 28, 12),
+      padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 11),
       child: Row(
         children: [
           Text(
@@ -385,28 +587,35 @@ class _ShelfHeader extends StatelessWidget {
               color: FilmlyPalette.textPrimary,
               fontSize: 19,
               fontWeight: FontWeight.w700,
-              letterSpacing: -0.3,
+              letterSpacing: -0.35,
             ),
           ),
           const Spacer(),
           if (onMore != null)
             GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onMore,
-              child: Row(
-                children: [
-                  Text(
-                    moreLabel ?? '全部',
-                    style: const TextStyle(
-                      color: FilmlyPalette.textMuted,
-                      fontSize: 13,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      moreLabel ?? '全部',
+                      style: const TextStyle(
+                        color: FilmlyPalette.textSecondary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                  ),
-                  const Icon(
-                    Icons.chevron_right_rounded,
-                    color: FilmlyPalette.textMuted,
-                    size: 18,
-                  ),
-                ],
+                    const SizedBox(width: 2),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: FilmlyPalette.textMuted,
+                      size: 18,
+                    ),
+                  ],
+                ),
               ),
             ),
         ],
@@ -415,39 +624,83 @@ class _ShelfHeader extends StatelessWidget {
   }
 }
 
-/// Horizontal shelf of 16:9 "continue watching" cards with progress + time.
+/// 16:9 最近播放（继续观看）横向卡片流。
 class _ContinueShelf extends StatelessWidget {
   const _ContinueShelf({
     required this.items,
+    required this.hPad,
+    required this.isMobile,
     required this.onTap,
+    required this.onDetail,
     required this.onMore,
   });
 
   final List<ContinueWatchingItem> items;
+  final double hPad;
+  final bool isMobile;
   final void Function(ContinueWatchingItem) onTap;
+  final void Function(ContinueWatchingItem) onDetail;
   final VoidCallback onMore;
+
+  Future<void> _showQuickMenu(
+    BuildContext context,
+    ContinueWatchingItem item,
+  ) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (sheetContext) => CupertinoActionSheet(
+        title: Text(item.media.title),
+        actions: [
+          CupertinoActionSheetAction(
+            isDefaultAction: true,
+            onPressed: () {
+              Navigator.of(sheetContext).pop();
+              onTap(item);
+            },
+            child: const Text('继续播放'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.of(sheetContext).pop();
+              onDetail(item);
+            },
+            child: const Text('查看影片详情'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(sheetContext).pop(),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final cardWidth = isMobile ? 248.0 : 278.0;
+    final shelfHeight = isMobile ? 180.0 : 198.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _ShelfHeader(
           title: '最近播放',
+          hPad: hPad,
           moreLabel: '全部 ${items.length}',
           onMore: onMore,
         ),
         SizedBox(
-          height: 196,
+          height: shelfHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 28),
+            padding: EdgeInsets.symmetric(horizontal: hPad),
             itemCount: items.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 16),
+            separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
             itemBuilder: (context, index) => _ContinueCard(
               item: items[index],
+              width: cardWidth,
               onTap: () => onTap(items[index]),
+              onLongPress: () => _showQuickMenu(context, items[index]),
             ),
           ),
         ),
@@ -457,68 +710,126 @@ class _ContinueShelf extends StatelessWidget {
 }
 
 class _ContinueCard extends StatelessWidget {
-  const _ContinueCard({required this.item, required this.onTap});
+  const _ContinueCard({
+    required this.item,
+    required this.width,
+    required this.onTap,
+    this.onLongPress,
+  });
 
   final ContinueWatchingItem item;
+  final double width;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final media = item.media;
     final fraction = item.progress.fractionWatched.clamp(0.0, 1.0);
 
-    return GestureDetector(
+    return FilmlyTapScale(
       onTap: onTap,
+      onLongPress: onLongPress,
+      pressedScale: 0.97,
       child: SizedBox(
-        width: 278,
+        width: width,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _thumb(media),
-                    Positioned(
-                      right: 8,
-                      bottom: 10,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          item.progress.progressLabel,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(13),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.14),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(13),
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _thumb(media),
+                      // 底部柔和暗色渐变，保障播放按钮与进度文字可读性。
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(alpha: 0.05),
+                                Colors.black.withValues(alpha: 0.58),
+                              ],
+                              stops: const [0.0, 0.52, 1.0],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        height: 3,
-                        color: Colors.white.withValues(alpha: 0.22),
-                        child: FractionallySizedBox(
-                          widthFactor: fraction,
-                          alignment: Alignment.centerLeft,
-                          child: Container(color: FilmlyPalette.accent),
+                      // 左下角精致续播图标
+                      Positioned(
+                        left: 10,
+                        bottom: 12,
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            color: FilmlyPalette.primary,
+                            size: 20,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                      // 右下角进度标签
+                      Positioned(
+                        right: 10,
+                        bottom: 14,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            item.progress.progressLabel,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 底部播放进度条
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          height: 3.5,
+                          color: Colors.white.withValues(alpha: 0.25),
+                          child: FractionallySizedBox(
+                            widthFactor: fraction,
+                            alignment: Alignment.centerLeft,
+                            child: Container(color: FilmlyPalette.accent),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -529,8 +840,9 @@ class _ContinueCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 color: FilmlyPalette.textPrimary,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
               ),
             ),
           ],
@@ -580,57 +892,64 @@ class _ContinueCard extends StatelessWidget {
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFE4E7EB), Color(0xFFEDF0F3)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF23283A), Color(0xFF151926)],
         ),
       ),
       alignment: Alignment.center,
       child: Icon(
         media.type == MediaType.tv ? Icons.tv_rounded : Icons.movie_rounded,
-        color: FilmlyPalette.textMuted,
+        color: Colors.white.withValues(alpha: 0.4),
         size: 34,
       ),
     );
   }
 }
 
-/// Horizontal shelf of 2:3 poster cards.
+/// 2:3 海报横向书架。
 class _PosterShelf extends StatelessWidget {
   const _PosterShelf({
     required this.title,
     required this.items,
+    required this.hPad,
+    required this.isMobile,
     required this.moreLabel,
     required this.onMore,
   });
 
   final String title;
   final List<Media> items;
+  final double hPad;
+  final bool isMobile;
   final String moreLabel;
   final VoidCallback? onMore;
 
   @override
   Widget build(BuildContext context) {
+    final cardWidth = isMobile ? 114.0 : 136.0;
+    final shelfHeight = isMobile ? 216.0 : 244.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _ShelfHeader(
           title: title,
+          hPad: hPad,
           moreLabel: moreLabel.isEmpty ? null : moreLabel,
           onMore: onMore,
         ),
         SizedBox(
-          height: 236,
+          height: shelfHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 28),
+            padding: EdgeInsets.symmetric(horizontal: hPad),
             itemCount: items.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 16),
+            separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
             itemBuilder: (context, index) {
               final media = items[index];
               return SizedBox(
-                width: 132,
+                width: cardWidth,
                 child: MediaPosterCard(
                   media: media,
                   onTap: () => context.push(mediaDetailLocation(media.id)),

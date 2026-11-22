@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/platform/open_player.dart';
+import '../../core/platform/platform_capabilities.dart';
 import '../../features/player/player_page.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../widgets/filmly_design.dart';
@@ -64,6 +65,8 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
   @override
   Widget build(BuildContext context) {
     final query = _query.trim();
+    final isMobile = PlatformCapabilities.isMobile;
+    final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     final results = query.isEmpty
         ? const AsyncData<List<AskFilmlyResult>>([])
         : ref.watch(askFilmlyProvider(query));
@@ -74,7 +77,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 860),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(28, 28, 28, 40),
+              padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 28, hPad, 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -86,11 +89,11 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                             context.canPop() ? context.pop() : context.go('/'),
                       ),
                       const SizedBox(width: 14),
-                      const Text(
-                        'Ask Filmly',
+                      Text(
+                        '问 Filmly',
                         style: TextStyle(
                           color: FilmlyPalette.textPrimary,
-                          fontSize: 28,
+                          fontSize: isMobile ? 24 : 28,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -104,28 +107,38 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                       fontSize: 14,
                     ),
                   ),
-                  const SizedBox(height: 22),
-                  TextField(
-                    controller: _controller,
-                    focusNode: _focusNode,
-                    onChanged: (value) => setState(() => _query = value),
-                    onSubmitted: (_) => setState(() {}),
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
-                      fontSize: 17,
+                  const SizedBox(height: 18),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: FilmlyPalette.card,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: FilmlyPalette.divider),
+                      boxShadow: FilmlyPalette.cardShadow,
                     ),
-                    decoration: InputDecoration(
-                      hintText: '例如：找所有雨夜等待、纽约夜景或关于时间的对白',
-                      prefixIcon: const Icon(Icons.auto_awesome_rounded),
-                      filled: true,
-                      fillColor: FilmlyPalette.surface,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: BorderSide.none,
+                    child: TextField(
+                      controller: _controller,
+                      focusNode: _focusNode,
+                      onChanged: (value) => setState(() => _query = value),
+                      onSubmitted: (_) => setState(() {}),
+                      style: const TextStyle(
+                        color: FilmlyPalette.textPrimary,
+                        fontSize: 16,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: '例如：找所有雨夜等待、纽约夜景或关于时间的对白',
+                        prefixIcon: Icon(
+                          Icons.auto_awesome_rounded,
+                          color: FilmlyPalette.accent,
+                        ),
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 18),
                   Expanded(child: _results(results)),
                 ],
               ),
@@ -138,7 +151,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
 
   Widget _results(AsyncValue<List<AskFilmlyResult>> results) {
     return results.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
+      loading: () => const Center(child: FilmlyLoadingIndicator()),
       error: (error, _) => Center(child: Text('搜索失败：$error')),
       data: (items) {
         if (_query.trim().isEmpty) {
@@ -176,7 +189,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                 child: TextButton.icon(
                   onPressed: () => context.push('/intelligence'),
                   icon: const Icon(Icons.hub_outlined, size: 16),
-                  label: const Text('还没有字幕结果？先建立 Media Intelligence 索引'),
+                  label: const Text('还没有字幕结果？先建立媒体智能引擎索引'),
                 ),
               ),
             ],

@@ -41,7 +41,7 @@ void main() {
   ) async {
     await pumpPage(tester);
 
-    expect(find.text('New conversation'), findsNWidgets(2));
+    expect(find.text('新对话'), findsNWidgets(2));
     expect(find.byKey(const Key('agent_conversation_empty')), findsOneWidget);
     expect(find.byKey(const Key('agent_new_conversation')), findsOneWidget);
     expect(find.byKey(const Key('agent_request_input')), findsOneWidget);
@@ -212,7 +212,7 @@ void main() {
     await pumpPage(tester, size: const Size(1400, 900));
 
     expect(find.byKey(const Key('agent_plan_panel')), findsOneWidget);
-    expect(find.text('View all 5 titles'), findsOneWidget);
+    expect(find.text('查看全部 5 项'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('agent_open_plan_detail_plan-wide')));
     await tester.pumpAndSettle();
@@ -281,7 +281,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('归档对话'), findsWidgets);
-    expect(find.text('Active conversations'), findsOneWidget);
+    expect(find.text('进行中'), findsOneWidget);
   });
 
   testWidgets('shows a verified receipt without fake subtitle undo', (
@@ -324,7 +324,7 @@ void main() {
     await pumpPage(tester);
 
     expect(find.byKey(const Key('agent_plan_receipt')), findsOneWidget);
-    expect(find.text('Verified'), findsOneWidget);
+    expect(find.text('已验证'), findsOneWidget);
     expect(find.textContaining('验证到 2 个字幕文件'), findsOneWidget);
     expect(find.byKey(const Key('agent_undo_plan_button')), findsNothing);
   });

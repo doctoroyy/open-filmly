@@ -112,7 +112,8 @@ class _AppShellState extends ConsumerState<AppShell> {
       return 1;
     }
     if (location.startsWith('/search') || location.startsWith('/ask')) return 2;
-    if (location.startsWith('/me') ||
+    if (location == '/me' ||
+        location.startsWith('/me/') ||
         location.startsWith('/config') ||
         location.startsWith('/memory') ||
         location.startsWith('/intelligence') ||
@@ -225,19 +226,30 @@ class _AppShellState extends ConsumerState<AppShell> {
           autofocus: true,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final useSidebar = constraints.maxWidth >= 840;
-              final favoritesSelected = _location(
-                context,
-              ).startsWith('/favorites');
-              final sourcesSelected = _location(context).startsWith('/sources');
-              final memorySelected = _location(context).startsWith('/memory');
-              final intelligenceSelected =
-                  _location(context).startsWith('/intelligence');
-              final agentSelected = _location(context).startsWith('/agent');
+              // 手机端（shortestSide < 600）即使在横屏过渡帧也绝不切出桌面侧边栏。
+              final isPhone =
+                  PlatformCapabilities.isMobile &&
+                  MediaQuery.sizeOf(context).shortestSide < 600;
+              final useSidebar = !isPhone && constraints.maxWidth >= 840;
+              final location = _location(context);
+              // 仅在 4 个一级 Tab 根页面显示底部悬浮玻璃栏（模拟 iOS hidesBottomBarWhenPushed），
+              // 进入详情页、分类页、设置、SMB 浏览、Agent 对话等二级页面后自动隐藏，
+              // 避免底栏遮挡输入框与底部操作栏。
+              const rootMobileTabs = <String>{'/', '/sources', '/search', '/me'};
+              final showMobileTabBar =
+                  !useSidebar && rootMobileTabs.contains(location);
 
-              return Scaffold(
-                extendBody: !useSidebar && PlatformCapabilities.isIOS,
-                backgroundColor: FilmlyPalette.background,
+              final favoritesSelected = location.startsWith('/favorites');
+              final sourcesSelected = location.startsWith('/sources');
+              final memorySelected = location.startsWith('/memory');
+              final intelligenceSelected = location.startsWith('/intelligence');
+              final agentSelected = location.startsWith('/agent');
+
+              return AnnotatedRegion<SystemUiOverlayStyle>(
+                value: SystemUiOverlayStyle.dark,
+                child: Scaffold(
+                  extendBody: showMobileTabBar && PlatformCapabilities.isIOS,
+                  backgroundColor: FilmlyPalette.background,
                 body: useSidebar
                     ? Stack(
                         children: [
@@ -291,12 +303,13 @@ class _AppShellState extends ConsumerState<AppShell> {
                         ],
                       )
                     : widget.child,
-                bottomNavigationBar: useSidebar
-                    ? null
-                    : _MobileNavigation(
-                        selectedIndex: _mobileTabIndex(context),
-                        onNavigate: (path) => context.go(path),
-                      ),
+                  bottomNavigationBar: showMobileTabBar
+                      ? _MobileNavigation(
+                          selectedIndex: _mobileTabIndex(context),
+                          onNavigate: (path) => context.go(path),
+                        )
+                      : null,
+                ),
               );
             },
           ),
@@ -453,8 +466,9 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isMac = Theme.of(context).platform == TargetPlatform.macOS;
+    final leftInset = MediaQuery.paddingOf(context).left;
     return Container(
-      width: 212,
+      width: 212 + leftInset,
       color: FilmlyPalette.sidebar,
       child: SafeArea(
         right: false,
@@ -468,27 +482,15 @@ class _Sidebar extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 8, bottom: 4),
                 child: Row(
                   children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: FilmlyPalette.accent,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 15,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+                    const FilmlyBrandIcon(size: 26, borderRadius: 7),
+                    const SizedBox(width: 9),
                     const Flexible(
                       child: Text(
                         'Open Filmly',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: FilmlyPalette.textPrimary,
-                          fontSize: 14,
+                          fontSize: 14.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: -0.3,
                         ),
@@ -521,12 +523,16 @@ class _Sidebar extends StatelessWidget {
                         size: 15,
                       ),
                       SizedBox(width: 8),
-                      Text(
-                        '输入影片名称搜索',
-                        style: TextStyle(
-                          color: FilmlyPalette.textMuted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w400,
+                      Expanded(
+                        child: Text(
+                          '输入影片名称搜索',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: FilmlyPalette.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w400,
+                          ),
                         ),
                       ),
                     ],
