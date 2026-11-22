@@ -66,7 +66,17 @@ class Media {
   /// TMDB id parsed from [detailsJson], used to fetch episode-level metadata.
   /// Null when the item hasn't been enriched or predates id storage.
   Object? get tmdbId {
-    final raw = detailsJson;
+    final cached = _tmdbIdCache[this];
+    if (cached != null) return identical(cached, _nullTmdbIdSentinel) ? null : cached;
+    final parsed = _parseTmdbId(detailsJson);
+    _tmdbIdCache[this] = parsed ?? _nullTmdbIdSentinel;
+    return parsed;
+  }
+
+  static final Expando<Object> _tmdbIdCache = Expando<Object>('Media.tmdbId');
+  static final Object _nullTmdbIdSentinel = Object();
+
+  static Object? _parseTmdbId(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -139,10 +149,12 @@ class Media {
     String? releaseDate;
     var genres = const <String>[];
 
+    Object? tmdbId;
     if (details != null && details.isNotEmpty) {
       try {
         final json = jsonDecode(details);
         if (json is Map<String, dynamic>) {
+          tmdbId = json['tmdbId'];
           overview = json['overview'] as String?;
           backdropPath =
               (json['backdropPath'] ?? json['backdrop_path']) as String?;
@@ -165,7 +177,7 @@ class Media {
       }
     }
 
-    return Media(
+    final media = Media(
       id: id,
       title: title,
       year: year,
@@ -184,5 +196,7 @@ class Media {
       lastUpdated: lastUpdated,
       isFavorite: isFavorite,
     );
+    _tmdbIdCache[media] = tmdbId ?? _nullTmdbIdSentinel;
+    return media;
   }
 }

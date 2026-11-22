@@ -10,7 +10,25 @@ class EpisodeRepository {
 
   final AppDatabase _db;
 
+  /// 按 `AppDatabase` 实例隔离的内存缓存，避免详情页与海报墙 `episodeCountProvider`
+  /// 反复查询 SQLite 并重复计算剧集质量分。
+  static final Expando<Map<String, List<Episode>>> _dbCaches =
+      Expando<Map<String, List<Episode>>>('EpisodeRepository._dbCaches');
+
+  Map<String, List<Episode>> get _episodesByShowCache =>
+      _dbCaches[_db] ??= <String, List<Episode>>{};
+
+  void invalidateCache([String? showId]) {
+    if (showId == null) {
+      _episodesByShowCache.clear();
+    } else {
+      _episodesByShowCache.remove(showId);
+    }
+  }
+
   Future<List<Episode>> getByShow(String showId) async {
+    final cached = _episodesByShowCache[showId];
+    if (cached != null) return cached;
     final rows = await _rawRowsByShow(showId);
     final unique = <(int, int), Episode>{};
     for (final row in rows) {
@@ -27,7 +45,9 @@ class EpisodeRepository {
       final season = a.seasonNumber.compareTo(b.seasonNumber);
       return season != 0 ? season : a.episodeNumber.compareTo(b.episodeNumber);
     });
-    return episodes;
+    final immutable = List<Episode>.unmodifiable(episodes);
+    _episodesByShowCache[showId] = immutable;
+    return immutable;
   }
 
   /// Returns every stored row without collapsing duplicate season/episode
@@ -89,6 +109,7 @@ class EpisodeRepository {
   }
 
   Future<void> upsert(Episode episode) async {
+    invalidateCache(episode.showId);
     final now = DateTime.now().toIso8601String();
     await _db
         .into(_db.episodes)
@@ -107,6 +128,7 @@ class EpisodeRepository {
   }
 
   Future<void> upsertAll(List<Episode> episodes) async {
+    invalidateCache();
     await _db.batch((batch) {
       final now = DateTime.now().toIso8601String();
       for (final episode in episodes) {
@@ -143,6 +165,7 @@ class EpisodeRepository {
 
   /// 删除指定电视剧的所有剧集
   Future<void> deleteByShow(String showId) async {
+    invalidateCache(showId);
     await (_db.delete(
       _db.episodes,
     )..where((t) => t.showId.equals(showId))).go();
@@ -150,6 +173,7 @@ class EpisodeRepository {
 
   /// Deletes a single episode row by id.
   Future<void> deleteById(String id) async {
+    invalidateCache();
     await (_db.delete(_db.episodes)..where((t) => t.id.equals(id))).go();
   }
 

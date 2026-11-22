@@ -11,6 +11,7 @@ import '../../core/formatters/rating_formatter.dart';
 import '../../core/image/filmly_image_cache.dart';
 import '../../core/platform/open_player.dart';
 import '../../core/platform/platform_capabilities.dart';
+import '../../core/router/app_router.dart';
 import '../../data/models/episode.dart';
 import '../../data/models/media.dart';
 import '../../data/models/playback_progress.dart';
@@ -22,6 +23,7 @@ import '../../data/intelligence/watch_event_repository.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../widgets/filmly_design.dart';
 import '../../widgets/filmly_error_state.dart';
+import '../../widgets/media_poster_card.dart';
 import '../player/player_page.dart';
 
 /// Path context that works for both absolute filesystem paths and
@@ -30,9 +32,12 @@ final _pathCtx = p.Context(style: p.Style.posix);
 
 /// Media detail route for a single library item.
 class MediaDetailPage extends ConsumerWidget {
-  const MediaDetailPage({super.key, required this.id});
+  const MediaDetailPage({super.key, required this.id, this.heroTag});
 
   final String id;
+
+  /// 从列表/货架传入的匹配 Hero tag，使列表海报向详情页封面/海报平滑过渡。
+  final Object? heroTag;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -113,58 +118,87 @@ class MediaDetailPage extends ConsumerWidget {
     final isMobile = PlatformCapabilities.isMobile;
     final pagePad = isMobile ? 16.0 : 32.0;
 
-    final scrollBody = ListView(
+    final scrollBody = CustomScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.zero,
-      children: [
+      slivers: [
         // 封面大图 + 底部多段平滑溶入浅灰背景 + 片名/播放/简介。
-        _CoverWithIntro(
-          backdrop: backdrop,
-          poster: media.posterPath,
-          isMobile: isMobile,
-          intro: _DetailIntro(
-            media: media,
-            resumeProgress: resumeProgress,
-            completed: progress?.completed == true,
-            progressLabel: progress?.progressLabel,
-            isMobile: isMobile,
-            onPlay: playable.isEmpty
-                ? null
-                : () => _playMedia(
-                    context,
-                    ref,
-                    media,
-                    startAt: resumeProgress?.position,
-                  ),
-            onRestart: playable.isEmpty
-                ? null
-                : () => _playMedia(context, ref, media),
-            onToggleFavorite: () => _toggleFavorite(ref, media),
-            onReMatch: () => _showReMatchDialog(context, ref, media),
+        SliverToBoxAdapter(
+          child: RepaintBoundary(
+            child: _CoverWithIntro(
+              backdrop: backdrop,
+              poster: media.posterPath,
+              heroTag: heroTag ?? FilmlyImageCache.posterHeroTag(media.id),
+              isMobile: isMobile,
+              intro: _DetailIntro(
+                media: media,
+                resumeProgress: resumeProgress,
+                progressDuration: progress?.duration,
+                completed: progress?.completed == true,
+                progressLabel: progress?.progressLabel,
+                isMobile: isMobile,
+                onPlay: playable.isEmpty
+                    ? null
+                    : () => _playMedia(
+                        context,
+                        ref,
+                        media,
+                        startAt: resumeProgress?.position,
+                      ),
+                onRestart: playable.isEmpty
+                    ? null
+                    : () => _playMedia(context, ref, media),
+                onToggleFavorite: () => _toggleFavorite(ref, media),
+                onReMatch: () => _showReMatchDialog(context, ref, media),
+              ),
+            ),
           ),
         ),
-        Padding(
+        if (media.type == MediaType.tv)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(pagePad, 12, pagePad, 28),
+            sliver: SliverToBoxAdapter(
+              child: RepaintBoundary(
+                child: _episodesSection(context, ref, media),
+              ),
+            ),
+          )
+        else
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: pagePad),
+          sliver: SliverToBoxAdapter(
+            child: RepaintBoundary(child: _CastRow(mediaId: media.id)),
+          ),
+        ),
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: pagePad),
+          sliver: SliverToBoxAdapter(
+            child: RepaintBoundary(
+              child: _RelatedRecommendationsRow(mediaId: media.id),
+            ),
+          ),
+        ),
+        SliverPadding(
           padding: EdgeInsets.fromLTRB(
             pagePad,
-            12,
+            0,
             pagePad,
             FilmlyMetrics.bottomScrollClearance(isMobile),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (media.type == MediaType.tv) ...[
-                _episodesSection(context, ref, media),
-                const SizedBox(height: 28),
-              ],
-              _CastRow(mediaId: media.id),
-              if (displayPath.isNotEmpty)
-                _infoBlock(context, '片源路径', displayPath),
-              if (media.fileHash != null && media.fileHash!.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                _infoBlock(context, '文件哈希', media.fileHash!),
-              ],
-            ],
+          sliver: SliverToBoxAdapter(
+            child: RepaintBoundary(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (displayPath.isNotEmpty)
+                    _infoBlock(context, '片源路径', displayPath),
+                  if (media.fileHash != null && media.fileHash!.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _infoBlock(context, '文件哈希', media.fileHash!),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ],
@@ -760,28 +794,24 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
 
   @override
   Widget build(BuildContext context) {
-    final details = ref
-        .watch(
-          episodeDetailsProvider((
-            showId: widget.show.id,
-            season: widget.episode.seasonNumber,
-            episode: widget.episode.episodeNumber,
-          )),
-        )
-        .asData
-        ?.value;
+    final details = ref.watch(
+      episodeDetailsProvider((
+        showId: widget.show.id,
+        season: widget.episode.seasonNumber,
+        episode: widget.episode.episodeNumber,
+      )).select((a) => a.asData?.value),
+    );
     final title = details?.name.isNotEmpty == true
         ? details!.name
         : (widget.episode.title.isEmpty
               ? '第 ${widget.episode.episodeNumber} 集'
               : widget.episode.title);
 
-    final episodeProgress = ref
-        .watch(playbackProgressByMediaIdProvider(widget.episode.id))
-        .asData
-        ?.value;
-    final watchedFraction =
-        episodeProgress?.fractionWatched.clamp(0.0, 1.0) ?? 0.0;
+    final watchedFraction = ref.watch(
+      playbackProgressByMediaIdProvider(widget.episode.id).select(
+        (a) => a.asData?.value?.fractionWatched.clamp(0.0, 1.0) ?? 0.0,
+      ),
+    );
     final hasProgress = watchedFraction > 0.0;
 
     final isMobile = PlatformCapabilities.isMobile;
@@ -879,33 +909,27 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
                               ),
                             ),
                           ),
-                        Positioned(
-                          top: 7,
-                          right: 7,
-                          child: AnimatedOpacity(
-                            opacity: showInfoButton ? 1 : 0,
-                            duration: const Duration(milliseconds: 150),
-                            child: IgnorePointer(
-                              ignoring: !showInfoButton,
-                              child: GestureDetector(
-                                onTap: widget.onShowDetails,
-                                child: Container(
-                                  width: 28,
-                                  height: 28,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.54),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.info_outline_rounded,
-                                    color: Colors.white,
-                                    size: 16,
-                                  ),
+                        if (showInfoButton)
+                          Positioned(
+                            top: 7,
+                            right: 7,
+                            child: GestureDetector(
+                              onTap: widget.onShowDetails,
+                              child: Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.54),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.info_outline_rounded,
+                                  color: Colors.white,
+                                  size: 16,
                                 ),
                               ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -935,6 +959,7 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
       return FilmlyNetworkImage(
         imageUrl: url,
         fit: BoxFit.cover,
+        memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
         placeholder: (_, _) => _stillPlaceholder(),
         errorWidget: (_, _, _) => _stillPlaceholder(),
       );
@@ -1133,6 +1158,7 @@ class _EpisodeDetailsSheet extends ConsumerWidget {
               child: FilmlyNetworkImage(
                 imageUrl: still,
                 fit: BoxFit.cover,
+                memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
                 errorWidget: (_, _, _) =>
                     Container(color: Colors.white.withValues(alpha: 0.05)),
               ),
@@ -1232,119 +1258,143 @@ class _MobileImmersiveDetailScaffold extends StatefulWidget {
 
 class _MobileImmersiveDetailScaffoldState
     extends State<_MobileImmersiveDetailScaffold> {
-  double _collapseT = 0.0;
+  final ValueNotifier<double> _collapseNotifier = ValueNotifier<double>(0.0);
+
+  @override
+  void dispose() {
+    _collapseNotifier.dispose();
+    super.dispose();
+  }
 
   bool _handleScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
     final next = ((notification.metrics.pixels - 96.0) / 84.0).clamp(0.0, 1.0);
-    if ((next - _collapseT).abs() >= 0.02 ||
-        (next == 0.0 && _collapseT != 0.0) ||
-        (next == 1.0 && _collapseT != 1.0)) {
-      setState(() => _collapseT = next);
+    final current = _collapseNotifier.value;
+    if ((next - current).abs() >= 0.02 ||
+        (next == 0.0 && current != 0.0) ||
+        (next == 1.0 && current != 1.0)) {
+      _collapseNotifier.value = next;
     }
     return false;
   }
 
   @override
   Widget build(BuildContext context) {
-    final t = _collapseT;
-    final darkStatus = t > 0.5;
-    final buttonBg = Color.lerp(
-      Colors.black.withValues(alpha: 0.42),
-      FilmlyPalette.card.withValues(alpha: 0.92),
-      t,
-    )!;
-    final buttonBorder = Color.lerp(
-      Colors.white.withValues(alpha: 0.18),
-      FilmlyPalette.divider,
-      t,
-    )!;
-    final iconColor = Color.lerp(Colors.white, FilmlyPalette.textPrimary, t)!;
+    return NotificationListener<ScrollNotification>(
+      onNotification: _handleScroll,
+      child: Stack(
+        children: [
+          RepaintBoundary(child: widget.child),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: ValueListenableBuilder<double>(
+              valueListenable: _collapseNotifier,
+              builder: (context, t, _) {
+                final darkStatus = t > 0.5;
+                final buttonBg = Color.lerp(
+                  Colors.black.withValues(alpha: 0.42),
+                  FilmlyPalette.card.withValues(alpha: 0.92),
+                  t,
+                )!;
+                final buttonBorder = Color.lerp(
+                  Colors.white.withValues(alpha: 0.18),
+                  FilmlyPalette.divider,
+                  t,
+                )!;
+                final iconColor = Color.lerp(
+                  Colors.white,
+                  FilmlyPalette.textPrimary,
+                  t,
+                )!;
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: darkStatus
-          ? SystemUiOverlayStyle.dark
-          : SystemUiOverlayStyle.light,
-      child: NotificationListener<ScrollNotification>(
-        onNotification: _handleScroll,
-        child: Stack(
-          children: [
-            widget.child,
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: ClipRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18 * t, sigmaY: 18 * t),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: FilmlyPalette.background.withValues(
-                        alpha: 0.90 * t,
-                      ),
-                      border: Border(
-                        bottom: BorderSide(
-                          color: FilmlyPalette.divider.withValues(alpha: t),
-                          width: 0.6,
-                        ),
-                      ),
+                final barContent = DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: FilmlyPalette.background.withValues(
+                      alpha: 0.90 * t,
                     ),
-                    child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-                        child: Row(
-                          children: [
-                            FilmlyTapScale(
-                              onTap: widget.onBack,
-                              pressedScale: 0.92,
-                              child: Container(
-                                width: 38,
-                                height: 38,
-                                decoration: BoxDecoration(
-                                  color: buttonBg,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: buttonBorder,
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: Icon(
-                                  Icons.chevron_left_rounded,
-                                  color: iconColor,
-                                  size: 26,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Opacity(
-                                opacity: t,
-                                child: Text(
-                                  widget.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: FilmlyPalette.textPrimary,
-                                    fontSize: 16.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.25,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 48),
-                          ],
-                        ),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: FilmlyPalette.divider.withValues(alpha: t),
+                        width: 0.6,
                       ),
                     ),
                   ),
-                ),
-              ),
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+                      child: Row(
+                        children: [
+                          FilmlyTapScale(
+                            onTap: widget.onBack,
+                            pressedScale: 0.92,
+                            child: Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: buttonBg,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: buttonBorder,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.chevron_left_rounded,
+                                color: iconColor,
+                                size: 26,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: t <= 0.01
+                                ? const SizedBox.shrink()
+                                : Text(
+                                    widget.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: FilmlyPalette.textPrimary
+                                          .withValues(alpha: t),
+                                      fontSize: 16.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.25,
+                                    ),
+                                  ),
+                          ),
+                          const SizedBox(width: 48),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+
+                return AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: darkStatus
+                      ? SystemUiOverlayStyle.dark
+                      : SystemUiOverlayStyle.light,
+                  child: RepaintBoundary(
+                    child: t <= 0.01
+                        ? barContent
+                        : ClipRect(
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(
+                                sigmaX: 18,
+                                sigmaY: 18,
+                              ),
+                              child: barContent,
+                            ),
+                          ),
+                  ),
+                );
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1445,12 +1495,14 @@ class _CoverWithIntro extends StatelessWidget {
     required this.backdrop,
     required this.poster,
     required this.intro,
+    this.heroTag,
     this.isMobile = false,
   });
 
   final String? backdrop;
   final String? poster;
   final Widget intro;
+  final Object? heroTag;
   final bool isMobile;
 
   @override
@@ -1464,14 +1516,29 @@ class _CoverWithIntro extends StatelessWidget {
         ? (coverHeight * 0.20).clamp(44.0, 68.0)
         : (coverHeight * 0.28).clamp(72.0, 130.0);
     final hPad = isMobile ? 16.0 : 36.0;
+    final coverChild = _coverImage();
 
     return Stack(
       clipBehavior: Clip.none,
       children: [
+        // 预热与列表一致的 w500 海报及共享解码档位，确保返回列表页时内存缓存始终处于 live 状态。
+        if (poster != null && poster!.isNotEmpty)
+          Positioned(
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+            child: Opacity(
+              opacity: 0.0,
+              child: IgnorePointer(child: _posterWarmupImage(poster!)),
+            ),
+          ),
         SizedBox(
           height: coverHeight,
           width: double.infinity,
-          child: _coverImage(),
+          child: heroTag != null
+              ? Hero(tag: heroTag!, child: coverChild)
+              : coverChild,
         ),
         if (isMobile)
           Positioned(
@@ -1528,11 +1595,40 @@ class _CoverWithIntro extends StatelessWidget {
     );
   }
 
+  Widget _posterWarmupImage(String posterPath) {
+    final url = FilmlyImageCache.posterNetworkUrl(posterPath);
+    if (url != null) {
+      return FilmlyNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        memCacheWidth: FilmlyImageCache.posterSharedCacheWidth,
+      );
+    }
+    final asFile = File(posterPath);
+    if (asFile.existsSync()) {
+      return Image.file(
+        asFile,
+        fit: BoxFit.cover,
+        cacheWidth: FilmlyImageCache.posterSharedCacheWidth,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
   Widget _coverImage() {
+    final hasDistinctBackdrop = backdrop != null &&
+        backdrop!.isNotEmpty &&
+        backdrop != poster;
     final path = (backdrop != null && backdrop!.isNotEmpty)
         ? backdrop!
         : poster;
     if (path == null || path.isEmpty) return _placeholder();
+
+    final targetCacheWidth = hasDistinctBackdrop
+        ? FilmlyImageCache.heroCoverCacheWidth
+        : FilmlyImageCache.posterSharedCacheWidth;
 
     if (!path.startsWith('http://') && !path.startsWith('https://')) {
       final asFile = File(path);
@@ -1545,12 +1641,17 @@ class _CoverWithIntro extends StatelessWidget {
           width: double.infinity,
           height: double.infinity,
           alignment: Alignment.topCenter,
+          cacheWidth: targetCacheWidth,
+          gaplessPlayback: true,
           errorBuilder: (_, _, _) => _placeholder(),
         );
       }
     }
 
-    final url = FilmlyImageCache.networkUrl(path, size: TmdbImageSize.w1280);
+    // 若没有独立 backdrop 而回退到 poster，则直接复用列表页已缓存的 w500 URL 与解码档位，实现零等待秒开。
+    final url = hasDistinctBackdrop
+        ? FilmlyImageCache.networkUrl(path, size: TmdbImageSize.w1280)
+        : FilmlyImageCache.posterNetworkUrl(path);
     if (url == null) return _placeholder();
 
     return FilmlyNetworkImage(
@@ -1559,6 +1660,7 @@ class _CoverWithIntro extends StatelessWidget {
       alignment: Alignment.topCenter,
       width: double.infinity,
       height: double.infinity,
+      memCacheWidth: targetCacheWidth,
       placeholder: (_, _) => _placeholder(),
       errorWidget: (_, _, _) => _placeholder(),
     );
@@ -1582,6 +1684,7 @@ class _DetailIntro extends StatelessWidget {
   const _DetailIntro({
     required this.media,
     required this.resumeProgress,
+    this.progressDuration,
     required this.completed,
     required this.progressLabel,
     required this.onPlay,
@@ -1593,6 +1696,7 @@ class _DetailIntro extends StatelessWidget {
 
   final Media media;
   final PlaybackProgress? resumeProgress;
+  final Duration? progressDuration;
   final bool completed;
   final String? progressLabel;
   final VoidCallback? onPlay;
@@ -1608,11 +1712,21 @@ class _DetailIntro extends StatelessWidget {
         (media.releaseDate != null && media.releaseDate!.isNotEmpty)
         ? media.releaseDate!
         : media.year;
+    final durationMinutes = progressDuration != null &&
+            progressDuration!.inMinutes > 0
+        ? progressDuration!.inMinutes
+        : null;
+    final durationText = durationMinutes != null ? '$durationMinutes 分钟' : '';
+    final localizedGenres = media.genres
+        .map(_localizeGenreName)
+        .where((g) => g.isNotEmpty)
+        .toList(growable: false);
     final meta = <String>[
       if (formattedRating != null && formattedRating.isNotEmpty)
         '★ $formattedRating',
       if (dateText.isNotEmpty) dateText,
-      ...media.genres.take(3),
+      if (durationText.isNotEmpty) durationText,
+      ...localizedGenres.take(3),
     ].join('  ');
 
     final playLabel = resumeProgress != null ? '继续播放' : '播放';
@@ -1638,7 +1752,8 @@ class _DetailIntro extends StatelessWidget {
           ),
           if (formattedRating != null ||
               dateText.isNotEmpty ||
-              media.genres.isNotEmpty) ...[
+              durationText.isNotEmpty ||
+              localizedGenres.isNotEmpty) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 6,
@@ -1676,7 +1791,8 @@ class _DetailIntro extends StatelessWidget {
                     ),
                   ),
                 if (dateText.isNotEmpty) _metaChip(dateText),
-                for (final genre in media.genres.take(3)) _metaChip(genre),
+                if (durationText.isNotEmpty) _metaChip(durationText),
+                for (final genre in localizedGenres.take(3)) _metaChip(genre),
               ],
             ),
           ],
@@ -1739,6 +1855,16 @@ class _DetailIntro extends StatelessWidget {
           if (overview.isNotEmpty) ...[
             const SizedBox(height: 16),
             _ClampedOverview(text: overview, title: media.title),
+          ] else if (media.tmdbId != null) ...[
+            const SizedBox(height: 14),
+            const Text(
+              '暂无剧情简介',
+              style: TextStyle(
+                color: FilmlyPalette.textMuted,
+                fontSize: 13,
+                height: 1.5,
+              ),
+            ),
           ],
         ],
       );
@@ -1855,6 +1981,41 @@ class _DetailIntro extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  /// 将 TMDB 返回的英文/混合类型标签统一映射为简体中文。
+  static String _localizeGenreName(String raw) {
+    final trimmed = raw.trim();
+    return switch (trimmed.toLowerCase()) {
+      'sci-fi & fantasy' || 'science fiction & fantasy' => '科幻奇幻',
+      'action & adventure' => '动作冒险',
+      'war & politics' => '战争政治',
+      'science fiction' || 'sci-fi' => '科幻',
+      'action' => '动作',
+      'adventure' => '冒险',
+      'animation' => '动画',
+      'comedy' => '喜剧',
+      'crime' => '犯罪',
+      'documentary' => '纪录',
+      'drama' => '剧情',
+      'family' => '家庭',
+      'fantasy' => '奇幻',
+      'history' => '历史',
+      'horror' => '恐怖',
+      'kids' => '儿童',
+      'music' => '音乐',
+      'mystery' => '悬疑',
+      'news' => '新闻',
+      'reality' => '真人秀',
+      'romance' => '爱情',
+      'soap' => '肥皂剧',
+      'talk' => '脱口秀',
+      'thriller' => '惊悚',
+      'tv movie' => '电视电影',
+      'war' => '战争',
+      'western' => '西部',
+      _ => trimmed,
+    };
   }
 
   Widget _metaChip(String label) {
@@ -2146,18 +2307,96 @@ class _ClampedOverview extends StatelessWidget {
   }
 }
 
-/// Horizontal 相关演员 row of circular avatars + names, NetEase-style.
-/// Hidden entirely when there is no cast (no TMDB id / key / results).
+/// 详情页「相关演员」横向圆形头像+姓名+角色栏（网易爆米花风格）。
+///
+/// - 缓存命中或请求成功时直接渲染演员横向滚动列表；
+/// - 头像统一使用 [FilmlyNetworkImage] 并解析为 [TmdbImageSize.w185] 分辨率；
+/// - 网络失败且无本地缓存时显示轻量占位「演员信息加载失败 · 重试」；
+/// - 未匹配 TMDB、未配置 TMDB Key 或该条目确实无演员数据时隐藏。
 class _CastRow extends ConsumerWidget {
   const _CastRow({required this.mediaId});
 
   final String mediaId;
 
+  static const int _avatarMemCacheWidth = 240;
+
+  String? _resolveProfileUrl(String? rawUrl) {
+    final value = rawUrl?.trim();
+    if (value == null || value.isEmpty) return null;
+    if (value.contains('/t/p/w500/')) {
+      return value.replaceFirst('/t/p/w500/', '/t/p/w185/');
+    }
+    return FilmlyImageCache.networkUrl(value, size: TmdbImageSize.w185) ??
+        value;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final castAsync = ref.watch(castProvider(mediaId));
+
+    if (castAsync.hasError && !castAsync.hasValue) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '相关演员',
+              style: TextStyle(
+                color: FilmlyPalette.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.3,
+              ),
+            ),
+            const SizedBox(height: 12),
+            FilmlyTapScale(
+              key: const Key('detail_cast_retry_button'),
+              onTap: () => ref.invalidate(castProvider(mediaId)),
+              pressedScale: 0.98,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: FilmlyPalette.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: FilmlyPalette.divider),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.refresh_rounded,
+                      size: 16,
+                      color: FilmlyPalette.accent,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      '演员信息加载失败 · 重试',
+                      style: TextStyle(
+                        color: FilmlyPalette.textSecondary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final cast = castAsync.asData?.value ?? const [];
     if (cast.isEmpty) return const SizedBox.shrink();
+
+    final textScale = MediaQuery.textScalerOf(
+      context,
+    ).scale(1.0).clamp(1.0, 2.0);
+    final castRowHeight = 76.0 + 44.0 * textScale;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 28),
@@ -2175,7 +2414,7 @@ class _CastRow extends ConsumerWidget {
           ),
           const SizedBox(height: 14),
           SizedBox(
-            height: 118,
+            height: castRowHeight,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
@@ -2183,6 +2422,7 @@ class _CastRow extends ConsumerWidget {
               separatorBuilder: (_, _) => const SizedBox(width: 18),
               itemBuilder: (context, index) {
                 final member = cast[index];
+                final profileUrl = _resolveProfileUrl(member.profileUrl);
                 return SizedBox(
                   width: 72,
                   child: Column(
@@ -2191,7 +2431,7 @@ class _CastRow extends ConsumerWidget {
                         child: SizedBox(
                           width: 64,
                           height: 64,
-                          child: member.profileUrl == null
+                          child: profileUrl == null
                               ? Container(
                                   color: FilmlyPalette.surfaceStrong,
                                   child: const Icon(
@@ -2201,8 +2441,11 @@ class _CastRow extends ConsumerWidget {
                                   ),
                                 )
                               : FilmlyNetworkImage(
-                                  imageUrl: member.profileUrl!,
+                                  imageUrl: profileUrl,
                                   fit: BoxFit.cover,
+                                  width: 64,
+                                  height: 64,
+                                  memCacheWidth: _avatarMemCacheWidth,
                                   errorWidget: (_, _, _) => Container(
                                     color: FilmlyPalette.surfaceStrong,
                                     child: const Icon(
@@ -2238,6 +2481,75 @@ class _CastRow extends ConsumerWidget {
                           ),
                         ),
                     ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 详情页「相关推荐」横向海报列表：同题材/高分影片智能推荐，桌面与 iOS 双端对齐。
+class _RelatedRecommendationsRow extends ConsumerWidget {
+  const _RelatedRecommendationsRow({required this.mediaId});
+
+  final String mediaId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final related =
+        ref.watch(relatedMediaProvider(mediaId)).asData?.value ?? const [];
+    if (related.isEmpty) return const SizedBox.shrink();
+
+    final isMobile = PlatformCapabilities.isMobile;
+    final textScale = MediaQuery.textScalerOf(
+      context,
+    ).scale(1.0).clamp(1.0, 2.0);
+    final cardWidth = isMobile ? 116.0 : 134.0;
+    final rowHeight =
+        (isMobile ? 174.0 : 200.0) + 46.0 * textScale;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '相关推荐',
+            style: TextStyle(
+              color: FilmlyPalette.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.3,
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: rowHeight,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              itemCount: related.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 14),
+              itemBuilder: (context, index) {
+                final item = related[index];
+                final relatedHeroTag = FilmlyImageCache.posterHeroTag(
+                  item.id,
+                  scope: 'detail_related_$mediaId',
+                );
+                return SizedBox(
+                  width: cardWidth,
+                  child: MediaPosterCard(
+                    key: Key('detail_related_card_${item.id}'),
+                    media: item,
+                    heroTag: relatedHeroTag,
+                    onTap: () => context.push(
+                      mediaDetailLocation(item.id),
+                      extra: relatedHeroTag,
+                    ),
                   ),
                 );
               },
@@ -2751,6 +3063,9 @@ class _ResultCardState extends State<_ResultCard> {
                       ? FilmlyNetworkImage(
                           imageUrl: widget.result.posterPath!,
                           fit: BoxFit.cover,
+                          width: 44,
+                          height: 66,
+                          memCacheWidth: 180,
                           errorWidget: (_, _, _) => Container(
                             color: Colors.white.withValues(alpha: 0.1),
                             child: const Icon(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:http/http.dart' as http;
@@ -18,6 +20,7 @@ import '../services/library/library_auto_scan_service.dart';
 import '../services/library/library_metadata_sync_service.dart';
 import '../services/library/library_scanner_service.dart';
 import '../services/metadata/intelligent_name_recognizer.dart';
+import '../services/metadata/tmdb_credits_cache_service.dart';
 import '../services/metadata/tmdb_metadata_service.dart';
 
 /// App-lifetime drift database.
@@ -58,6 +61,14 @@ final tmdbHttpClientProvider = Provider<http.Client>((ref) {
 
 final tmdbMetadataProvider = Provider<TmdbMetadataService>((ref) {
   return TmdbMetadataService(ref.watch(tmdbHttpClientProvider));
+});
+
+/// TMDB 演员（Credits）持久化缓存服务（默认 TTL 30 天）。
+final tmdbCreditsCacheProvider = Provider<TmdbCreditsCacheService>((ref) {
+  return TmdbCreditsCacheService(
+    ref.watch(databaseProvider),
+    ref.watch(tmdbMetadataProvider),
+  );
 });
 
 final intelligentNameRecognizerProvider = Provider<IntelligentNameRecognizer>((
@@ -254,26 +265,123 @@ final episodeDetailsProvider =
           );
     });
 
-/// Top-billed cast for the detail page's 相关演员 row. Empty when the item
-/// lacks a TMDB id or no API key is configured.
-final castProvider = FutureProvider.family<List<TmdbCastMember>, String>((
-  ref,
-  mediaId,
-) async {
+/// 详情页「相关演员」横向栏的演员列表（开启 keepAlive + 30 天持久化缓存）。
+///
+/// - 先读本地缓存秒出；若缓存已超过 TTL 则后台静默刷新并更新 state；
+/// - 若无缓存且未配置 TMDB API Key，返回空列表；
+/// - 若无缓存且网络请求失败，抛出 [TmdbCreditsFetchException] 以便 UI 显示重试占位。
+final castProvider = FutureProvider.family<List<TmdbCastMember>, String>(
+  retry: (_, _) => null,
+  (ref, mediaId) async {
+    ref.keepAlive();
+
   final media = await ref.watch(mediaByIdProvider(mediaId).future);
   final tmdbId = media?.tmdbId;
   if (media == null || tmdbId == null) return const [];
 
-  final config = await ref.watch(configProvider.future);
-  if (config.tmdbApiKey.isEmpty) return const [];
+  final cacheService = ref.watch(tmdbCreditsCacheProvider);
+  final cached = await cacheService.readCache(
+    tmdbId: tmdbId,
+    type: media.type,
+  );
 
-  return ref
-      .watch(tmdbMetadataProvider)
-      .fetchCredits(
-        tmdbId: tmdbId,
-        type: media.type,
-        apiKey: config.tmdbApiKey,
+  final config = await ref.watch(configProvider.future);
+  final apiKey = config.tmdbApiKey.trim();
+
+  if (cached != null && cached.cast.isNotEmpty) {
+    if (cacheService.isExpired(cached) && apiKey.isNotEmpty) {
+      unawaited(
+        cacheService
+            .fetchAndCache(
+              tmdbId: tmdbId,
+              type: media.type,
+              apiKey: apiKey,
+            )
+            .then((fresh) {
+              if (fresh.isNotEmpty) {
+                ref.invalidateSelf();
+              }
+            })
+            .catchError((_) {
+              // 后台刷新失败时保留已展示的本地缓存，不打断用户浏览。
+            }),
       );
+    }
+    return cached.cast;
+  }
+
+  if (apiKey.isEmpty) return const [];
+
+  return cacheService.fetchAndCache(
+    tmdbId: tmdbId,
+    type: media.type,
+    apiKey: apiKey,
+  );
+});
+
+/// 详情页「相关推荐」横向海报栏：基于当前影片类型与题材标签从本地媒体库智能推荐。
+final relatedMediaProvider = FutureProvider.family<List<Media>, String>((
+  ref,
+  mediaId,
+) async {
+  final current = await ref.watch(mediaByIdProvider(mediaId).future);
+  if (current == null) return const [];
+
+  final candidates = await ref
+      .watch(mediaRepositoryProvider)
+      .browse(type: current.type, sort: MediaSort.rating);
+  final currentTmdb = current.tmdbId?.toString();
+  final currentGenres = current.genres
+      .map((g) => g.trim().toLowerCase())
+      .where((g) => g.isNotEmpty)
+      .toSet();
+
+  final scored = <({Media media, int overlap, double rating})>[];
+  for (final item in candidates) {
+    if (item.id == current.id) continue;
+    if (currentTmdb != null &&
+        currentTmdb.isNotEmpty &&
+        item.tmdbId?.toString() == currentTmdb) {
+      continue;
+    }
+    var overlap = 0;
+    if (currentGenres.isNotEmpty) {
+      for (final genre in item.genres) {
+        if (currentGenres.contains(genre.trim().toLowerCase())) {
+          overlap++;
+        }
+      }
+    }
+    final hasMetadata =
+        item.tmdbId != null ||
+        (item.posterPath != null && item.posterPath!.isNotEmpty);
+    if (overlap == 0 && currentGenres.isNotEmpty && !hasMetadata) {
+      continue;
+    }
+    final rating = double.tryParse(item.rating ?? '') ?? 0.0;
+    scored.add((media: item, overlap: overlap, rating: rating));
+  }
+
+  scored.sort((a, b) {
+    final byOverlap = b.overlap.compareTo(a.overlap);
+    if (byOverlap != 0) return byOverlap;
+    final aHasPoster =
+        (a.media.posterPath != null && a.media.posterPath!.isNotEmpty) ? 1 : 0;
+    final bHasPoster =
+        (b.media.posterPath != null && b.media.posterPath!.isNotEmpty) ? 1 : 0;
+    final byPoster = bHasPoster.compareTo(aHasPoster);
+    if (byPoster != 0) return byPoster;
+    return b.rating.compareTo(a.rating);
+  });
+
+  if (currentGenres.isNotEmpty && scored.any((e) => e.overlap > 0)) {
+    return scored
+        .where((e) => e.overlap > 0)
+        .take(10)
+        .map((e) => e.media)
+        .toList(growable: false);
+  }
+  return scored.take(10).map((e) => e.media).toList(growable: false);
 });
 
 /// Invalidates every library-facing provider after a scan or metadata refresh,

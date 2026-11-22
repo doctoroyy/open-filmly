@@ -51,8 +51,24 @@ class _AppShellState extends ConsumerState<AppShell> {
   Future<void> _runStartupScan() async {
     if (_startupScanStarted) return;
     _startupScanStarted = true;
+    // 先等待首屏统计与精选货架查询落库，再让出两个事件循环给首屏渲染与用户初始滑动，
+    // 避免启动清洗与字幕索引在首帧争抢 SQLite 与 UI 线程。
+    try {
+      await Future.wait([
+        ref.read(libraryCountsProvider.future),
+        ref.read(libraryShelfCountsProvider.future),
+        ref.read(featuredMoviesProvider.future),
+        ref.read(featuredTvProvider.future),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+    } catch (_) {
+      // best-effort
+    }
+    if (!mounted) return;
     try {
       final config = await ref.read(configProvider.future);
+      if (!mounted) return;
       final result = await ref.read(libraryAutoScanProvider).run(config);
       if (mounted && result.hasChanges) {
         invalidateLibraryViews(ref);
@@ -68,6 +84,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     } catch (_) {
       // best-effort
     }
+    if (!mounted) return;
     // Quietly register assets + ingest local subtitle sidecars so Ask Filmly
     // and Companion improve without requiring a cloud ASR worker.
     try {
@@ -80,15 +97,18 @@ class _AppShellState extends ConsumerState<AppShell> {
   String _location(BuildContext context) => GoRouterState.of(context).uri.path;
 
   /// Desktop sidebar index (full library nav).
-  int _selectedIndex(BuildContext context) {
+  int _selectedIndex(BuildContext context, {required bool useSidebar}) {
+    if (!useSidebar) return 0;
     final location = _location(context);
     if (location == '/media') {
       final id = GoRouterState.of(context).uri.queryParameters['id'];
-      final media = id == null
+      final mediaType = id == null
           ? null
-          : ref.watch(mediaByIdProvider(id)).asData?.value;
-      if (media?.type == MediaType.movie) return 2;
-      if (media?.type == MediaType.tv) return 3;
+          : ref.watch(
+              mediaByIdProvider(id).select((a) => a.asData?.value?.type),
+            );
+      if (mediaType == MediaType.movie) return 2;
+      if (mediaType == MediaType.tv) return 3;
       return -1;
     }
     for (var i = AppShell._navItems.length - 1; i >= 0; i--) {
@@ -132,7 +152,6 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final selected = _selectedIndex(context);
     final settingsSelected = _location(context).startsWith('/config');
 
     return Shortcuts(
@@ -231,6 +250,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                   PlatformCapabilities.isMobile &&
                   MediaQuery.sizeOf(context).shortestSide < 600;
               final useSidebar = !isPhone && constraints.maxWidth >= 840;
+              final selected = _selectedIndex(context, useSidebar: useSidebar);
               final location = _location(context);
               // 仅在 4 个一级 Tab 根页面显示底部悬浮玻璃栏（模拟 iOS hidesBottomBarWhenPushed），
               // 进入详情页、分类页、设置、SMB 浏览、Agent 对话等二级页面后自动隐藏，

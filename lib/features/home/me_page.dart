@@ -45,16 +45,23 @@ class MePage extends ConsumerWidget {
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
 
-    final shelfCounts =
-        ref.watch(libraryShelfCountsProvider).asData?.value ?? const {};
-    final favorites = ref.watch(favoritesProvider).asData?.value ?? const [];
-    final config = ref.watch(configProvider).asData?.value;
+    final shelfCounts = ref.watch(
+      libraryShelfCountsProvider.select(
+        (a) => a.asData?.value ?? const <LibraryShelf, int>{},
+      ),
+    );
+    final favoriteCount = ref.watch(
+      favoritesProvider.select((a) => a.asData?.value.length ?? 0),
+    );
+    final sourceCount = ref.watch(
+      configProvider.select(
+        (a) =>
+            a.asData?.value.resourceSources.where((s) => s.enabled).length ?? 0,
+      ),
+    );
 
     final movieCount = shelfCounts[LibraryShelf.movie] ?? 0;
     final tvCount = shelfCounts[LibraryShelf.tv] ?? 0;
-    final favoriteCount = favorites.length;
-    final sourceCount =
-        config?.resourceSources.where((s) => s.enabled).length ?? 0;
 
     return SafeArea(
       bottom: !PlatformCapabilities.isIOS,

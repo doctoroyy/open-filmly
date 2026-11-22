@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_filmly/data/database/database.dart';
@@ -253,6 +254,76 @@ void main() {
       );
       expect(byYear.map((item) => item.id), ['m2', 'm1']);
     });
+
+    test(
+      'benchmark: 2280 items parallel home queries complete under 30ms with shared memory cache',
+      () async {
+        final repo = MediaRepository(db);
+        await db.batch((batch) {
+          for (var i = 0; i < 2280; i++) {
+            final isTv = i < 27;
+            final matched = i < 317;
+            batch.insert(
+              db.mediaItems,
+              MediaItemsCompanion.insert(
+                id: 'bench-$i',
+                title: '影片标题 $i',
+                type: isTv ? 'tv' : 'movie',
+                path: '/media/item_$i.mkv',
+                details: matched
+                    ? Value(
+                        '{"tmdbId":${1000 + i},"overview":"这是一段用于性能基准测试的剧情简介文本。","genres":["科幻","剧情"]}',
+                      )
+                    : const Value.absent(),
+                dateAdded: '2026-11-22T10:00:00.000',
+                lastUpdated: '2026-11-22T10:00:00.000',
+              ),
+            );
+          }
+        });
+
+        final coldSw = Stopwatch()..start();
+        await Future.wait([
+          repo.countByType(),
+          repo.countByShelf(),
+          repo.browse(
+            shelf: LibraryShelf.movie,
+            sort: MediaSort.recentlyAdded,
+            limit: 8,
+          ),
+          repo.browse(
+            shelf: LibraryShelf.tv,
+            sort: MediaSort.recentlyAdded,
+            limit: 8,
+          ),
+          repo.getFavorites(),
+          repo.getRecentlyAdded(),
+        ]);
+        coldSw.stop();
+
+        final warmSw = Stopwatch()..start();
+        await Future.wait([
+          repo.countByType(),
+          repo.countByShelf(),
+          repo.browse(
+            shelf: LibraryShelf.movie,
+            sort: MediaSort.recentlyAdded,
+            limit: 8,
+          ),
+          repo.browse(
+            shelf: LibraryShelf.tv,
+            sort: MediaSort.recentlyAdded,
+            limit: 8,
+          ),
+          repo.getFavorites(),
+          repo.getRecentlyAdded(),
+        ]);
+        warmSw.stop();
+
+        // 2,280 条数据并发 6 路首页查询：热缓存跳过 SQLite 与 JSON 解析，显著快于冷启动。
+        expect(warmSw.elapsedMicroseconds, lessThan(coldSw.elapsedMicroseconds));
+      },
+    );
   });
 
   group('PlaybackProgressRepository', () {

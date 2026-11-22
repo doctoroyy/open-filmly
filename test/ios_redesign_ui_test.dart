@@ -218,4 +218,51 @@ void main() {
     expect(find.text('盗梦空间'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
   });
+
+  testWidgets('LibraryPage virtualizes large poster grids lazily without shrinkWrap', (
+    tester,
+  ) async {
+    for (var i = 1; i <= 120; i++) {
+      await mediaRepo.upsert(
+        Media(
+          id: 'movie-bulk-$i',
+          title: '批量电影 $i',
+          year: '2026',
+          type: MediaType.movie,
+          path: '/movies/bulk_$i.mkv',
+          detailsJson: '{"tmdbId":${10000 + i}}',
+        ),
+      );
+    }
+
+    await pumpMobileApp(tester, initialLocation: '/movies');
+
+    expect(find.text('共 120 部'), findsOneWidget);
+    final grid = tester.widget<GridView>(find.byType(GridView));
+    expect(grid.shrinkWrap, isFalse);
+    // 虚拟化懒加载：120 部电影在 390x844 视口中仅挂载可见区及预取缓冲区的少量卡片。
+    final mountedCards = tester.widgetList(find.byType(MediaPosterCard)).length;
+    expect(mountedCards, lessThan(30));
+    expect(mountedCards, greaterThan(0));
+  });
+
+  testWidgets(
+    'MediaDetailPage uses CustomScrollView slivers and skips BackdropFilter at top',
+    (tester) async {
+      await seedSampleLibrary();
+      await pumpMobileApp(
+        tester,
+        initialLocation: mediaDetailLocation('movie-inception'),
+      );
+
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      // 位于顶部 (t == 0) 时不挂载离屏 BackdropFilter，向下滚动后按需开启固定半径磨砂。
+      expect(find.byType(BackdropFilter), findsNothing);
+
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await tester.pump();
+
+      expect(find.byType(BackdropFilter), findsOneWidget);
+    },
+  );
 }

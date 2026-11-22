@@ -101,20 +101,47 @@ class _HomePageState extends ConsumerState<HomePage> {
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
 
-    final countsAsync = ref.watch(libraryCountsProvider);
-    final typeCounts = countsAsync.asData?.value ?? const {};
-    final shelfCounts =
-        ref.watch(libraryShelfCountsProvider).asData?.value ?? const {};
-    final continueItems =
-        ref.watch(continueWatchingProvider).asData?.value ?? const [];
-    final favorites = ref.watch(favoritesProvider).asData?.value ?? const [];
-    final movies = ref.watch(featuredMoviesProvider).asData?.value ?? const [];
-    final tv = ref.watch(featuredTvProvider).asData?.value ?? const [];
-    final recent = ref.watch(recentMediaProvider).asData?.value ?? const [];
+    final countsState = ref.watch(
+      libraryCountsProvider.select(
+        (a) => (
+          isInitialLoading: a.isLoading && !a.hasValue,
+          total: (a.asData?.value ?? const <MediaType, int>{}).values.fold<int>(
+            0,
+            (s, v) => s + v,
+          ),
+        ),
+      ),
+    );
+    final shelfCounts = ref.watch(
+      libraryShelfCountsProvider.select(
+        (a) => a.asData?.value ?? const <LibraryShelf, int>{},
+      ),
+    );
+    final continueItems = ref.watch(
+      continueWatchingProvider.select(
+        (a) => a.asData?.value ?? const <ContinueWatchingItem>[],
+      ),
+    );
+    final favorites = ref.watch(
+      favoritesProvider.select((a) => a.asData?.value ?? const <Media>[]),
+    );
+    final movies = ref.watch(
+      featuredMoviesProvider.select((a) => a.asData?.value ?? const <Media>[]),
+    );
+    final tv = ref.watch(
+      featuredTvProvider.select((a) => a.asData?.value ?? const <Media>[]),
+    );
+    final recent = (continueItems.isEmpty && movies.isEmpty && tv.isEmpty)
+        ? ref.watch(
+            recentMediaProvider.select(
+              (a) => a.asData?.value ?? const <Media>[],
+            ),
+          )
+        : const <Media>[];
 
     // 首次冷启动数据库尚未返回前展示轻盈加载态，避免误闪「空库引导页」。
-    final isInitialLoading = countsAsync.isLoading && !countsAsync.hasValue;
-    final total = typeCounts.values.fold<int>(0, (s, v) => s + v);
+    final isInitialLoading = countsState.isInitialLoading;
+    final total = countsState.total;
     final movieShelfCount = shelfCounts[LibraryShelf.movie] ?? movies.length;
     final tvShelfCount = shelfCounts[LibraryShelf.tv] ?? tv.length;
 
@@ -154,63 +181,79 @@ class _HomePageState extends ConsumerState<HomePage> {
                       ),
                       children: [
                         if (isMobile)
-                          _QuickCategoryStrip(
-                            hPad: hPad,
-                            shelfCounts: shelfCounts,
-                            favoriteCount: favorites.length,
+                          RepaintBoundary(
+                            child: _QuickCategoryStrip(
+                              hPad: hPad,
+                              shelfCounts: shelfCounts,
+                              favoriteCount: favorites.length,
+                            ),
                           ),
                         if (continueItems.isNotEmpty)
-                          _ContinueShelf(
-                            items: continueItems,
-                            hPad: hPad,
-                            isMobile: isMobile,
-                            onTap: (item) => _resumeMedia(
-                              item.media,
-                              startAt: item.progress.position,
+                          RepaintBoundary(
+                            child: _ContinueShelf(
+                              items: continueItems,
+                              hPad: hPad,
+                              isMobile: isMobile,
+                              onTap: (item) => _resumeMedia(
+                                item.media,
+                                startAt: item.progress.position,
+                              ),
+                              onDetail: (item) => context.push(
+                                mediaDetailLocation(item.media.id),
+                              ),
+                              onMore: () => context.push('/recent'),
                             ),
-                            onDetail: (item) => context.push(
-                              mediaDetailLocation(item.media.id),
-                            ),
-                            onMore: () => context.push('/recent'),
                           ),
                         if (favorites.isNotEmpty)
-                          _PosterShelf(
-                            title: '收藏',
-                            items: favorites,
-                            hPad: hPad,
-                            isMobile: isMobile,
-                            moreLabel: '全部 ${favorites.length}',
-                            onMore: () => context.push('/favorites'),
+                          RepaintBoundary(
+                            child: _PosterShelf(
+                              title: '收藏',
+                              heroScope: 'home_fav',
+                              items: favorites,
+                              hPad: hPad,
+                              isMobile: isMobile,
+                              moreLabel: '全部 ${favorites.length}',
+                              onMore: () => context.push('/favorites'),
+                            ),
                           ),
                         if (movies.isNotEmpty)
-                          _PosterShelf(
-                            title: '电影',
-                            items: movies,
-                            hPad: hPad,
-                            isMobile: isMobile,
-                            moreLabel: '全部 $movieShelfCount',
-                            onMore: () => context.push('/movies'),
+                          RepaintBoundary(
+                            child: _PosterShelf(
+                              title: '电影',
+                              heroScope: 'home_movies',
+                              items: movies,
+                              hPad: hPad,
+                              isMobile: isMobile,
+                              moreLabel: '全部 $movieShelfCount',
+                              onMore: () => context.push('/movies'),
+                            ),
                           ),
                         if (tv.isNotEmpty)
-                          _PosterShelf(
-                            title: '电视剧',
-                            items: tv,
-                            hPad: hPad,
-                            isMobile: isMobile,
-                            moreLabel: '全部 $tvShelfCount',
-                            onMore: () => context.push('/tv'),
+                          RepaintBoundary(
+                            child: _PosterShelf(
+                              title: '电视剧',
+                              heroScope: 'home_tv',
+                              items: tv,
+                              hPad: hPad,
+                              isMobile: isMobile,
+                              moreLabel: '全部 $tvShelfCount',
+                              onMore: () => context.push('/tv'),
+                            ),
                           ),
                         if (continueItems.isEmpty &&
                             movies.isEmpty &&
                             tv.isEmpty &&
                             recent.isNotEmpty)
-                          _PosterShelf(
-                            title: '最近添加',
-                            items: recent,
-                            hPad: hPad,
-                            isMobile: isMobile,
-                            moreLabel: '',
-                            onMore: null,
+                          RepaintBoundary(
+                            child: _PosterShelf(
+                              title: '最近添加',
+                              heroScope: 'home_recent',
+                              items: recent,
+                              hPad: hPad,
+                              isMobile: isMobile,
+                              moreLabel: '',
+                              onMore: null,
+                            ),
                           ),
                       ],
                     ),
@@ -871,6 +914,7 @@ class _ContinueCard extends StatelessWidget {
       return FilmlyNetworkImage(
         imageUrl: networkUrl,
         fit: BoxFit.cover,
+        memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
         placeholder: (_, _) => _placeholder(media),
         errorWidget: (_, _, _) => fallback?.call() ?? _placeholder(media),
       );
@@ -881,6 +925,8 @@ class _ContinueCard extends StatelessWidget {
       return Image.file(
         file,
         fit: BoxFit.cover,
+        cacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
+        gaplessPlayback: true,
         errorBuilder: (_, _, _) => fallback?.call() ?? _placeholder(media),
       );
     }
@@ -911,6 +957,7 @@ class _ContinueCard extends StatelessWidget {
 class _PosterShelf extends StatelessWidget {
   const _PosterShelf({
     required this.title,
+    required this.heroScope,
     required this.items,
     required this.hPad,
     required this.isMobile,
@@ -919,6 +966,7 @@ class _PosterShelf extends StatelessWidget {
   });
 
   final String title;
+  final String heroScope;
   final List<Media> items;
   final double hPad;
   final bool isMobile;
@@ -948,11 +996,19 @@ class _PosterShelf extends StatelessWidget {
             separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
             itemBuilder: (context, index) {
               final media = items[index];
+              final heroTag = FilmlyImageCache.posterHeroTag(
+                media.id,
+                scope: heroScope,
+              );
               return SizedBox(
                 width: cardWidth,
                 child: MediaPosterCard(
                   media: media,
-                  onTap: () => context.push(mediaDetailLocation(media.id)),
+                  heroTag: heroTag,
+                  onTap: () => context.push(
+                    mediaDetailLocation(media.id),
+                    extra: heroTag,
+                  ),
                 ),
               );
             },

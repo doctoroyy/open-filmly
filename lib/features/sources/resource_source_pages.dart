@@ -660,74 +660,73 @@ class _SourceOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final active = enabled && onTap != null;
-    return Opacity(
-      opacity: enabled ? 1 : 0.65,
-      child: InkWell(
-        onTap: active ? onTap : null,
-        borderRadius: BorderRadius.circular(18),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 13, 14, 13),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCEBFF),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: FilmlyPalette.accent, size: 23),
+    final tile = InkWell(
+      onTap: active ? onTap : null,
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 13, 14, 13),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: const Color(0xFFDCEBFF),
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: FilmlyPalette.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
+              child: Icon(icon, color: FilmlyPalette.accent, size: 23),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: FilmlyPalette.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (badge != null) ...[
-                          const SizedBox(width: 8),
-                          _Badge(text: badge!),
-                        ],
-                      ],
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        subtitle!,
-                        style: const TextStyle(
-                          color: FilmlyPalette.textMuted,
-                          fontSize: 12,
-                        ),
                       ),
+                      if (badge != null) ...[
+                        const SizedBox(width: 8),
+                        _Badge(text: badge!),
+                      ],
                     ],
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle!,
+                      style: const TextStyle(
+                        color: FilmlyPalette.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
-                ),
+                ],
               ),
-              Icon(
-                active
-                    ? Icons.chevron_right_rounded
-                    : Icons.lock_outline_rounded,
-                color: FilmlyPalette.textMuted,
-                size: 21,
-              ),
-            ],
-          ),
+            ),
+            Icon(
+              active
+                  ? Icons.chevron_right_rounded
+                  : Icons.lock_outline_rounded,
+              color: FilmlyPalette.textMuted,
+              size: 21,
+            ),
+          ],
         ),
       ),
     );
+    if (enabled) return tile;
+    return Opacity(opacity: 0.65, child: tile);
   }
 }
 

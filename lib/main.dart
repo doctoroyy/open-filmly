@@ -21,6 +21,11 @@ Future<void> main(List<String> args) async {
     FlutterSkillBinding.ensureInitialized();
   }
 
+  // 调大内存图片缓存（2000 张 / 300MB），配合按分档尺寸解码，避免列表与详情往返时封面被驱逐重新解码与淡入。
+  final imageCache = PaintingBinding.instance.imageCache;
+  imageCache.maximumSize = 2000;
+  imageCache.maximumSizeBytes = 300 << 20;
+
   // Multi-window + window_manager are desktop-only. Calling them on iOS/Android
   // hangs the first frame (white screen) because those plugins have no mobile
   // engine wiring.

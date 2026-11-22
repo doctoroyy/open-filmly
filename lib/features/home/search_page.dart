@@ -35,9 +35,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     super.dispose();
   }
 
-  void _openMedia(Media media) {
+  void _openMedia(Media media, {String? heroTag}) {
     _focusNode.unfocus();
-    context.push(mediaDetailLocation(media.id));
+    context.push(mediaDetailLocation(media.id), extra: heroTag);
   }
 
   @override
@@ -47,9 +47,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final trimmed = _query.trim();
     final results = trimmed.isEmpty
         ? const <Media>[]
-        : (ref.watch(mediaSearchProvider(trimmed)).asData?.value ??
-              const <Media>[]);
-    final recent = ref.watch(recentMediaProvider).asData?.value ?? const [];
+        : ref.watch(
+            mediaSearchProvider(trimmed).select(
+              (a) => a.asData?.value ?? const <Media>[],
+            ),
+          );
+    final recent = trimmed.isEmpty
+        ? ref.watch(
+            recentMediaProvider.select(
+              (a) => a.asData?.value ?? const <Media>[],
+            ),
+          )
+        : const <Media>[];
 
     return SafeArea(
       bottom: !PlatformCapabilities.isIOS,
@@ -210,9 +219,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             ),
             itemBuilder: (context, index) {
               final media = recent[index];
+              final heroTag = FilmlyImageCache.posterHeroTag(
+                media.id,
+                scope: 'search_recent',
+              );
               return MediaPosterCard(
                 media: media,
-                onTap: () => _openMedia(media),
+                heroTag: heroTag,
+                onTap: () => _openMedia(media, heroTag: heroTag),
               );
             },
           ),
@@ -275,9 +289,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       itemBuilder: (context, index) {
         final media = results[index];
         final rating = formatRating(media.rating);
+        final heroTag = FilmlyImageCache.posterHeroTag(
+          media.id,
+          scope: 'search_result',
+        );
         return FilmlyTapScale(
           pressedScale: 0.98,
-          onTap: () => _openMedia(media),
+          onTap: () => _openMedia(media, heroTag: heroTag),
           child: Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -288,7 +306,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             ),
             child: Row(
               children: [
-                _MiniPoster(media: media),
+                _MiniPoster(media: media, heroTag: heroTag),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -377,26 +395,30 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 }
 
 class _MiniPoster extends StatelessWidget {
-  const _MiniPoster({required this.media});
+  const _MiniPoster({required this.media, this.heroTag});
 
   final Media media;
+  final Object? heroTag;
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
+    final poster = ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: SizedBox(width: 44, height: 64, child: _image()),
     );
+    if (heroTag == null) return poster;
+    return Hero(tag: heroTag!, child: poster);
   }
 
   Widget _image() {
     final path = media.posterPath?.trim() ?? '';
     if (path.isNotEmpty) {
-      final url = FilmlyImageCache.networkUrl(path, size: TmdbImageSize.w342);
+      final url = FilmlyImageCache.posterNetworkUrl(path);
       if (url != null) {
         return FilmlyNetworkImage(
           imageUrl: url,
           fit: BoxFit.cover,
+          memCacheWidth: FilmlyImageCache.posterSharedCacheWidth,
           placeholder: (_, _) => _placeholder(),
           errorWidget: (_, _, _) => _placeholder(),
         );
@@ -406,6 +428,8 @@ class _MiniPoster extends StatelessWidget {
         return Image.file(
           file,
           fit: BoxFit.cover,
+          cacheWidth: FilmlyImageCache.posterSharedCacheWidth,
+          gaplessPlayback: true,
           errorBuilder: (_, _, _) => _placeholder(),
         );
       }

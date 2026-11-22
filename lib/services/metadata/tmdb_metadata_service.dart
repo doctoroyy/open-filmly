@@ -62,7 +62,7 @@ class TmdbEpisodeDetails {
   final String? rating;
 }
 
-/// One cast member from TMDB credits (for the 相关演员 row).
+/// 单个演员信息（来自 TMDB credits，用于详情页「相关演员」横向列表）。
 class TmdbCastMember {
   const TmdbCastMember({
     required this.name,
@@ -73,6 +73,36 @@ class TmdbCastMember {
   final String name;
   final String character;
   final String? profileUrl;
+
+  factory TmdbCastMember.fromJson(Map<String, dynamic> json) {
+    final rawProfile = json['profileUrl']?.toString().trim();
+    return TmdbCastMember(
+      name: json['name']?.toString().trim() ?? '',
+      character: json['character']?.toString().trim() ?? '',
+      profileUrl: (rawProfile == null || rawProfile.isEmpty)
+          ? null
+          : rawProfile,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'character': character,
+    'profileUrl': profileUrl,
+  };
+}
+
+/// TMDB credits 接口请求失败异常（网络错误、超时或 HTTP 非 200）。
+class TmdbCreditsFetchException implements Exception {
+  const TmdbCreditsFetchException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => statusCode != null
+      ? 'TmdbCreditsFetchException($statusCode): $message'
+      : 'TmdbCreditsFetchException: $message';
 }
 
 /// Thin TMDB client for search + details lookups.
@@ -297,24 +327,55 @@ class TmdbMetadataService {
     );
   }
 
-  /// Fetches the top-billed cast for a movie or TV show (the 相关演员 row).
-  /// Returns an empty list when the id is unknown or the request fails.
+  /// 获取电影或电视剧的主演列表（用于详情页「相关演员」栏）。
+  ///
+  /// - [throwOnError] 为 `false`（默认，保持兼容）时，HTTP 非 200 或请求异常返回空列表；
+  /// - [throwOnError] 为 `true` 时，HTTP 非 200 或网络失败抛出 [TmdbCreditsFetchException]，
+  ///   供缓存与 UI 层区分「正常无演员数据」与「网络请求失败」。
+  /// - [profileImageSize] 指定头像分辨率档位（默认 `'w500'`，详情页演员头像可传 `'w185'`）。
   Future<List<TmdbCastMember>> fetchCredits({
     required Object tmdbId,
     required MediaType type,
     required String apiKey,
     int limit = 12,
+    bool throwOnError = false,
+    String profileImageSize = 'w500',
   }) async {
     final kind = type == MediaType.tv ? 'tv' : 'movie';
-    final response = await _get(
-      _buildUri('/$kind/$tmdbId/credits', {
-        'api_key': apiKey,
-        'language': 'zh-CN',
-      }),
-    );
-    if (response.statusCode != 200) return const [];
+    late final http.Response response;
+    try {
+      response = await _get(
+        _buildUri('/$kind/$tmdbId/credits', {
+          'api_key': apiKey,
+          'language': 'zh-CN',
+        }),
+      );
+    } catch (e) {
+      if (throwOnError) {
+        throw TmdbCreditsFetchException('获取演员信息失败：$e');
+      }
+      return const [];
+    }
 
-    final decoded = jsonDecode(response.body);
+    if (response.statusCode != 200) {
+      if (throwOnError) {
+        throw TmdbCreditsFetchException(
+          'TMDB credits 接口返回 HTTP ${response.statusCode}',
+          statusCode: response.statusCode,
+        );
+      }
+      return const [];
+    }
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } catch (e) {
+      if (throwOnError) {
+        throw TmdbCreditsFetchException('解析演员 JSON 失败：$e');
+      }
+      return const [];
+    }
     if (decoded is! Map<String, dynamic>) return const [];
     final cast = decoded['cast'];
     if (cast is! List) return const [];
@@ -326,7 +387,7 @@ class TmdbMetadataService {
           (c) => TmdbCastMember(
             name: c['name']?.toString() ?? '',
             character: c['character']?.toString() ?? '',
-            profileUrl: _imageUrl(c['profile_path']),
+            profileUrl: _imageUrl(c['profile_path'], size: profileImageSize),
           ),
         )
         .where((c) => c.name.isNotEmpty)
@@ -416,10 +477,10 @@ class TmdbMetadataService {
     return raw.length >= 4 ? raw.substring(0, 4) : '';
   }
 
-  String? _imageUrl(Object? rawPath) {
+  String? _imageUrl(Object? rawPath, {String size = 'w500'}) {
     final value = rawPath?.toString();
     if (value == null || value.isEmpty || value == 'null') return null;
-    return '$imageBaseUrl/w500$value';
+    return '$imageBaseUrl/$size$value';
   }
 
   List<String> _genres(Object? rawGenres) {

@@ -176,7 +176,10 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
           path: '/media',
           pageBuilder: (context, state) {
             final id = state.uri.queryParameters['id'] ?? '';
-            return _pushPage(state, MediaDetailPage(id: id));
+            final heroTag = state.extra is String
+                ? state.extra as String
+                : state.uri.queryParameters['hero'];
+            return _pushPage(state, MediaDetailPage(id: id, heroTag: heroTag));
           },
         ),
         GoRoute(

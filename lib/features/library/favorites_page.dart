@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/image/filmly_image_cache.dart';
 import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
 import '../../providers/data_providers.dart';
@@ -53,32 +54,34 @@ class FavoritesPage extends ConsumerWidget {
                   ),
                   data: (items) {
                     if (items.isEmpty) return _empty(context);
-                    return ListView(
-                      physics: const BouncingScrollPhysics(),
+                    return ResponsiveMediaGrid(
+                      spacing: isMobile ? 12 : 20,
+                      targetItemWidth: isMobile ? 106 : 160,
+                      minColumns: isMobile ? 3 : 2,
+                      childAspectRatio: isMobile ? 0.54 : 0.56,
                       padding: EdgeInsets.only(
                         bottom: FilmlyMetrics.bottomScrollClearance(isMobile),
                       ),
-                      children: [
-                        ResponsiveMediaGrid(
-                          spacing: isMobile ? 12 : 20,
-                          targetItemWidth: isMobile ? 106 : 160,
-                          minColumns: isMobile ? 3 : 2,
-                          childAspectRatio: isMobile ? 0.54 : 0.56,
-                          padding: EdgeInsets.zero,
-                          physics: const NeverScrollableScrollPhysics(),
-                          shrinkWrap: true,
-                          itemCount: items.length,
-                          itemBuilder: (context, index) {
-                            final media = items[index];
-                            return MediaPosterCard(
-                              media: media,
-                              heroTag: 'poster_${media.id}',
-                              onTap: () =>
-                                  context.push(mediaDetailLocation(media.id)),
-                            );
-                          },
-                        ),
-                      ],
+                      physics: const BouncingScrollPhysics(),
+                      shrinkWrap: false,
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final media = items[index];
+                        final heroTag = FilmlyImageCache.posterHeroTag(
+                          media.id,
+                          scope: 'favorites',
+                        );
+                        return RepaintBoundary(
+                          child: MediaPosterCard(
+                            media: media,
+                            heroTag: heroTag,
+                            onTap: () => context.push(
+                              mediaDetailLocation(media.id),
+                              extra: heroTag,
+                            ),
+                          ),
+                        );
+                      },
                     );
                   },
                 ),

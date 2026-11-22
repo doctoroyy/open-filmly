@@ -578,33 +578,27 @@ class FilmlySearchField extends StatelessWidget {
               ),
             ),
           ),
-          AnimatedOpacity(
-            duration: const Duration(milliseconds: 160),
-            opacity: value.isEmpty ? 0 : 1,
-            child: IgnorePointer(
-              ignoring: value.isEmpty,
-              child: GestureDetector(
-                onTap: () {
-                  controller.clear();
-                  onChanged('');
-                },
-                child: Container(
-                  width: 22,
-                  height: 22,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: FilmlyPalette.surfaceStrong,
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: const Icon(
-                    Icons.close_rounded,
-                    size: 13,
-                    color: FilmlyPalette.textSecondary,
-                  ),
+          if (value.isNotEmpty)
+            GestureDetector(
+              onTap: () {
+                controller.clear();
+                onChanged('');
+              },
+              child: Container(
+                width: 22,
+                height: 22,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: FilmlyPalette.surfaceStrong,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(
+                  Icons.close_rounded,
+                  size: 13,
+                  color: FilmlyPalette.textSecondary,
                 ),
               ),
             ),
-          ),
         ],
       ),
     );

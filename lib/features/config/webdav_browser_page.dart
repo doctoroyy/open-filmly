@@ -574,55 +574,54 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
         ? const Color(0xFF9D8CFF)
         : (isVideo ? const Color(0xFF66A3FF) : FilmlyPalette.textMuted);
 
-    return Opacity(
-      opacity: tappable ? 1 : 0.5,
-      child: FilmlyTapScale(
-        onTap: tappable ? () => _onTapEntry(entry) : null,
-        pressedScale: 0.98,
-        child: FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(14),
-          color: FilmlyPalette.card,
-          boxShadow: FilmlyPalette.cardShadow,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              Icon(icon, color: color, size: 22),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  entry.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w400,
-                  ),
+    final tile = FilmlyTapScale(
+      onTap: tappable ? () => _onTapEntry(entry) : null,
+      pressedScale: 0.98,
+      child: FilmlyGlassPanel(
+        borderRadius: BorderRadius.circular(14),
+        color: FilmlyPalette.card,
+        boxShadow: FilmlyPalette.cardShadow,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 22),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                entry.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: FilmlyPalette.textPrimary,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w400,
                 ),
               ),
-              if (entry.isDir)
-                Checkbox.adaptive(
-                  value: _selectedPaths.contains(entry.path),
-                  onChanged: (value) => _toggleSelection(entry, value == true),
-                  activeColor: FilmlyPalette.accent,
-                )
-              else if (isVideo)
-                const Icon(
-                  Icons.play_circle_outline_rounded,
-                  color: FilmlyPalette.textSecondary,
-                  size: 20,
-                ),
-              if (entry.isDir)
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  color: FilmlyPalette.textSecondary,
-                  size: 20,
-                ),
-            ],
-          ),
+            ),
+            if (entry.isDir)
+              Checkbox.adaptive(
+                value: _selectedPaths.contains(entry.path),
+                onChanged: (value) => _toggleSelection(entry, value == true),
+                activeColor: FilmlyPalette.accent,
+              )
+            else if (isVideo)
+              const Icon(
+                Icons.play_circle_outline_rounded,
+                color: FilmlyPalette.textSecondary,
+                size: 20,
+              ),
+            if (entry.isDir)
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: FilmlyPalette.textSecondary,
+                size: 20,
+              ),
+          ],
         ),
       ),
     );
+    if (tappable) return tile;
+    return Opacity(opacity: 0.5, child: tile);
   }
 
   Widget _field(

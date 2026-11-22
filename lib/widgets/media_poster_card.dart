@@ -80,7 +80,13 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
                 fit: StackFit.expand,
                 children: [
                   widget.heroTag != null
-                      ? Hero(tag: widget.heroTag!, child: _poster(context))
+                      ? Hero(
+                          tag: widget.heroTag!,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: _poster(context),
+                          ),
+                        )
                       : _poster(context),
                   // 极细内描边，避免白色/浅色海报边缘融入浅色画布。
                   IgnorePointer(
@@ -198,14 +204,12 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
   Widget _poster(BuildContext context) {
     final posterPath = widget.media.posterPath;
     if (posterPath != null && posterPath.isNotEmpty) {
-      final networkUrl = FilmlyImageCache.networkUrl(
-        posterPath,
-        size: TmdbImageSize.w500,
-      );
+      final networkUrl = FilmlyImageCache.posterNetworkUrl(posterPath);
       if (networkUrl != null) {
         return FilmlyNetworkImage(
           imageUrl: networkUrl,
           fit: BoxFit.cover,
+          memCacheWidth: FilmlyImageCache.posterSharedCacheWidth,
           placeholder: (_, _) => _loadingPlaceholder(context),
           errorWidget: (_, _, _) => _placeholder(context),
         );
@@ -213,6 +217,8 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
       return Image.file(
         File(posterPath),
         fit: BoxFit.cover,
+        cacheWidth: FilmlyImageCache.posterSharedCacheWidth,
+        gaplessPlayback: true,
         errorBuilder: (_, _, _) => _placeholder(context),
       );
     }

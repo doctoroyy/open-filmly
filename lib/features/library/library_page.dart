@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/image/filmly_image_cache.dart';
 import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
 import '../../data/models/library_shelf.dart';
@@ -234,42 +235,51 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Widget _results(BuildContext context, List<Media> items, bool isMobile) {
-    return ListView(
-      physics: const BouncingScrollPhysics(),
+    final hasSearch = _searchTerm.trim().isNotEmpty;
+    final grid = ResponsiveMediaGrid(
+      spacing: isMobile ? 12 : 20,
+      targetItemWidth: isMobile ? 106 : 160,
+      minColumns: isMobile ? 3 : 2,
+      childAspectRatio: isMobile ? 0.54 : 0.56,
       padding: EdgeInsets.only(
         bottom: FilmlyMetrics.bottomScrollClearance(isMobile),
       ),
-      children: [
-        if (_searchTerm.trim().isNotEmpty) ...[
-          Text(
-            '找到 ${items.length} 部',
-            style: const TextStyle(
-              color: FilmlyPalette.textMuted,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-            ),
+      physics: const BouncingScrollPhysics(),
+      shrinkWrap: false,
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final media = items[index];
+        final heroTag = FilmlyImageCache.posterHeroTag(
+          media.id,
+          scope: 'library',
+        );
+        return RepaintBoundary(
+          child: MediaPosterCard(
+            key: Key('library_media_${media.title}'),
+            media: media,
+            heroTag: heroTag,
+            onTap: () =>
+                context.push(mediaDetailLocation(media.id), extra: heroTag),
           ),
-          const SizedBox(height: 12),
-        ],
-        ResponsiveMediaGrid(
-          spacing: isMobile ? 12 : 20,
-          targetItemWidth: isMobile ? 106 : 160,
-          minColumns: isMobile ? 3 : 2,
-          childAspectRatio: isMobile ? 0.54 : 0.56,
-          padding: EdgeInsets.zero,
-          physics: const NeverScrollableScrollPhysics(),
-          shrinkWrap: true,
-          itemCount: items.length,
-          itemBuilder: (context, index) {
-            final media = items[index];
-            return MediaPosterCard(
-              key: Key('library_media_${media.title}'),
-              media: media,
-              heroTag: 'poster_${media.id}',
-              onTap: () => context.push(mediaDetailLocation(media.id)),
-            );
-          },
+        );
+      },
+    );
+    if (!hasSearch) {
+      return grid;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '找到 ${items.length} 部',
+          style: const TextStyle(
+            color: FilmlyPalette.textMuted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+          ),
         ),
+        const SizedBox(height: 12),
+        Expanded(child: grid),
       ],
     );
   }

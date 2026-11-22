@@ -94,8 +94,20 @@ class LibraryShelfClassifier {
   };
   static const _genreMusic = {'音乐', 'music'};
 
+  static final Expando<LibraryShelf> _shelfCache = Expando<LibraryShelf>(
+    'LibraryShelfClassifier.classify',
+  );
+
   /// Assigns a single exclusive shelf for [media].
   static LibraryShelf classify(Media media) {
+    final cached = _shelfCache[media];
+    if (cached != null) return cached;
+    final computed = _computeShelf(media);
+    _shelfCache[media] = computed;
+    return computed;
+  }
+
+  static LibraryShelf _computeShelf(Media media) {
     final pathBlob = _pathBlob(media);
     final title = media.title.trim();
     final haystack = '$pathBlob $title';

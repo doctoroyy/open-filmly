@@ -14,11 +14,66 @@ class MediaRepository {
 
   final AppDatabase _db;
 
+  /// 按 `AppDatabase` 实例隔离的内存缓存，确保多 `MediaRepository(db)` 实例共享且写操作同步失效。
+  static final Expando<_DbMediaCache> _dbCaches = Expando<_DbMediaCache>(
+    'MediaRepository._dbCaches',
+  );
+
+  _DbMediaCache get _cache => _dbCaches[_db] ??= _DbMediaCache();
+
+  /// 清空内存缓存（在重新扫描、外部数据库导入或 Provider 失效时调用）。
+  void invalidateCache() {
+    _cache.clear();
+  }
+
+  Future<List<Media>> _loadAllRaw() async {
+    final cache = _cache;
+    final cached = cache.allRaw;
+    if (cached != null) return cached;
+    final inFlight = cache.inFlightAllRaw;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      final rows = await _db.select(_db.mediaItems).get();
+      final items = rows.map(_toDomain).toList(growable: false);
+      cache.allRaw = items;
+      cache.inFlightAllRaw = null;
+      return items;
+    }();
+    cache.inFlightAllRaw = future;
+    return future;
+  }
+
+  Future<List<Media>> _loadAllDeduplicated() async {
+    final cache = _cache;
+    final cached = cache.allDeduplicated;
+    if (cached != null) return cached;
+    final inFlight = cache.inFlightAllDeduplicated;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      final raw = await _loadAllRaw();
+      final deduped = await _deduplicateShows(raw);
+      final immutable = List<Media>.unmodifiable(deduped);
+      cache.allDeduplicated = immutable;
+      cache.inFlightAllDeduplicated = null;
+      return immutable;
+    }();
+    cache.inFlightAllDeduplicated = future;
+    return future;
+  }
+
   Future<List<Media>> getByType(MediaType type) async {
     return browse(type: type);
   }
 
   Future<Media?> getById(String id) async {
+    final cached = _cache.allRaw;
+    if (cached != null) {
+      for (final item in cached) {
+        if (item.id == id) return item;
+      }
+    }
     final row = await (_db.select(
       _db.mediaItems,
     )..where((t) => t.id.equals(id))).getSingleOrNull();
@@ -38,42 +93,35 @@ class MediaRepository {
     List<String> genreTerms = const [],
     bool deduplicateShows = true,
   }) async {
-    final query = _db.select(_db.mediaItems);
-    // When filtering by exclusive shelf, load all rows then classify in memory
-    // (genres live in details JSON). Type-only queries can still push SQL.
-    if (shelf == null && type != null) {
-      query.where((t) => t.type.equals(type.value));
-    }
+    final baseItems = deduplicateShows
+        ? await _loadAllDeduplicated()
+        : await _loadAllRaw();
 
-    var items = (await query.get()).map(_toDomain).toList();
-
+    Iterable<Media> current = baseItems;
     if (shelf != null) {
-      items = items
-          .where((media) => LibraryShelfClassifier.matches(media, shelf))
-          .toList();
+      current = current.where(
+        (media) => LibraryShelfClassifier.matches(media, shelf),
+      );
     } else if (type != null) {
-      // already filtered in SQL; keep for clarity if both null paths change
+      current = current.where((media) => media.type == type);
     }
 
     final normalized = searchTerm.trim().toLowerCase();
-    final searchFiltered = normalized.isEmpty
-        ? items
-        : items.where((media) => _matchesSearch(media, normalized)).toList();
+    if (normalized.isNotEmpty) {
+      current = current.where((media) => _matchesSearch(media, normalized));
+    }
 
     final normalizedGenreTerms = genreTerms
         .map((term) => term.trim().toLowerCase())
         .where((term) => term.isNotEmpty)
         .toList(growable: false);
-    var filtered = normalizedGenreTerms.isEmpty
-        ? searchFiltered
-        : searchFiltered
-              .where((media) => _matchesGenreTerms(media, normalizedGenreTerms))
-              .toList();
-
-    if (deduplicateShows) {
-      filtered = await _deduplicateShows(filtered);
+    if (normalizedGenreTerms.isNotEmpty) {
+      current = current.where(
+        (media) => _matchesGenreTerms(media, normalizedGenreTerms),
+      );
     }
 
+    final filtered = current.toList();
     filtered.sort((a, b) => _compareMedia(a, b, sort));
 
     if (limit != null && filtered.length > limit) {
@@ -144,6 +192,7 @@ class MediaRepository {
   }
 
   Future<void> upsert(Media media) async {
+    invalidateCache();
     final now = DateTime.now().toIso8601String();
     await _db
         .into(_db.mediaItems)
@@ -257,6 +306,7 @@ class MediaRepository {
         _db.mediaItems,
       )..where((row) => row.id.equals(duplicate.id))).go();
     }
+    invalidateCache();
     return duplicates.length;
   }
 
@@ -306,6 +356,7 @@ class MediaRepository {
   }
 
   Future<void> updatePoster(String id, String posterPath) async {
+    invalidateCache();
     await (_db.update(_db.mediaItems)..where((t) => t.id.equals(id))).write(
       MediaItemsCompanion(
         posterPath: Value(posterPath),
@@ -316,9 +367,10 @@ class MediaRepository {
 
   /// Count of items per [MediaType], for the home dashboard.
   Future<Map<MediaType, int>> countByType() async {
-    final counts = <MediaType, int>{};
-    for (final type in MediaType.values) {
-      counts[type] = (await browse(type: type)).length;
+    final items = await _loadAllDeduplicated();
+    final counts = {for (final type in MediaType.values) type: 0};
+    for (final media in items) {
+      counts[media.type] = (counts[media.type] ?? 0) + 1;
     }
     return counts;
   }
@@ -326,7 +378,7 @@ class MediaRepository {
   /// Count of items per exclusive [LibraryShelf] (same rules as sidebar /
   /// poster walls: TMDB match required for 电影/电视剧, etc.).
   Future<Map<LibraryShelf, int>> countByShelf() async {
-    final items = await browse();
+    final items = await _loadAllDeduplicated();
     final counts = {for (final shelf in LibraryShelf.values) shelf: 0};
     for (final media in items) {
       final shelf = LibraryShelfClassifier.classify(media);
@@ -424,6 +476,7 @@ class MediaRepository {
   ///
   /// Deletes episodes first to satisfy the foreign key constraint, then media.
   Future<void> deleteAll() async {
+    invalidateCache();
     // Delete episodes first (foreign key references mediaItems.id)
     await _db.delete(_db.episodes).go();
     await _db.delete(_db.mediaItems).go();
@@ -432,12 +485,14 @@ class MediaRepository {
   /// Removes a single media item (and its episodes) by id. Used to purge junk
   /// rows (e.g. macOS `._` sidecars) discovered after the fact.
   Future<void> deleteById(String id) async {
+    invalidateCache();
     await (_db.delete(_db.episodes)..where((t) => t.showId.equals(id))).go();
     await (_db.delete(_db.mediaItems)..where((t) => t.id.equals(id))).go();
   }
 
   /// Marks (or unmarks) a media item as a favorite.
   Future<void> setFavorite(String id, bool value) async {
+    invalidateCache();
     await (_db.update(_db.mediaItems)..where((t) => t.id.equals(id))).write(
       MediaItemsCompanion(isFavorite: Value(value)),
     );
@@ -445,6 +500,12 @@ class MediaRepository {
 
   /// All favorited items, most recently added first.
   Future<List<Media>> getFavorites() async {
+    final cached = _cache.allRaw;
+    if (cached != null) {
+      final items = cached.where((m) => m.isFavorite).toList();
+      items.sort((a, b) => _compareDateStrings(b.dateAdded, a.dateAdded));
+      return items;
+    }
     final rows = await (_db.select(
       _db.mediaItems,
     )..where((t) => t.isFavorite.equals(true))).get();
@@ -597,5 +658,19 @@ class MediaRepository {
       ...?donorMap,
       if (sourceMap?['source'] != null) 'source': sourceMap!['source'],
     });
+  }
+}
+
+class _DbMediaCache {
+  List<Media>? allRaw;
+  Future<List<Media>>? inFlightAllRaw;
+  List<Media>? allDeduplicated;
+  Future<List<Media>>? inFlightAllDeduplicated;
+
+  void clear() {
+    allRaw = null;
+    inFlightAllRaw = null;
+    allDeduplicated = null;
+    inFlightAllDeduplicated = null;
   }
 }

@@ -11,6 +11,7 @@ import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
+import '../../core/image/filmly_image_cache.dart';
 import '../../core/platform/desktop_window.dart';
 import '../../core/platform/platform_capabilities.dart';
 import '../../core/platform/window_channel.dart';
@@ -2078,10 +2079,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                                         fit: StackFit.expand,
                                         children: [
                                           if (still != null && still.isNotEmpty)
-                                            Image.network(
-                                              still,
+                                            FilmlyNetworkImage(
+                                              imageUrl: still,
                                               fit: BoxFit.cover,
-                                              errorBuilder: (_, _, _) =>
+                                              width: 100,
+                                              height: 56,
+                                              errorWidget: (_, _, _) =>
                                                   Container(
                                                     color: Colors.white10,
                                                     alignment: Alignment.center,

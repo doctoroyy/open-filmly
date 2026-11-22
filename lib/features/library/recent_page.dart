@@ -352,6 +352,7 @@ class _RecentCard extends StatelessWidget {
         return FilmlyNetworkImage(
           imageUrl: url,
           fit: BoxFit.cover,
+          memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
           placeholder: (_, _) => _placeholder(media),
           errorWidget: (_, _, _) => _placeholder(media),
         );
@@ -361,6 +362,8 @@ class _RecentCard extends StatelessWidget {
         return Image.file(
           file,
           fit: BoxFit.cover,
+          cacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
+          gaplessPlayback: true,
           errorBuilder: (_, _, _) => _placeholder(media),
         );
       }

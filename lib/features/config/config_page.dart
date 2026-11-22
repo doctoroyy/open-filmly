@@ -315,6 +315,9 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
       if (stagedPath != null) await File(stagedPath).delete();
 
       _filled = false;
+      ref.read(mediaRepositoryProvider).invalidateCache();
+      ref.read(episodeRepositoryProvider).invalidateCache();
+      ref.read(playbackProgressRepositoryProvider).invalidateCache();
       ref.invalidate(configProvider);
       invalidateLibraryViews(ref);
       _showSnack(
