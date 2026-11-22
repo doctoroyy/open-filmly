@@ -129,7 +129,9 @@ class TmdbCreditsCacheService {
       throwOnError: true,
       profileImageSize: profileImageSize,
     );
-    await writeCache(tmdbId: tmdbId, type: type, cast: fresh);
+    if (fresh.isNotEmpty) {
+      await writeCache(tmdbId: tmdbId, type: type, cast: fresh);
+    }
     return fresh;
   }
 

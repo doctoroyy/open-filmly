@@ -13,6 +13,8 @@ class AppConfig {
     this.smbShare = '',
     this.selectedFolders = const [],
     this.tmdbApiKey = '',
+    this.tmdbApiBaseUrl = '',
+    this.tmdbImageBaseUrl = '',
     this.geminiApiKey = '',
     this.aiExecutionMode = 'local',
     this.aiWorkerPath = '',
@@ -41,6 +43,8 @@ class AppConfig {
   final String smbShare;
   final List<String> selectedFolders;
   final String tmdbApiKey;
+  final String tmdbApiBaseUrl;
+  final String tmdbImageBaseUrl;
   final String geminiApiKey;
   final String aiExecutionMode;
   final String aiWorkerPath;
@@ -126,6 +130,8 @@ class AppConfig {
           ? folders.map((e) => e.toString()).toList(growable: false)
           : const [],
       tmdbApiKey: pick(['tmdbApiKey', 'tmdbApi']),
+      tmdbApiBaseUrl: pick(['tmdbApiBaseUrl']),
+      tmdbImageBaseUrl: pick(['tmdbImageBaseUrl']),
       geminiApiKey: pick(['geminiApiKey', 'geminiApi']),
       aiExecutionMode: pick(['aiExecutionMode']).isEmpty
           ? 'local'
@@ -164,6 +170,8 @@ class AppConfig {
     'smbShare': smbShare,
     'selectedFolders': selectedFolders,
     'tmdbApiKey': tmdbApiKey,
+    'tmdbApiBaseUrl': tmdbApiBaseUrl,
+    'tmdbImageBaseUrl': tmdbImageBaseUrl,
     'geminiApiKey': geminiApiKey,
     'aiExecutionMode': aiExecutionMode,
     'aiWorkerPath': aiWorkerPath,
@@ -195,6 +203,8 @@ class AppConfig {
     String? smbShare,
     List<String>? selectedFolders,
     String? tmdbApiKey,
+    String? tmdbApiBaseUrl,
+    String? tmdbImageBaseUrl,
     String? geminiApiKey,
     String? aiExecutionMode,
     String? aiWorkerPath,
@@ -223,6 +233,8 @@ class AppConfig {
       smbShare: smbShare ?? this.smbShare,
       selectedFolders: selectedFolders ?? this.selectedFolders,
       tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
+      tmdbApiBaseUrl: tmdbApiBaseUrl ?? this.tmdbApiBaseUrl,
+      tmdbImageBaseUrl: tmdbImageBaseUrl ?? this.tmdbImageBaseUrl,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
       aiExecutionMode: aiExecutionMode ?? this.aiExecutionMode,
       aiWorkerPath: aiWorkerPath ?? this.aiWorkerPath,

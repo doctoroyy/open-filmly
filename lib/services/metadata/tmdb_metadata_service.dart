@@ -45,7 +45,7 @@ class TmdbSearchResult {
   final MediaType type;
 }
 
-/// Per-episode metadata fetched on demand from TMDB.
+/// 单集 TMDB 元数据（用于分集列表与单集详情弹窗，支持 JSON 持久化缓存）。
 class TmdbEpisodeDetails {
   const TmdbEpisodeDetails({
     required this.name,
@@ -60,6 +60,26 @@ class TmdbEpisodeDetails {
   final String? stillUrl;
   final String airDate;
   final String? rating;
+
+  factory TmdbEpisodeDetails.fromJson(Map<String, dynamic> json) {
+    final rawStill = json['stillUrl']?.toString().trim();
+    final rawRating = json['rating']?.toString().trim();
+    return TmdbEpisodeDetails(
+      name: json['name']?.toString() ?? '',
+      overview: json['overview']?.toString() ?? '',
+      stillUrl: (rawStill == null || rawStill.isEmpty) ? null : rawStill,
+      airDate: json['airDate']?.toString() ?? '',
+      rating: (rawRating == null || rawRating.isEmpty) ? null : rawRating,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'overview': overview,
+    'stillUrl': stillUrl,
+    'airDate': airDate,
+    'rating': rating,
+  };
 }
 
 /// 单个演员信息（来自 TMDB credits，用于详情页「相关演员」横向列表）。
@@ -92,17 +112,40 @@ class TmdbCastMember {
   };
 }
 
+/// TMDB 演员信息请求失败的结构化原因分类。
+enum TmdbCreditsErrorKind {
+  /// 未配置 TMDB API Key。
+  missingApiKey,
+
+  /// TMDB API Key 无效或无权限（HTTP 401/403）。
+  invalidApiKey,
+
+  /// 连接或读取 TMDB 超时。
+  timeout,
+
+  /// 底层网络异常（断网、代理失败、DNS/TLS 异常等）。
+  network,
+
+  /// 其他 HTTP 非 200 响应或数据解析异常。
+  httpError,
+}
+
 /// TMDB credits 接口请求失败异常（网络错误、超时或 HTTP 非 200）。
 class TmdbCreditsFetchException implements Exception {
-  const TmdbCreditsFetchException(this.message, {this.statusCode});
+  const TmdbCreditsFetchException(
+    this.message, {
+    this.statusCode,
+    this.kind = TmdbCreditsErrorKind.network,
+  });
 
   final String message;
   final int? statusCode;
+  final TmdbCreditsErrorKind kind;
 
   @override
   String toString() => statusCode != null
-      ? 'TmdbCreditsFetchException($statusCode): $message'
-      : 'TmdbCreditsFetchException: $message';
+      ? 'TmdbCreditsFetchException($statusCode, ${kind.name}): $message'
+      : 'TmdbCreditsFetchException(${kind.name}): $message';
 }
 
 /// Thin TMDB client for search + details lookups.
@@ -110,8 +153,40 @@ class TmdbMetadataService {
   TmdbMetadataService(
     this._client, {
     Uri? baseUri,
-    this.imageBaseUrl = 'https://image.tmdb.org/t/p',
-  }) : baseUri = baseUri ?? Uri.parse('https://api.themoviedb.org/3');
+    String imageBaseUrl = defaultImageBaseUrl,
+  }) : baseUri = baseUri ?? Uri.parse(defaultApiBaseUrl),
+       imageBaseUrl = normalizeImageBaseUrl(imageBaseUrl);
+
+  static const String defaultApiBaseUrl = 'https://api.themoviedb.org/3';
+  static const String defaultImageBaseUrl = 'https://image.tmdb.org/t/p';
+
+  /// 归一化 TMDB API 基址；为空或不合法时安全回退官方默认基址。
+  static Uri normalizeApiBaseUri(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return Uri.parse(defaultApiBaseUrl);
+    final normalized = trimmed.replaceAll(RegExp(r'/+$'), '');
+    final parsed = Uri.tryParse(normalized);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      return Uri.parse(defaultApiBaseUrl);
+    }
+    return parsed;
+  }
+
+  /// 归一化 TMDB 图片基址；为空或不合法时安全回退官方默认基址。
+  static String normalizeImageBaseUrl(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return defaultImageBaseUrl;
+    final normalized = trimmed.replaceAll(RegExp(r'/+$'), '');
+    final parsed = Uri.tryParse(normalized);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      return defaultImageBaseUrl;
+    }
+    return normalized;
+  }
 
   final http.Client _client;
   final Uri baseUri;
@@ -350,18 +425,34 @@ class TmdbMetadataService {
           'language': 'zh-CN',
         }),
       );
+    } on TimeoutException catch (e) {
+      if (throwOnError) {
+        throw TmdbCreditsFetchException(
+          '连接 TMDB 超时：$e',
+          kind: TmdbCreditsErrorKind.timeout,
+        );
+      }
+      return const [];
     } catch (e) {
       if (throwOnError) {
-        throw TmdbCreditsFetchException('获取演员信息失败：$e');
+        throw TmdbCreditsFetchException(
+          '获取演员信息失败：$e',
+          kind: TmdbCreditsErrorKind.network,
+        );
       }
       return const [];
     }
 
     if (response.statusCode != 200) {
       if (throwOnError) {
+        final kind =
+            (response.statusCode == 401 || response.statusCode == 403)
+            ? TmdbCreditsErrorKind.invalidApiKey
+            : TmdbCreditsErrorKind.httpError;
         throw TmdbCreditsFetchException(
           'TMDB credits 接口返回 HTTP ${response.statusCode}',
           statusCode: response.statusCode,
+          kind: kind,
         );
       }
       return const [];
@@ -372,7 +463,10 @@ class TmdbMetadataService {
       decoded = jsonDecode(response.body);
     } catch (e) {
       if (throwOnError) {
-        throw TmdbCreditsFetchException('解析演员 JSON 失败：$e');
+        throw TmdbCreditsFetchException(
+          '解析演员 JSON 失败：$e',
+          kind: TmdbCreditsErrorKind.httpError,
+        );
       }
       return const [];
     }
@@ -467,8 +561,12 @@ class TmdbMetadataService {
   }
 
   Uri _buildUri(String endpoint, Map<String, String> query) {
+    final basePath = baseUri.path.replaceAll(RegExp(r'/+$'), '');
+    final normalizedEndpoint = endpoint.startsWith('/')
+        ? endpoint
+        : '/$endpoint';
     return baseUri.replace(
-      path: '${baseUri.path}$endpoint',
+      path: '$basePath$normalizedEndpoint',
       queryParameters: query,
     );
   }

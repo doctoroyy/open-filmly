@@ -86,6 +86,7 @@ class AgentConversationRepository {
     required AgentConversationRole role,
     required String content,
     List<String> toolsUsed = const [],
+    List<AgentToolTrace> toolTraces = const [],
     List<AgentResultItem> resultItems = const [],
     String? planId,
     AgentConversationMessageStatus status =
@@ -93,6 +94,10 @@ class AgentConversationRepository {
     DateTime? createdAt,
   }) async {
     final now = createdAt ?? DateTime.now();
+    final encodedTools = _encodeTools(
+      toolsUsed: toolsUsed,
+      toolTraces: toolTraces,
+    );
     return _database
         .transaction(() async {
           final sequence = await _nextSequence(conversationId);
@@ -105,9 +110,7 @@ class AgentConversationRepository {
                   sequence: sequence,
                   role: role.name,
                   content: content,
-                  toolsJson: Value(
-                    toolsUsed.isEmpty ? null : jsonEncode(toolsUsed),
-                  ),
+                  toolsJson: Value(encodedTools),
                   resultsJson: Value(
                     resultItems.isEmpty
                         ? null
@@ -212,33 +215,83 @@ class AgentConversationRepository {
             _parseDate(row.updatedAt) ?? DateTime.fromMillisecondsSinceEpoch(0),
       );
 
-  AgentConversationMessage _toMessage(AgentConversationMessageRow row) =>
-      AgentConversationMessage(
-        id: row.id,
-        conversationId: row.conversationId,
-        sequence: row.sequence,
-        role: AgentConversationRole.fromName(row.role),
-        content: row.content,
-        toolsUsed: _decodeStringList(row.toolsJson),
-        resultItems: _decodeResultItems(row.resultsJson),
-        planId: row.planId,
-        status: AgentConversationMessageStatus.fromName(row.status),
-        createdAt:
-            _parseDate(row.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0),
-      );
+  AgentConversationMessage _toMessage(AgentConversationMessageRow row) {
+    final decodedTools = _decodeTools(row.toolsJson);
+    return AgentConversationMessage(
+      id: row.id,
+      conversationId: row.conversationId,
+      sequence: row.sequence,
+      role: AgentConversationRole.fromName(row.role),
+      content: row.content,
+      toolsUsed: decodedTools.toolsUsed,
+      toolTraces: decodedTools.toolTraces,
+      resultItems: _decodeResultItems(row.resultsJson),
+      planId: row.planId,
+      status: AgentConversationMessageStatus.fromName(row.status),
+      createdAt:
+          _parseDate(row.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0),
+    );
+  }
 
   DateTime? _parseDate(String? value) =>
       value == null ? null : DateTime.tryParse(value);
 
-  List<String> _decodeStringList(String? raw) {
-    if (raw == null || raw.isEmpty) return const [];
+  String? _encodeTools({
+    required List<String> toolsUsed,
+    required List<AgentToolTrace> toolTraces,
+  }) {
+    if (toolTraces.isNotEmpty) {
+      return jsonEncode({
+        'v': 2,
+        'traces': toolTraces
+            .map((trace) => trace.toJson())
+            .toList(growable: false),
+      });
+    }
+    if (toolsUsed.isNotEmpty) {
+      return jsonEncode(toolsUsed);
+    }
+    return null;
+  }
+
+  ({List<String> toolsUsed, List<AgentToolTrace> toolTraces}) _decodeTools(
+    String? raw,
+  ) {
+    if (raw == null || raw.isEmpty) {
+      return (toolsUsed: const [], toolTraces: const []);
+    }
     try {
       final decoded = jsonDecode(raw);
-      return decoded is List
-          ? decoded.map((item) => item.toString()).toList(growable: false)
-          : const [];
+      if (decoded is Map) {
+        final rawTraces = decoded['traces'];
+        if (rawTraces is List) {
+          final traces = rawTraces
+              .whereType<Map>()
+              .map(
+                (item) => AgentToolTrace.fromJson(
+                  item.map((key, value) => MapEntry(key.toString(), value)),
+                ),
+              )
+              .where((trace) => trace.toolName.isNotEmpty)
+              .toList(growable: false);
+          return (
+            toolsUsed: traces
+                .map((trace) => trace.toolName)
+                .toList(growable: false),
+            toolTraces: traces,
+          );
+        }
+      }
+      if (decoded is List) {
+        final names = decoded
+            .map((item) => item.toString())
+            .where((item) => item.isNotEmpty)
+            .toList(growable: false);
+        return (toolsUsed: names, toolTraces: const []);
+      }
+      return (toolsUsed: const [], toolTraces: const []);
     } catch (_) {
-      return const [];
+      return (toolsUsed: const [], toolTraces: const []);
     }
   }
 

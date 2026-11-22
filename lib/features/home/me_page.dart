@@ -185,34 +185,11 @@ class MePage extends ConsumerWidget {
               ),
               _tile(
                 context,
-                icon: Icons.auto_awesome_rounded,
-                tint: const Color(0xFFAF52DE),
-                label: '观看记忆',
-                subtitle: '观影记录与口味偏好',
-                onTap: () => context.push('/memory'),
-              ),
-              _tile(
-                context,
-                icon: Icons.collections_bookmark_rounded,
-                tint: const Color(0xFFFF9500),
-                label: '智能合集',
-                subtitle: '按主题自动归类',
-                onTap: () => context.push('/collections'),
-              ),
-              _tile(
-                context,
-                icon: Icons.hub_outlined,
-                tint: const Color(0xFF007AFF),
-                label: '媒体智能引擎',
-                subtitle: '字幕索引与媒体图谱',
-                onTap: () => context.push('/intelligence'),
-              ),
-              _tile(
-                context,
-                icon: Icons.smart_toy_outlined,
-                tint: const Color(0xFF34C759),
-                label: '影音助手',
-                subtitle: '自然语言找片与整理',
+                key: const Key('me_filmly_agent_entry'),
+                icon: Icons.auto_awesome_outlined,
+                tint: FilmlyPalette.accent,
+                label: 'Filmly Agent',
+                subtitle: '找片、体检与媒体库整理',
                 onTap: () => context.push('/agent'),
               ),
             ],
@@ -339,6 +316,7 @@ class MePage extends ConsumerWidget {
 
   Widget _tile(
     BuildContext context, {
+    Key? key,
     required IconData icon,
     required Color tint,
     required String label,
@@ -347,6 +325,7 @@ class MePage extends ConsumerWidget {
     required VoidCallback onTap,
   }) {
     return InkWell(
+      key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Padding(

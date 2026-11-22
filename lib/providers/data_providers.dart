@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:http/http.dart' as http;
 
+import '../core/image/filmly_image_cache.dart';
+import '../core/network/filmly_http_client.dart';
 import '../data/database/database.dart';
 import '../data/models/app_config.dart';
 import '../data/models/continue_watching_item.dart';
@@ -22,6 +24,7 @@ import '../services/library/library_scanner_service.dart';
 import '../services/metadata/intelligent_name_recognizer.dart';
 import '../services/metadata/tmdb_credits_cache_service.dart';
 import '../services/metadata/tmdb_metadata_service.dart';
+import '../services/metadata/tmdb_season_cache_service.dart';
 
 /// App-lifetime drift database.
 final databaseProvider = Provider<AppDatabase>((ref) {
@@ -54,18 +57,38 @@ final libraryScannerProvider = Provider<LibraryScannerService>(
 );
 
 final tmdbHttpClientProvider = Provider<http.Client>((ref) {
-  final client = http.Client();
+  final client = createFilmlyHttpClient();
   ref.onDispose(client.close);
   return client;
 });
 
 final tmdbMetadataProvider = Provider<TmdbMetadataService>((ref) {
-  return TmdbMetadataService(ref.watch(tmdbHttpClientProvider));
+  final config = ref.watch(configProvider).asData?.value;
+  final apiBaseUri = TmdbMetadataService.normalizeApiBaseUri(
+    config?.tmdbApiBaseUrl,
+  );
+  final imageBaseUrl = TmdbMetadataService.normalizeImageBaseUrl(
+    config?.tmdbImageBaseUrl,
+  );
+  FilmlyImageCache.configureImageBaseUrl(config?.tmdbImageBaseUrl);
+  return TmdbMetadataService(
+    ref.watch(tmdbHttpClientProvider),
+    baseUri: apiBaseUri,
+    imageBaseUrl: imageBaseUrl,
+  );
 });
 
 /// TMDB 演员（Credits）持久化缓存服务（默认 TTL 30 天）。
 final tmdbCreditsCacheProvider = Provider<TmdbCreditsCacheService>((ref) {
   return TmdbCreditsCacheService(
+    ref.watch(databaseProvider),
+    ref.watch(tmdbMetadataProvider),
+  );
+});
+
+/// TMDB 整季分集元数据持久化缓存服务（默认 TTL 30 天）。
+final tmdbSeasonCacheProvider = Provider<TmdbSeasonCacheService>((ref) {
+  return TmdbSeasonCacheService(
     ref.watch(databaseProvider),
     ref.watch(tmdbMetadataProvider),
   );
@@ -102,9 +125,14 @@ final configProvider = AsyncNotifierProvider<ConfigNotifier, AppConfig>(
 
 class ConfigNotifier extends AsyncNotifier<AppConfig> {
   @override
-  Future<AppConfig> build() => ref.watch(configRepositoryProvider).load();
+  Future<AppConfig> build() async {
+    final config = await ref.watch(configRepositoryProvider).load();
+    FilmlyImageCache.configureImageBaseUrl(config.tmdbImageBaseUrl);
+    return config;
+  }
 
   Future<void> save(AppConfig config) async {
+    FilmlyImageCache.configureImageBaseUrl(config.tmdbImageBaseUrl);
     state = AsyncData(config);
     await ref.read(configRepositoryProvider).save(config);
   }
@@ -241,28 +269,83 @@ final episodeCountProvider = FutureProvider.family<int, String>((ref, showId) {
   return ref.watch(episodeRepositoryProvider).countByShow(showId);
 });
 
+/// Identifies one season of one show for batch season-episodes lookup.
+typedef SeasonRef = ({String showId, int season});
+
 /// Identifies one episode of one show for the episode-details lookup.
 typedef EpisodeRef = ({String showId, int season, int episode});
 
-/// On-demand TMDB metadata for a single episode (still, overview, air date).
-/// Returns null when the show lacks a TMDB id or no API key is configured.
-final episodeDetailsProvider =
-    FutureProvider.family<TmdbEpisodeDetails?, EpisodeRef>((ref, key) async {
+/// 按季批量获取并持久化缓存分集元数据（keepAlive + 30 天 SQLite 缓存 + 过期后台刷新）。
+///
+/// 彻底替代逐集并发请求：每季仅发一次 `GET /tv/{id}/season/{s}`，
+/// 网络失败时返回空 Map 以便 UI 平滑回退到剧集封面，不阻塞界面。
+final seasonEpisodesProvider =
+    FutureProvider.family<Map<int, TmdbEpisodeDetails>, SeasonRef>((
+      ref,
+      key,
+    ) async {
+      ref.keepAlive();
+
       final show = await ref.watch(mediaByIdProvider(key.showId).future);
       final tmdbId = show?.tmdbId;
-      if (tmdbId == null) return null;
+      if (tmdbId == null) return const {};
+
+      final cacheService = ref.watch(tmdbSeasonCacheProvider);
+      final cached = await cacheService.readCache(
+        tmdbId: tmdbId,
+        seasonNumber: key.season,
+      );
 
       final config = await ref.watch(configProvider.future);
-      if (config.tmdbApiKey.isEmpty) return null;
+      final apiKey = config.tmdbApiKey.trim();
 
-      return ref
-          .watch(tmdbMetadataProvider)
-          .fetchEpisodeDetails(
-            tvId: tmdbId,
-            seasonNumber: key.season,
-            episodeNumber: key.episode,
-            apiKey: config.tmdbApiKey,
+      if (cached != null && cached.episodes.isNotEmpty) {
+        if (cacheService.isExpired(cached) && apiKey.isNotEmpty) {
+          unawaited(
+            cacheService
+                .fetchAndCache(
+                  tmdbId: tmdbId,
+                  seasonNumber: key.season,
+                  apiKey: apiKey,
+                )
+                .then((fresh) {
+                  if (fresh.isNotEmpty) {
+                    ref.invalidateSelf();
+                  }
+                })
+                .catchError((_) {
+                  // 后台刷新失败时保留已展示的本地缓存。
+                }),
           );
+        }
+        return cached.episodes;
+      }
+
+      if (apiKey.isEmpty) return const {};
+
+      try {
+        return await cacheService.fetchAndCache(
+          tmdbId: tmdbId,
+          seasonNumber: key.season,
+          apiKey: apiKey,
+        );
+      } catch (_) {
+        // 单季网络异常时降级返回空 Map，由 UI 平滑回退展示剧集封面。
+        return const {};
+      }
+    });
+
+/// 单集 TMDB 元数据：从整季批量缓存 [seasonEpisodesProvider] 读取对应集，
+/// 彻底消除详情页按集逐个发起并发请求的连接风暴。
+final episodeDetailsProvider =
+    FutureProvider.family<TmdbEpisodeDetails?, EpisodeRef>((ref, key) async {
+      final seasonEpisodes = await ref.watch(
+        seasonEpisodesProvider((
+          showId: key.showId,
+          season: key.season,
+        )).future,
+      );
+      return seasonEpisodes[key.episode];
     });
 
 /// 详情页「相关演员」横向栏的演员列表（开启 keepAlive + 30 天持久化缓存）。

@@ -13,11 +13,7 @@ import '../../features/config/webdav_browser_page.dart';
 import '../../features/home/home_page.dart';
 import '../../features/home/me_page.dart';
 import '../../features/home/search_page.dart';
-import '../../features/intelligence/ask_filmly_page.dart';
 import '../../features/intelligence/media_agent_page.dart';
-import '../../features/intelligence/media_intelligence_page.dart';
-import '../../features/intelligence/personal_memory_page.dart';
-import '../../features/intelligence/smart_collections_page.dart';
 import '../../features/library/favorites_page.dart';
 import '../../features/library/library_page.dart';
 import '../../features/library/media_detail_page.dart';
@@ -28,15 +24,17 @@ import '../../features/sources/local_folders_page.dart';
 import '../../features/sources/resource_source_pages.dart';
 import '../../features/sources/sources_page.dart';
 
-/// Global navigator key so routes outside the shell (e.g. player) can push
-/// on top of the entire viewport.
-final _rootNavigatorKey = GlobalKey<NavigatorState>();
-final _shellNavigatorKey = GlobalKey<NavigatorState>();
-
 /// Location for a media detail page. Ids are raw file paths / URIs, so they
 /// must be query-encoded — never interpolate an id into the path.
 String mediaDetailLocation(String mediaId) =>
     '/media?id=${Uri.encodeQueryComponent(mediaId)}';
+
+/// 生成指向 Filmly Agent 的路由地址，支持附带初始提示词或斜杠指令。
+String agentLocation({String? prompt}) {
+  final trimmed = prompt?.trim();
+  if (trimmed == null || trimmed.isEmpty) return '/agent';
+  return '/agent?prompt=${Uri.encodeQueryComponent(trimmed)}';
+}
 
 /// Wraps [child] in a soft fade + subtle upward slide transition, shared by
 /// all in-shell routes so the content area cross-fades between pages.
@@ -82,22 +80,25 @@ Page<void> _pushPage(GoRouterState state, Widget child) {
 
 /// Builds the application router. The [initialLocation] override is kept
 /// injectable so widget tests can boot directly into a specific route.
-GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
-  navigatorKey: _rootNavigatorKey,
-  observers: [CNTabBarRouteObserver()],
-  initialLocation: initialLocation,
-  routes: [
-    GoRoute(
-      parentNavigatorKey: _rootNavigatorKey,
-      path: '/player',
-      builder: (context, state) {
-        final args = state.extra as PlayerArgs;
-        return PlayerPage(args: args);
-      },
-    ),
-    ShellRoute(
-      navigatorKey: _shellNavigatorKey,
-      builder: (context, state, child) => AppShell(child: child),
+GoRouter createAppRouter({String initialLocation = '/'}) {
+  final rootNavigatorKey = GlobalKey<NavigatorState>();
+  final shellNavigatorKey = GlobalKey<NavigatorState>();
+  return GoRouter(
+    navigatorKey: rootNavigatorKey,
+    observers: [CNTabBarRouteObserver()],
+    initialLocation: initialLocation,
+    routes: [
+      GoRoute(
+        parentNavigatorKey: rootNavigatorKey,
+        path: '/player',
+        builder: (context, state) {
+          final args = state.extra as PlayerArgs;
+          return PlayerPage(args: args);
+        },
+      ),
+      ShellRoute(
+        navigatorKey: shellNavigatorKey,
+        builder: (context, state, child) => AppShell(child: child),
       routes: [
         GoRoute(
           path: '/',
@@ -109,10 +110,21 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         ),
         GoRoute(
           path: '/ask',
-          pageBuilder: (context, state) => _pushPage(
-            state,
-            AskFilmlyPage(initialQuery: state.uri.queryParameters['q']),
-          ),
+          redirect: (context, state) {
+            final q = state.uri.queryParameters['q']?.trim();
+            return agentLocation(
+              prompt: q != null && q.isNotEmpty ? '/find $q' : '/find',
+            );
+          },
+        ),
+        GoRoute(
+          path: '/ask-filmly',
+          redirect: (context, state) {
+            final q = state.uri.queryParameters['q']?.trim();
+            return agentLocation(
+              prompt: q != null && q.isNotEmpty ? '/find $q' : '/find',
+            );
+          },
         ),
         GoRoute(
           path: '/me',
@@ -241,18 +253,23 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
         ),
         GoRoute(
           path: '/memory',
-          pageBuilder: (context, state) =>
-              _pushPage(state, const PersonalMemoryPage()),
+          redirect: (_, _) => agentLocation(prompt: '/memory'),
+        ),
+        GoRoute(
+          path: '/personal-memory',
+          redirect: (_, _) => agentLocation(prompt: '/memory'),
         ),
         GoRoute(
           path: '/intelligence',
-          pageBuilder: (context, state) =>
-              _pushPage(state, const MediaIntelligencePage()),
+          redirect: (_, _) => agentLocation(prompt: '/audit'),
         ),
         GoRoute(
           path: '/collections',
-          pageBuilder: (context, state) =>
-              _pushPage(state, const SmartCollectionsPage()),
+          redirect: (_, _) => agentLocation(prompt: '查看我的智能合集'),
+        ),
+        GoRoute(
+          path: '/smart-collections',
+          redirect: (_, _) => agentLocation(prompt: '查看我的智能合集'),
         ),
         GoRoute(
           path: '/agent',
@@ -273,6 +290,7 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
       ],
     ),
   ],
-);
+  );
+}
 
 final appRouter = createAppRouter();

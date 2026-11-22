@@ -32,6 +32,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   final _domain = TextEditingController();
   final _share = TextEditingController();
   final _tmdb = TextEditingController();
+  final _tmdbApiBaseUrl = TextEditingController();
+  final _tmdbImageBaseUrl = TextEditingController();
   final _gemini = TextEditingController();
   final _folders = TextEditingController();
   final _aiWorker = TextEditingController();
@@ -62,6 +64,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
       _domain,
       _share,
       _tmdb,
+      _tmdbApiBaseUrl,
+      _tmdbImageBaseUrl,
       _gemini,
       _folders,
       _aiWorker,
@@ -83,6 +87,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     _domain.text = c.smbDomain;
     _share.text = c.smbShare;
     _tmdb.text = c.tmdbApiKey;
+    _tmdbApiBaseUrl.text = c.tmdbApiBaseUrl;
+    _tmdbImageBaseUrl.text = c.tmdbImageBaseUrl;
     _gemini.text = c.geminiApiKey;
     _folders.text = c.selectedFolders.join('\n');
     _aiWorker.text = c.aiWorkerPath;
@@ -112,6 +118,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
       smbShare: _share.text.trim(),
       selectedFolders: folders,
       tmdbApiKey: _tmdb.text.trim(),
+      tmdbApiBaseUrl: _tmdbApiBaseUrl.text.trim(),
+      tmdbImageBaseUrl: _tmdbImageBaseUrl.text.trim(),
       geminiApiKey: _gemini.text.trim(),
       aiWorkerPath: _aiWorker.text.trim(),
       aiModelDirectory: _aiModelDirectory.text.trim(),
@@ -442,6 +450,18 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   onToggleObscure: () =>
                       setState(() => _obscureGemini = !_obscureGemini),
                 ),
+                _field(
+                  _tmdbApiBaseUrl,
+                  'TMDB API 镜像地址（可选）',
+                  fieldKey: const Key('config_tmdb_api_base_url'),
+                  hint: '留空默认 https://api.themoviedb.org/3',
+                ),
+                _field(
+                  _tmdbImageBaseUrl,
+                  'TMDB 图片镜像地址（可选）',
+                  fieldKey: const Key('config_tmdb_image_base_url'),
+                  hint: '留空默认 https://image.tmdb.org/t/p',
+                ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Text(
@@ -630,6 +650,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   Widget _field(
     TextEditingController controller,
     String label, {
+    Key? fieldKey,
     String? hint,
     bool obscure = false,
     VoidCallback? onToggleObscure,
@@ -657,6 +678,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             ),
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
             child: TextField(
+              key: fieldKey,
               controller: controller,
               obscureText: obscure,
               minLines: maxLines > 1 ? maxLines : null,

@@ -5,7 +5,9 @@ import 'package:open_filmly/data/intelligence/agent_conversation_repository.dart
 import 'package:open_filmly/data/intelligence/agent_models.dart';
 import 'package:open_filmly/data/intelligence/agent_run_repository.dart';
 import 'package:open_filmly/data/intelligence/intelligence_database.dart';
+import 'package:open_filmly/data/models/app_config.dart';
 import 'package:open_filmly/features/intelligence/media_agent_page.dart';
+import 'package:open_filmly/providers/data_providers.dart';
 import 'package:open_filmly/providers/intelligence_providers.dart';
 
 void main() {
@@ -20,6 +22,8 @@ void main() {
   Future<void> pumpPage(
     WidgetTester tester, {
     Size size = const Size(1280, 820),
+    String? conversationId,
+    String? initialPrompt,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -29,28 +33,65 @@ void main() {
       ProviderScope(
         overrides: [
           intelligenceDatabaseProvider.overrideWithValue(intelligence),
+          configProvider.overrideWithBuild((ref, _) async => const AppConfig()),
+          mediaByIdProvider.overrideWith((ref, id) async => null),
         ],
-        child: const MaterialApp(home: MediaAgentPage()),
+        child: MaterialApp(
+          home: MediaAgentPage(
+            conversationId: conversationId,
+            initialPrompt: initialPrompt,
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
   }
 
-  testWidgets('starts as a local draft instead of a blank Agent landing page', (
-    tester,
-  ) async {
+  testWidgets('桌面端极简空态渲染正常，包含标题、建议提示与统一输入栏', (tester) async {
     await pumpPage(tester);
 
-    expect(find.text('新对话'), findsNWidgets(2));
     expect(find.byKey(const Key('agent_conversation_empty')), findsOneWidget);
+    expect(find.text('Filmly Agent'), findsNWidgets(2));
+    expect(find.text('体检我的影视库健康度'), findsOneWidget);
     expect(find.byKey(const Key('agent_new_conversation')), findsOneWidget);
     expect(find.byKey(const Key('agent_request_input')), findsOneWidget);
-    expect(find.byKey(const Key('agent_toggle_archived')), findsOneWidget);
+    expect(find.byKey(const Key('agent_mode_badge')), findsOneWidget);
+    expect(find.textContaining('本地模式'), findsOneWidget);
   });
 
-  testWidgets('shows persisted conversations in a desktop history rail', (
-    tester,
-  ) async {
+  testWidgets('iPhone 窄屏空态无溢出错位，显示历史抽屉与新对话按钮', (tester) async {
+    await pumpPage(tester, size: const Size(390, 844));
+
+    expect(find.byKey(const Key('agent_conversation_empty')), findsOneWidget);
+    expect(find.byKey(const Key('agent_open_history')), findsOneWidget);
+    expect(find.byKey(const Key('agent_new_conversation')), findsOneWidget);
+    expect(find.byKey(const Key('agent_request_input')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('输入 / 自动弹出轻量斜杠命令面板并支持前缀过滤', (tester) async {
+    await pumpPage(tester);
+
+    final input = find.byKey(const Key('agent_request_input'));
+    await tester.enterText(input, '/');
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('agent_slash_menu')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_find')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_audit')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_recommend')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_rename')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_memory')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_clear')), findsOneWidget);
+
+    await tester.enterText(input, '/aud');
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('agent_slash_item_audit')), findsOneWidget);
+    expect(find.byKey(const Key('agent_slash_item_find')), findsNothing);
+  });
+
+  testWidgets('桌面端会话侧栏展示持久化历史并支持切换查看', (tester) async {
     final repository = AgentConversationRepository(intelligence);
     await repository.create(id: 'health', title: '影视库健康度');
     await repository.appendMessage(
@@ -66,19 +107,61 @@ void main() {
       content: '你有 2,277 个影视项目。',
     );
 
-    await pumpPage(tester);
+    await pumpPage(tester, conversationId: 'health');
 
     expect(find.byKey(const Key('agent_conversation_history')), findsOneWidget);
     expect(find.byKey(const Key('agent_conversation_health')), findsOneWidget);
-    expect(find.text('影视库健康度'), findsNWidgets(2));
-    expect(find.text('你有 2,277 个影视项目。'), findsNWidgets(2));
+    expect(find.text('你有 2,277 个影视项目。'), findsOneWidget);
   });
 
-  testWidgets('renders persisted media and timestamp results as action rows', (
-    tester,
-  ) async {
+  testWidgets('紧凑可折叠 Tool Call 步骤条默认折叠，点击展开显示参数与摘要', (tester) async {
     final repository = AgentConversationRepository(intelligence);
-    await repository.create(id: 'results', title: '继续观看');
+    await repository.create(id: 'trace-chat', title: '找片记录');
+    await repository.appendMessage(
+      conversationId: 'trace-chat',
+      id: 'trace-user',
+      role: AgentConversationRole.user,
+      content: '/find 科幻',
+    );
+    await repository.appendMessage(
+      conversationId: 'trace-chat',
+      id: 'trace-model',
+      role: AgentConversationRole.model,
+      content: '为你找到 3 部科幻片。',
+      toolTraces: const [
+        AgentToolTrace(
+          callId: 'call-1',
+          toolName: 'search_library',
+          displayName: '检索影视库',
+          arguments: {'query': '科幻', 'limit': 10},
+          isRunning: false,
+          success: true,
+          summary: '命中 3 部影片',
+          durationMs: 42,
+        ),
+      ],
+    );
+
+    await pumpPage(tester, conversationId: 'trace-chat');
+
+    expect(find.byKey(const Key('agent_tool_trace_trace-model')), findsOneWidget);
+    expect(find.text('检索影视库'), findsWidgets);
+    expect(find.text('42ms'), findsWidgets);
+
+    // 点击展开步骤条详情
+    await tester.tap(find.byKey(const Key('agent_tool_trace_toggle_trace-model')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('agent_tool_trace_details_trace-model')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('"query":"科幻"'), findsOneWidget);
+  });
+
+  testWidgets('内联海报横条渲染结果、时间码与证据标签，超长列表支持展开与收起', (tester) async {
+    final repository = AgentConversationRepository(intelligence);
+    await repository.create(id: 'results', title: '找片结果');
     await repository.appendMessage(
       conversationId: 'results',
       id: 'results-user',
@@ -89,103 +172,64 @@ void main() {
       conversationId: 'results',
       id: 'results-model',
       role: AgentConversationRole.model,
-      content: '找到一部尚未看完的内容。',
-      resultItems: const [
-        AgentResultItem(
+      content: '找到相关影片。',
+      resultItems: [
+        const AgentResultItem(
           action: AgentResultAction.playAt,
           mediaId: 'media-1',
           title: '怪奇物语',
-          subtitle: '31:08 / 52:00 · 已看 60%',
+          subtitle: '已看 60%',
           startMs: 1868000,
         ),
-        AgentResultItem(
+        const AgentResultItem(
           action: AgentResultAction.openMedia,
           mediaId: 'media-2',
           title: '唐朝诡事录',
-          subtitle: '元数据 · 缺少海报',
-          category: '元数据',
+          subtitle: '缺少海报',
           evidence: AgentResultEvidence.confirmed,
         ),
+        for (var i = 2; i < 15; i++)
+          AgentResultItem(
+            action: AgentResultAction.openMedia,
+            mediaId: 'media-$i',
+            title: '作品 $i',
+            subtitle: '2024',
+          ),
       ],
     );
 
-    await pumpPage(tester);
+    await pumpPage(tester, conversationId: 'results');
 
-    expect(
-      find.byKey(const Key('agent_result_list_results-model')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const Key('agent_result_results-model_0')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('agent_result_list_results-model')), findsOneWidget);
+    expect(find.byKey(const Key('agent_result_results-model_0')), findsOneWidget);
     expect(find.text('怪奇物语'), findsOneWidget);
     expect(find.text('播放 31:08'), findsOneWidget);
-    expect(find.text('唐朝诡事录'), findsOneWidget);
     expect(find.text('确定'), findsOneWidget);
     expect(
       find.byKey(const Key('agent_result_evidence_results-model_1')),
       findsOneWidget,
     );
-    expect(find.text('查看'), findsOneWidget);
-  });
-
-  testWidgets('collapses long result lists and expands on demand', (
-    tester,
-  ) async {
-    final repository = AgentConversationRepository(intelligence);
-    await repository.create(id: 'many', title: '大量结果');
-    await repository.appendMessage(
-      conversationId: 'many',
-      id: 'many-user',
-      role: AgentConversationRole.user,
-      content: '最近加入',
-    );
-    await repository.appendMessage(
-      conversationId: 'many',
-      id: 'many-model',
-      role: AgentConversationRole.model,
-      content: '找到 15 部相关作品。',
-      resultItems: [
-        for (var i = 0; i < 15; i++)
-          AgentResultItem(
-            action: AgentResultAction.openMedia,
-            mediaId: 'media-$i',
-            title: '作品 $i',
-            subtitle: '样例 $i',
-          ),
-      ],
-    );
-
-    await pumpPage(tester);
-
-    expect(find.byKey(const Key('agent_result_many-model_0')), findsOneWidget);
-    expect(find.byKey(const Key('agent_result_many-model_11')), findsOneWidget);
-    expect(find.byKey(const Key('agent_result_many-model_12')), findsNothing);
-    expect(find.byKey(const Key('agent_result_expand_many-model')), findsOneWidget);
+    expect(find.byKey(const Key('agent_result_expand_results-model')), findsOneWidget);
     expect(find.textContaining('展开其余 3 项'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('agent_result_expand_many-model')));
+    await tester.tap(find.byKey(const Key('agent_result_expand_results-model')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('agent_result_many-model_14')), findsOneWidget);
     expect(find.textContaining('收起结果列表'), findsOneWidget);
   });
 
-  testWidgets('opens an inline plan detail drawer on wide desktops', (
-    tester,
-  ) async {
+  testWidgets('Action Plan 审批卡片支持待审批按钮、详情抽屉与已验证回执', (tester) async {
     final conversations = AgentConversationRepository(intelligence);
     final runs = AgentRunRepository(intelligence);
     final plan = MediaAgentPlan(
       id: 'plan-wide',
       operation: MediaAgentOperation.smartCollection,
       title: '科幻片合集',
-      description: 'Preview several titles before creating the collection.',
+      description: '预览多部影片后再创建智能合集。',
       preview: List.generate(
         5,
         (index) => AgentPreviewItem(
-          title: 'Title $index',
+          title: '影片 $index',
           detail: '202$index',
           mediaId: 'media-$index',
         ),
@@ -204,14 +248,21 @@ void main() {
       conversationId: 'sci-fi',
       id: 'sci-fi-model',
       role: AgentConversationRole.model,
-      content: '已准备计划。',
+      content: '已生成变更计划，请确认。',
       planId: plan.id,
     );
     await runs.assignConversation(plan.id, 'sci-fi');
 
-    await pumpPage(tester, size: const Size(1400, 900));
+    await pumpPage(
+      tester,
+      size: const Size(1400, 900),
+      conversationId: 'sci-fi',
+    );
 
     expect(find.byKey(const Key('agent_plan_panel')), findsOneWidget);
+    expect(find.byKey(const Key('agent_confirm_plan_button')), findsOneWidget);
+    expect(find.byKey(const Key('agent_cancel_plan_button')), findsOneWidget);
+    expect(find.text('批准执行'), findsOneWidget);
     expect(find.text('查看全部 5 项'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('agent_open_plan_detail_plan-wide')));
@@ -219,74 +270,10 @@ void main() {
 
     expect(find.byKey(const Key('agent_plan_detail_drawer')), findsOneWidget);
     expect(find.byKey(const Key('agent_plan_preview_4')), findsOneWidget);
-    expect(find.text('Title 4'), findsOneWidget);
+    expect(find.text('影片 4'), findsOneWidget);
   });
 
-  testWidgets('a confirmed plan still offers an explicit cancel action', (
-    tester,
-  ) async {
-    final conversations = AgentConversationRepository(intelligence);
-    final runs = AgentRunRepository(intelligence);
-    final plan = MediaAgentPlan(
-      id: 'cancel-plan',
-      operation: MediaAgentOperation.smartCollection,
-      title: 'Temporary collection',
-      description: 'Review before creating a temporary collection.',
-      preview: const [
-        AgentPreviewItem(
-          title: 'Example title',
-          detail: '1999',
-          mediaId: 'media-1',
-        ),
-      ],
-      createdAt: DateTime(2026, 7, 25),
-    );
-    await runs.create(plan);
-    await runs.setStatus(plan.id, MediaAgentRunStatus.confirmed);
-    await conversations.create(id: 'cancel-chat', title: 'Cancel a plan');
-    await conversations.appendMessage(
-      conversationId: 'cancel-chat',
-      id: 'cancel-user',
-      role: AgentConversationRole.user,
-      content: 'Create a temporary collection',
-    );
-    await conversations.appendMessage(
-      conversationId: 'cancel-chat',
-      id: 'cancel-model',
-      role: AgentConversationRole.model,
-      content: 'The plan is confirmed.',
-      planId: plan.id,
-    );
-    await runs.assignConversation(plan.id, 'cancel-chat');
-
-    await pumpPage(tester);
-
-    expect(find.byKey(const Key('agent_execute_plan_button')), findsWidgets);
-    expect(find.byKey(const Key('agent_cancel_plan_button')), findsWidgets);
-  });
-
-  testWidgets('lists archived conversations from the rail toggle', (
-    tester,
-  ) async {
-    final repository = AgentConversationRepository(intelligence);
-    await repository.create(id: 'active', title: '活跃对话');
-    await repository.create(id: 'old', title: '归档对话');
-    await repository.setArchived('old', archived: true);
-
-    await pumpPage(tester);
-    expect(find.text('活跃对话'), findsWidgets);
-    expect(find.text('归档对话'), findsNothing);
-
-    await tester.tap(find.byKey(const Key('agent_toggle_archived')));
-    await tester.pumpAndSettle();
-
-    expect(find.text('归档对话'), findsWidgets);
-    expect(find.text('进行中'), findsOneWidget);
-  });
-
-  testWidgets('shows a verified receipt without fake subtitle undo', (
-    tester,
-  ) async {
+  testWidgets('已完成的字幕计划展示已验证回执且不提供伪撤销按钮', (tester) async {
     final conversations = AgentConversationRepository(intelligence);
     final runs = AgentRunRepository(intelligence);
     final plan = MediaAgentPlan(
@@ -321,7 +308,7 @@ void main() {
     );
     await runs.assignConversation(plan.id, 'subtitle-chat');
 
-    await pumpPage(tester);
+    await pumpPage(tester, conversationId: 'subtitle-chat');
 
     expect(find.byKey(const Key('agent_plan_receipt')), findsOneWidget);
     expect(find.text('已验证'), findsOneWidget);

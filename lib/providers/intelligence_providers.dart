@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../data/intelligence/agent_models.dart';
 import '../data/intelligence/agent_run_repository.dart';
 import '../data/intelligence/agent_conversation_repository.dart';
 import '../data/intelligence/ai_job_repository.dart';
@@ -15,6 +16,9 @@ import '../data/intelligence/smart_collection_repository.dart';
 import '../data/intelligence/watch_event_repository.dart';
 import '../data/models/media.dart';
 import '../providers/data_providers.dart';
+import '../services/intelligence/agent_loop.dart';
+import '../services/intelligence/agent_session_controller.dart';
+import '../services/intelligence/agent_tool_registry.dart';
 import '../services/intelligence/media_identity_service.dart';
 import '../services/intelligence/media_context_service.dart';
 import '../services/intelligence/media_agent_service.dart';
@@ -38,6 +42,11 @@ import '../services/intelligence/smart_skip_service.dart';
 import '../services/intelligence/subtitle_ingest_service.dart';
 import '../services/intelligence/transcript_service.dart';
 import '../services/metadata/tmdb_metadata_service.dart';
+
+export '../services/intelligence/agent_event.dart';
+export '../services/intelligence/agent_loop.dart';
+export '../services/intelligence/agent_session_controller.dart';
+export '../services/intelligence/agent_tool_registry.dart';
 
 AgentMetadataMatchCandidate? _selectAgentMetadataCandidate(
   Media media,
@@ -371,3 +380,58 @@ final agentConversationServiceProvider = Provider<AgentConversationService>((
     },
   );
 });
+
+/// Filmly Agent v2 正交工具注册表。
+final agentToolRegistryProvider = FutureProvider<AgentToolRegistry>((
+  ref,
+) async {
+  final service = await ref.watch(mediaAgentServiceProvider.future);
+  return AgentToolRegistry(
+    mediaRepository: ref.watch(mediaRepositoryProvider),
+    progressRepository: ref.watch(playbackProgressRepositoryProvider),
+    agentService: service,
+    personalMemory: ref.watch(personalMemoryServiceProvider),
+    semanticSearch: ref.watch(semanticSearchServiceProvider),
+    collections: ref.watch(smartCollectionRepositoryProvider),
+    intelligenceIndexer: ref.watch(libraryIntelligenceIndexerProvider),
+    mediaProbeService: ref.watch(mediaProbeServiceProvider),
+  );
+});
+
+/// Filmly Agent v2 统一 ReAct 运行时循环（在线共享 Apple 原生网络栈，离线走本地规则，统一 AgentEvent 流）。
+final agentLoopProvider = FutureProvider<AgentLoop>((ref) async {
+  final config = await ref.watch(configProvider.future);
+  final registry = await ref.watch(agentToolRegistryProvider.future);
+  return AgentLoop(
+    registry: registry,
+    geminiApiKey: config.geminiApiKey.trim(),
+    httpClient: ref.watch(tmdbHttpClientProvider),
+  );
+});
+
+final _agentSessionDependenciesProvider = Provider<AgentSessionDependencies>((
+  ref,
+) {
+  final configAsync = ref.watch(configProvider);
+  final apiKey = configAsync.asData?.value.geminiApiKey.trim() ?? '';
+  final hasApiKey = apiKey.isNotEmpty;
+  return AgentSessionDependencies(
+    conversations: ref.watch(agentConversationRepositoryProvider),
+    runs: ref.watch(agentRunRepositoryProvider),
+    resolveLoop: () => ref.read(agentLoopProvider.future),
+    resolveAgentService: () => ref.read(mediaAgentServiceProvider.future),
+    hasApiKey: hasApiKey,
+    modeLabel: hasApiKey ? 'Gemini 2.5 Flash' : '本地模式',
+  );
+});
+
+/// Filmly Agent 工作台会话与流式状态控制器。
+final agentSessionProvider =
+    NotifierProvider<AgentSessionNotifier, AgentSessionState>(
+      () => AgentSessionNotifier(_agentSessionDependenciesProvider),
+    );
+
+/// 按 planId 查询审批计划的最新运行状态。
+final agentPlanRunProvider = FutureProvider.family<MediaAgentRun?, String>(
+  (ref, planId) => ref.watch(agentRunRepositoryProvider).getById(planId),
+);

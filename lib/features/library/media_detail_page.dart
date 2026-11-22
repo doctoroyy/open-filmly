@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
@@ -29,6 +30,98 @@ import '../player/player_page.dart';
 /// Path context that works for both absolute filesystem paths and
 /// WebDAV/SMB style relative paths (`wd-downloads/...`).
 final _pathCtx = p.Context(style: p.Style.posix);
+
+/// 构造分集剧照的多级网络回退候选链（单集剧照 → 剧集横幅 → 剧集海报），自动去重。
+List<String> resolveEpisodeStillCandidates({
+  required String? stillUrl,
+  required Media show,
+}) {
+  final candidates = <String>[];
+  void add(String? url) {
+    final trimmed = url?.trim();
+    if (trimmed == null || trimmed.isEmpty) return;
+    if (!candidates.contains(trimmed)) {
+      candidates.add(trimmed);
+    }
+  }
+
+  add(FilmlyImageCache.networkUrl(stillUrl, size: TmdbImageSize.w500));
+  final rawBackdrop =
+      (show.backdropPath != null && show.backdropPath!.trim().isNotEmpty)
+      ? show.backdropPath
+      : _extractBackdropPathFromDetails(show.detailsJson);
+  add(FilmlyImageCache.networkUrl(rawBackdrop, size: TmdbImageSize.w780));
+  add(FilmlyImageCache.posterNetworkUrl(show.posterPath));
+  return candidates;
+}
+
+String? _extractBackdropPathFromDetails(String? detailsJson) {
+  if (detailsJson == null || detailsJson.isEmpty) return null;
+  try {
+    final decoded = jsonDecode(detailsJson);
+    if (decoded is Map<String, dynamic>) {
+      final raw = decoded['backdrop_path']?.toString().trim();
+      if (raw != null && raw.isNotEmpty && raw != 'null') {
+        return raw;
+      }
+    }
+  } catch (_) {
+    // 忽略非 JSON details。
+  }
+  return null;
+}
+
+/// 支持多级 URL 回退与本地文件回退的统一网络图片组件，避免单集剧照缺失或失败时出现坏图。
+class _FallbackNetworkImage extends StatelessWidget {
+  const _FallbackNetworkImage({
+    required this.candidates,
+    required this.memCacheWidth,
+    required this.fallbackBuilder,
+    this.localFallbackPath,
+    this.alignment = Alignment.center,
+  });
+
+  final List<String> candidates;
+  final int memCacheWidth;
+  final WidgetBuilder fallbackBuilder;
+  final String? localFallbackPath;
+  final Alignment alignment;
+
+  @override
+  Widget build(BuildContext context) {
+    return _buildAt(context, 0);
+  }
+
+  Widget _buildAt(BuildContext context, int index) {
+    if (index < candidates.length) {
+      return FilmlyNetworkImage(
+        imageUrl: candidates[index],
+        fit: BoxFit.cover,
+        alignment: alignment,
+        memCacheWidth: memCacheWidth,
+        placeholder: (_, _) => fallbackBuilder(context),
+        errorWidget: (_, _, _) => _buildAt(context, index + 1),
+      );
+    }
+    final localPath = localFallbackPath?.trim();
+    if (localPath != null &&
+        localPath.isNotEmpty &&
+        FilmlyImageCache.networkUrl(localPath) == null) {
+      final file = File(localPath);
+      if (file.existsSync()) {
+        return Image.file(
+          file,
+          fit: BoxFit.cover,
+          alignment: alignment,
+          cacheWidth: memCacheWidth,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => fallbackBuilder(context),
+        );
+      }
+    }
+    return fallbackBuilder(context);
+  }
+}
 
 /// Media detail route for a single library item.
 class MediaDetailPage extends ConsumerWidget {
@@ -955,16 +1048,16 @@ class _EpisodeCardState extends ConsumerState<_EpisodeCard> {
   }
 
   Widget _still(String? url) {
-    if (url != null && url.isNotEmpty) {
-      return FilmlyNetworkImage(
-        imageUrl: url,
-        fit: BoxFit.cover,
-        memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
-        placeholder: (_, _) => _stillPlaceholder(),
-        errorWidget: (_, _, _) => _stillPlaceholder(),
-      );
-    }
-    return _stillPlaceholder();
+    final candidates = resolveEpisodeStillCandidates(
+      stillUrl: url,
+      show: widget.show,
+    );
+    return _FallbackNetworkImage(
+      candidates: candidates,
+      localFallbackPath: widget.show.posterPath,
+      memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
+      fallbackBuilder: (_) => _stillPlaceholder(),
+    );
   }
 
   Widget _stillPlaceholder() {
@@ -1136,6 +1229,16 @@ class _EpisodeDetailsSheet extends ConsumerWidget {
     String? overview,
     Widget? child,
   }) {
+    final stillCandidates = resolveEpisodeStillCandidates(
+      stillUrl: still,
+      show: show,
+    );
+    final hasLocalFallback =
+        show.posterPath != null &&
+        show.posterPath!.trim().isNotEmpty &&
+        FilmlyImageCache.networkUrl(show.posterPath) == null &&
+        File(show.posterPath!.trim()).existsSync();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -1149,18 +1252,25 @@ class _EpisodeDetailsSheet extends ConsumerWidget {
             letterSpacing: -0.3,
           ),
         ),
-        if (still != null && still.isNotEmpty) ...[
+        if (stillCandidates.isNotEmpty || hasLocalFallback) ...[
           const SizedBox(height: 14),
           ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: AspectRatio(
               aspectRatio: 16 / 9,
-              child: FilmlyNetworkImage(
-                imageUrl: still,
-                fit: BoxFit.cover,
+              child: _FallbackNetworkImage(
+                candidates: stillCandidates,
+                localFallbackPath: show.posterPath,
                 memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
-                errorWidget: (_, _, _) =>
-                    Container(color: Colors.white.withValues(alpha: 0.05)),
+                fallbackBuilder: (_) => Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFDDE2E7), Color(0xFFEEF1F3)],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1649,20 +1759,25 @@ class _CoverWithIntro extends StatelessWidget {
     }
 
     // 若没有独立 backdrop 而回退到 poster，则直接复用列表页已缓存的 w500 URL 与解码档位，实现零等待秒开。
-    final url = hasDistinctBackdrop
+    final primaryUrl = hasDistinctBackdrop
         ? FilmlyImageCache.networkUrl(path, size: TmdbImageSize.w1280)
         : FilmlyImageCache.posterNetworkUrl(path);
-    if (url == null) return _placeholder();
+    final fallbackPosterUrl = hasDistinctBackdrop
+        ? FilmlyImageCache.posterNetworkUrl(poster)
+        : null;
+    final candidates = <String>[
+      ?primaryUrl,
+      if (fallbackPosterUrl != null && fallbackPosterUrl != primaryUrl)
+        fallbackPosterUrl,
+    ];
+    if (candidates.isEmpty) return _placeholder();
 
-    return FilmlyNetworkImage(
-      imageUrl: url,
-      fit: BoxFit.cover,
+    return _FallbackNetworkImage(
+      candidates: candidates,
+      localFallbackPath: poster,
       alignment: Alignment.topCenter,
-      width: double.infinity,
-      height: double.infinity,
       memCacheWidth: targetCacheWidth,
-      placeholder: (_, _) => _placeholder(),
-      errorWidget: (_, _, _) => _placeholder(),
+      fallbackBuilder: (_) => _placeholder(),
     );
   }
 
@@ -2333,65 +2448,53 @@ class _CastRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final castAsync = ref.watch(castProvider(mediaId));
+    final media = ref.watch(mediaByIdProvider(mediaId)).asData?.value;
+    final config = ref.watch(configProvider).asData?.value;
 
     if (castAsync.hasError && !castAsync.hasValue) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 28),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '相关演员',
-              style: TextStyle(
-                color: FilmlyPalette.textPrimary,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.3,
-              ),
-            ),
-            const SizedBox(height: 12),
-            FilmlyTapScale(
-              key: const Key('detail_cast_retry_button'),
-              onTap: () => ref.invalidate(castProvider(mediaId)),
-              pressedScale: 0.98,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
-                ),
-                decoration: BoxDecoration(
-                  color: FilmlyPalette.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: FilmlyPalette.divider),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.refresh_rounded,
-                      size: 16,
-                      color: FilmlyPalette.accent,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      '演员信息加载失败 · 重试',
-                      style: TextStyle(
-                        color: FilmlyPalette.textSecondary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+      final error = castAsync.error;
+      final kind = error is TmdbCreditsFetchException
+          ? error.kind
+          : TmdbCreditsErrorKind.httpError;
+      final isConfigIssue =
+          kind == TmdbCreditsErrorKind.invalidApiKey ||
+          kind == TmdbCreditsErrorKind.missingApiKey;
+      final message = switch (kind) {
+        TmdbCreditsErrorKind.timeout => '连接 TMDB 超时 · 重试',
+        TmdbCreditsErrorKind.network => '网络请求失败 · 重试',
+        TmdbCreditsErrorKind.invalidApiKey => 'TMDB Key 无效 · 去设置',
+        TmdbCreditsErrorKind.missingApiKey => '配置 TMDB Key 查看演员 · 去设置',
+        TmdbCreditsErrorKind.httpError => '演员信息加载失败 · 重试',
+      };
+      return _statusBanner(
+        buttonKey: isConfigIssue
+            ? const Key('detail_cast_config_button')
+            : const Key('detail_cast_retry_button'),
+        icon: isConfigIssue ? Icons.settings_rounded : Icons.refresh_rounded,
+        label: message,
+        onTap: isConfigIssue
+            ? () => context.push('/config')
+            : () => ref.invalidate(castProvider(mediaId)),
       );
     }
 
     final cast = castAsync.asData?.value ?? const [];
-    if (cast.isEmpty) return const SizedBox.shrink();
+    if (cast.isEmpty) {
+      final needsApiKey =
+          !castAsync.isLoading &&
+          media?.tmdbId != null &&
+          config != null &&
+          config.tmdbApiKey.trim().isEmpty;
+      if (needsApiKey) {
+        return _statusBanner(
+          buttonKey: const Key('detail_cast_config_button'),
+          icon: Icons.vpn_key_rounded,
+          label: '配置 TMDB Key 查看演员 · 去设置',
+          onTap: () => context.push('/config'),
+        );
+      }
+      return const SizedBox.shrink();
+    }
 
     final textScale = MediaQuery.textScalerOf(
       context,
@@ -2484,6 +2587,63 @@ class _CastRow extends ConsumerWidget {
                   ),
                 );
               },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusBanner({
+    required Key buttonKey,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '相关演员',
+            style: TextStyle(
+              color: FilmlyPalette.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.3,
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilmlyTapScale(
+            key: buttonKey,
+            onTap: onTap,
+            pressedScale: 0.98,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 11,
+              ),
+              decoration: BoxDecoration(
+                color: FilmlyPalette.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: FilmlyPalette.divider),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 16, color: FilmlyPalette.accent),
+                  const SizedBox(width: 8),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: FilmlyPalette.textSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -2669,6 +2829,7 @@ class _ReMatchDialogState extends ConsumerState<_ReMatchDialog> {
           // 重新拉取状态以驱动界面刷新
           ref.invalidate(mediaByIdProvider(widget.media.id));
           ref.invalidate(episodesByShowProvider(widget.media.id));
+          ref.invalidate(seasonEpisodesProvider);
           ref.invalidate(castProvider(widget.media.id));
           invalidateLibraryViews(ref);
 

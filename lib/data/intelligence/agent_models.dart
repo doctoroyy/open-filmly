@@ -321,6 +321,7 @@ class AgentResultItem {
     this.subtitle = '',
     this.category = '',
     this.evidence = AgentResultEvidence.info,
+    this.posterPath,
     this.startMs,
     this.endMs,
   });
@@ -331,6 +332,7 @@ class AgentResultItem {
   final String subtitle;
   final String category;
   final AgentResultEvidence evidence;
+  final String? posterPath;
   final int? startMs;
   final int? endMs;
 
@@ -343,6 +345,7 @@ class AgentResultItem {
     if (subtitle.isNotEmpty) 'subtitle': subtitle,
     if (category.isNotEmpty) 'category': category,
     if (evidence != AgentResultEvidence.info) 'evidence': evidence.name,
+    if (posterPath != null && posterPath!.isNotEmpty) 'posterPath': posterPath,
     if (startMs != null) 'startMs': startMs,
     if (endMs != null) 'endMs': endMs,
   };
@@ -357,6 +360,7 @@ class AgentResultItem {
       evidence: AgentResultEvidence.fromName(
         json['evidence']?.toString() ?? '',
       ),
+      posterPath: json['posterPath']?.toString(),
       startMs: _jsonInt(json['startMs']),
       endMs: _jsonInt(json['endMs']),
     );
@@ -369,6 +373,94 @@ class AgentResultItem {
   }
 }
 
+/// 单次工具调用的结构化执行轨迹，用于 UI 折叠步骤条与会话持久化。
+class AgentToolTrace {
+  const AgentToolTrace({
+    required this.callId,
+    required this.toolName,
+    required this.displayName,
+    this.arguments = const {},
+    this.isRunning = false,
+    this.success = true,
+    this.summary = '',
+    this.durationMs = 0,
+    this.output,
+  });
+
+  final String callId;
+  final String toolName;
+  final String displayName;
+  final Map<String, dynamic> arguments;
+  final bool isRunning;
+  final bool success;
+  final String summary;
+  final int durationMs;
+  final Map<String, dynamic>? output;
+
+  AgentToolTrace copyWith({
+    String? callId,
+    String? toolName,
+    String? displayName,
+    Map<String, dynamic>? arguments,
+    bool? isRunning,
+    bool? success,
+    String? summary,
+    int? durationMs,
+    Map<String, dynamic>? output,
+  }) {
+    return AgentToolTrace(
+      callId: callId ?? this.callId,
+      toolName: toolName ?? this.toolName,
+      displayName: displayName ?? this.displayName,
+      arguments: arguments ?? this.arguments,
+      isRunning: isRunning ?? this.isRunning,
+      success: success ?? this.success,
+      summary: summary ?? this.summary,
+      durationMs: durationMs ?? this.durationMs,
+      output: output ?? this.output,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'callId': callId,
+    'toolName': toolName,
+    'displayName': displayName,
+    if (arguments.isNotEmpty) 'arguments': arguments,
+    'success': success,
+    if (summary.isNotEmpty) 'summary': summary,
+    'durationMs': durationMs,
+    if (output != null && output!.isNotEmpty) 'output': output,
+  };
+
+  factory AgentToolTrace.fromJson(Map<String, dynamic> json) {
+    final rawArgs = json['arguments'];
+    final rawOutput = json['output'];
+    final duration = json['durationMs'];
+    return AgentToolTrace(
+      callId: json['callId']?.toString() ?? '',
+      toolName: json['toolName']?.toString() ?? '',
+      displayName:
+          json['displayName']?.toString() ??
+          json['toolName']?.toString() ??
+          '',
+      arguments: rawArgs is Map
+          ? rawArgs.map((key, value) => MapEntry(key.toString(), value))
+          : const {},
+      isRunning: false,
+      success: json['success'] != false,
+      summary: json['summary']?.toString() ?? '',
+      durationMs: duration is int
+          ? duration
+          : (duration is num
+                ? duration.toInt()
+                : int.tryParse(duration?.toString() ?? '') ?? 0),
+      output: rawOutput is Map
+          ? rawOutput.map((key, value) => MapEntry(key.toString(), value))
+          : null,
+    );
+  }
+}
+
 class AgentConversationMessage {
   const AgentConversationMessage({
     required this.id,
@@ -377,6 +469,7 @@ class AgentConversationMessage {
     required this.role,
     required this.content,
     this.toolsUsed = const [],
+    this.toolTraces = const [],
     this.resultItems = const [],
     this.planId,
     required this.status,
@@ -389,6 +482,7 @@ class AgentConversationMessage {
   final AgentConversationRole role;
   final String content;
   final List<String> toolsUsed;
+  final List<AgentToolTrace> toolTraces;
   final List<AgentResultItem> resultItems;
   final String? planId;
   final AgentConversationMessageStatus status;

@@ -261,8 +261,6 @@ class _AppShellState extends ConsumerState<AppShell> {
 
               final favoritesSelected = location.startsWith('/favorites');
               final sourcesSelected = location.startsWith('/sources');
-              final memorySelected = location.startsWith('/memory');
-              final intelligenceSelected = location.startsWith('/intelligence');
               final agentSelected = location.startsWith('/agent');
 
               return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -283,14 +281,9 @@ class _AppShellState extends ConsumerState<AppShell> {
                                 onTapSettings: () => context.go('/config'),
                                 onTapFavorites: () => context.go('/favorites'),
                                 onTapSources: () => context.go('/sources'),
-                                onTapMemory: () => context.go('/memory'),
-                                onTapIntelligence: () =>
-                                    context.go('/intelligence'),
                                 onTapAgent: () => context.go('/agent'),
                                 favoritesSelected: favoritesSelected,
                                 sourcesSelected: sourcesSelected,
-                                memorySelected: memorySelected,
-                                intelligenceSelected: intelligenceSelected,
                                 agentSelected: agentSelected,
                               ),
                               const VerticalDivider(
@@ -458,13 +451,9 @@ class _Sidebar extends StatelessWidget {
     required this.onTapSettings,
     required this.onTapFavorites,
     required this.onTapSources,
-    required this.onTapMemory,
-    required this.onTapIntelligence,
     required this.onTapAgent,
     required this.favoritesSelected,
     required this.sourcesSelected,
-    required this.memorySelected,
-    required this.intelligenceSelected,
     required this.agentSelected,
   });
 
@@ -472,15 +461,11 @@ class _Sidebar extends StatelessWidget {
   final bool settingsSelected;
   final bool favoritesSelected;
   final bool sourcesSelected;
-  final bool memorySelected;
-  final bool intelligenceSelected;
   final bool agentSelected;
   final ValueChanged<int> onTapItem;
   final VoidCallback onTapSettings;
   final VoidCallback onTapFavorites;
   final VoidCallback onTapSources;
-  final VoidCallback onTapMemory;
-  final VoidCallback onTapIntelligence;
   final VoidCallback onTapAgent;
 
   @override
@@ -587,8 +572,6 @@ class _Sidebar extends StatelessWidget {
                           !settingsSelected &&
                           !favoritesSelected &&
                           !sourcesSelected &&
-                          !memorySelected &&
-                          !intelligenceSelected &&
                           !agentSelected,
                       onTap: () => onTapItem(i),
                     );
@@ -597,11 +580,21 @@ class _Sidebar extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               const Divider(height: 1, color: FilmlyPalette.divider),
+              const SizedBox(height: 8),
+              // 统一 AI 入口：收敛为单一「Filmly Agent」导航项，避免底栏堆砌多个 AI 图标。
+              _SidebarItem(
+                key: const Key('sidebar_/agent'),
+                icon: Icons.auto_awesome_outlined,
+                label: 'Filmly Agent',
+                selected: agentSelected,
+                onTap: onTapAgent,
+              ),
+              const SizedBox(height: 8),
+              const Divider(height: 1, color: FilmlyPalette.divider),
               const SizedBox(height: 10),
-              // Quick actions only — no fake account row (no user system yet).
-              // Keep the row compact: six 26px targets must fit the 212px rail.
+              // 底部快捷图标仅保留核心非 AI 工具：收藏、来源、设置。
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -611,27 +604,6 @@ class _Sidebar extends StatelessWidget {
                       selected: favoritesSelected,
                       tooltip: '收藏',
                       onTap: onTapFavorites,
-                    ),
-                    _SidebarIconButton(
-                      key: const Key('sidebar_/memory'),
-                      icon: Icons.auto_awesome_rounded,
-                      selected: memorySelected,
-                      tooltip: '观看记忆',
-                      onTap: onTapMemory,
-                    ),
-                    _SidebarIconButton(
-                      key: const Key('sidebar_/intelligence'),
-                      icon: Icons.hub_outlined,
-                      selected: intelligenceSelected,
-                      tooltip: 'Media Intelligence',
-                      onTap: onTapIntelligence,
-                    ),
-                    _SidebarIconButton(
-                      key: const Key('sidebar_/agent'),
-                      icon: Icons.smart_toy_outlined,
-                      selected: agentSelected,
-                      tooltip: 'Media Agent',
-                      onTap: onTapAgent,
                     ),
                     _SidebarIconButton(
                       key: const Key('sidebar_/sources'),
@@ -710,12 +682,16 @@ class _SidebarItemState extends State<_SidebarItem> {
               children: [
                 Icon(widget.icon, size: 17, color: fg),
                 const SizedBox(width: 10),
-                Text(
-                  widget.label,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
+                Expanded(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],

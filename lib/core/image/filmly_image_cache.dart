@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import '../network/filmly_http_client.dart';
+
 /// 海报、剧照与演员头像的长效磁盘与内存缓存辅助工具。
 ///
 /// 默认 [DefaultCacheManager] 仅保存约 200 个对象 30 天，对于媒体库远远不够；
@@ -12,6 +14,33 @@ class FilmlyImageCache {
   FilmlyImageCache._();
 
   static const key = 'openFilmlyImageCache';
+
+  /// 官方 TMDB 图片默认基址。
+  static const String defaultTmdbImageBaseUrl = 'https://image.tmdb.org/t/p';
+
+  static String? _customImageBaseUrl;
+
+  /// 当前生效的 TMDB 图片基址（留空时回退官方域名）。
+  static String get imageBaseUrl =>
+      _customImageBaseUrl ?? defaultTmdbImageBaseUrl;
+
+  /// 归一化校验用户输入的 TMDB 图片镜像基址；为空或不合法时返回 `null`。
+  static String? normalizeImageBaseUrl(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  /// 配置全局 TMDB 图片镜像基址（传入空值或非法 URL 时恢复官方默认域名）。
+  static void configureImageBaseUrl(String? url) {
+    _customImageBaseUrl = normalizeImageBaseUrl(url);
+  }
 
   /// 内存解码宽度固定分档（物理像素 px）。
   ///
@@ -46,13 +75,17 @@ class FilmlyImageCache {
         stalePeriod: const Duration(days: 365),
         maxNrOfCacheObjects: 8000,
         repo: JsonCacheInfoRepository(databaseName: key),
-        fileService: HttpFileService(),
+        fileService: HttpFileService(httpClient: createFilmlyHttpClient()),
       ),
     );
   }
 
   /// 将存储的海报/背景路径（完整 URL、本地文件路径或 TMDB 相对路径 `/abc.jpg`）
   /// 解析为网络 URL；若为本地路径或空字符串则返回 `null`。
+  ///
+  /// 当配置了自定义 TMDB 图片镜像基址时：
+  /// - TMDB 相对路径 `/abc.jpg` 会直接拼接到自定义镜像基址；
+  /// - 历史库中已保存的 `https://image.tmdb.org/t/p/...` 也会自动重写到自定义镜像基址。
   static String? networkUrl(
     String? path, {
     TmdbImageSize size = TmdbImageSize.w500,
@@ -60,12 +93,30 @@ class FilmlyImageCache {
     final value = path?.trim() ?? '';
     if (value.isEmpty) return null;
     if (value.startsWith('http://') || value.startsWith('https://')) {
-      return value;
+      return _rewriteTmdbImageUrlIfNeeded(value);
     }
-    if (value.startsWith('/')) {
-      return 'https://image.tmdb.org/t/p/${size.pathSegment}$value';
+    // 仅将单段 TMDB 相对路径（如 `/abc123.jpg`）视为远程路径；
+    // 含多段斜杠的绝对路径（如 `/Users/.../poster.jpg`）属于本地文件，返回 null。
+    if (value.startsWith('/') &&
+        value.length > 1 &&
+        !value.substring(1).contains('/')) {
+      return '$imageBaseUrl/${size.pathSegment}$value';
     }
     return null;
+  }
+
+  static String _rewriteTmdbImageUrlIfNeeded(String url) {
+    final custom = _customImageBaseUrl;
+    if (custom == null) return url;
+    const httpsPrefix = 'https://image.tmdb.org/t/p';
+    const httpPrefix = 'http://image.tmdb.org/t/p';
+    if (url.startsWith('$httpsPrefix/')) {
+      return '$custom${url.substring(httpsPrefix.length)}';
+    }
+    if (url.startsWith('$httpPrefix/')) {
+      return '$custom${url.substring(httpPrefix.length)}';
+    }
+    return url;
   }
 
   /// 列表海报与详情小海报统一复用的网络 URL（固定使用 [TmdbImageSize.w500]）。
