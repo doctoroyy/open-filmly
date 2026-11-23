@@ -576,20 +576,14 @@ class _AiProviderSettingsPageState
     final isConfigured = persistedLlm.isProviderConfigured(preset.id);
 
     return Material(
-      color: selected ? FilmlyPalette.accentSoft : FilmlyPalette.background,
+      color: selected ? FilmlyPalette.primary : FilmlyPalette.background,
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         key: Key('ai_provider_item_${preset.id}'),
         borderRadius: BorderRadius.circular(10),
         onTap: () => _selectProvider(preset.id),
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected ? FilmlyPalette.accent : FilmlyPalette.divider,
-            ),
-          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -599,9 +593,11 @@ class _AiProviderSettingsPageState
                   height: 6,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: isActive
-                        ? FilmlyPalette.accent
-                        : const Color(0xFF34C759),
+                    color: selected
+                        ? (isActive ? Colors.white : const Color(0xFF34C759))
+                        : (isActive
+                              ? FilmlyPalette.accent
+                              : const Color(0xFF34C759)),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -609,19 +605,19 @@ class _AiProviderSettingsPageState
               Text(
                 preset.displayName,
                 style: TextStyle(
-                  color: selected
-                      ? FilmlyPalette.accent
-                      : FilmlyPalette.textPrimary,
+                  color: selected ? Colors.white : FilmlyPalette.textPrimary,
                   fontSize: 12.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 ),
               ),
               if (isActive) ...[
                 const SizedBox(width: 5),
-                const Text(
+                Text(
                   '当前',
                   style: TextStyle(
-                    color: FilmlyPalette.accent,
+                    color: selected
+                        ? Colors.white.withValues(alpha: 0.85)
+                        : FilmlyPalette.accent,
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -713,7 +709,6 @@ class _AiProviderSettingsPageState
               decoration: BoxDecoration(
                 color: FilmlyPalette.background,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: FilmlyPalette.divider),
               ),
               child: const Row(
                 children: [
@@ -902,7 +897,7 @@ class _AiProviderSettingsPageState
     final (bg, border, fg, icon) = switch (_testPhase) {
       _ConnectionTestPhase.testing => (
         FilmlyPalette.background,
-        FilmlyPalette.divider,
+        FilmlyPalette.borderSubtle,
         FilmlyPalette.textSecondary,
         null,
       ),
@@ -920,7 +915,7 @@ class _AiProviderSettingsPageState
       ),
       _ConnectionTestPhase.idle => (
         FilmlyPalette.background,
-        FilmlyPalette.divider,
+        FilmlyPalette.borderSubtle,
         FilmlyPalette.textSecondary,
         null,
       ),
@@ -932,7 +927,10 @@ class _AiProviderSettingsPageState
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: border),
+        border: Border.all(
+          color: border,
+          width: FilmlyPalette.cardBorderWidth,
+        ),
       ),
       child: Row(
         children: [
@@ -1019,7 +1017,6 @@ class _AiProviderSettingsPageState
       decoration: BoxDecoration(
         color: FilmlyPalette.background,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: FilmlyPalette.divider),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
       child: TextField(
@@ -1111,14 +1108,8 @@ class _ModelQuickChip extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected ? FilmlyPalette.accent : FilmlyPalette.divider,
-            ),
-          ),
           child: Text(
             label,
             style: TextStyle(

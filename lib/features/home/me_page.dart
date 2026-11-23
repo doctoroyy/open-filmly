@@ -90,12 +90,7 @@ class MePage extends ConsumerWidget {
           // 品牌与实时媒体库统计卡片
           Container(
             padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: FilmlyPalette.divider),
-              boxShadow: FilmlyPalette.cardShadow,
-            ),
+            decoration: FilmlyPalette.groupedCardDecoration(radius: 18),
             child: Column(
               children: [
                 Row(
@@ -145,7 +140,11 @@ class MePage extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
-                const Divider(height: 1, color: FilmlyPalette.divider),
+                const Divider(
+                  height: 1,
+                  thickness: 0.5,
+                  color: FilmlyPalette.divider,
+                ),
                 const SizedBox(height: 14),
                 Row(
                   children: [
@@ -204,11 +203,6 @@ class MePage extends ConsumerWidget {
                         ? FilmlyPalette.accentSoft
                         : FilmlyPalette.surface,
                     borderRadius: BorderRadius.circular(5),
-                    border: Border.all(
-                      color: proEntitlement.isUnlocked
-                          ? FilmlyPalette.accent.withValues(alpha: 0.25)
-                          : FilmlyPalette.divider,
-                    ),
                   ),
                   child: Text(
                     'PRO',
@@ -335,6 +329,7 @@ class MePage extends ConsumerWidget {
         separated.add(
           const Divider(
             height: 1,
+            thickness: 0.5,
             indent: 58,
             endIndent: 16,
             color: FilmlyPalette.divider,
@@ -344,12 +339,7 @@ class MePage extends ConsumerWidget {
       separated.add(children[i]);
     }
     return Container(
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: FilmlyPalette.divider),
-        boxShadow: FilmlyPalette.cardShadow,
-      ),
+      decoration: FilmlyPalette.groupedCardDecoration(radius: 16),
       child: Column(children: separated),
     );
   }

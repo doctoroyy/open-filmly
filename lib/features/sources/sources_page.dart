@@ -367,12 +367,7 @@ class _ResourceGroup extends StatelessWidget {
           ),
         ),
         Container(
-          decoration: BoxDecoration(
-            color: FilmlyPalette.card,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: FilmlyPalette.divider),
-            boxShadow: FilmlyPalette.cardShadow,
-          ),
+          decoration: FilmlyPalette.groupedCardDecoration(radius: 16),
           child: Column(children: _withDividers(children)),
         ),
       ],
@@ -383,7 +378,15 @@ class _ResourceGroup extends StatelessWidget {
     final result = <Widget>[];
     for (var i = 0; i < children.length; i++) {
       if (i > 0) {
-        result.add(const Divider(height: 1, indent: 76, endIndent: 16));
+        result.add(
+          const Divider(
+            height: 1,
+            thickness: 0.5,
+            indent: 76,
+            endIndent: 16,
+            color: FilmlyPalette.divider,
+          ),
+        );
       }
       result.add(children[i]);
     }
@@ -503,33 +506,42 @@ class _AddSourcePrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    return FilmlyTapScale(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
+      pressedScale: 0.98,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-        decoration: BoxDecoration(
-          color: FilmlyPalette.accent.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: FilmlyPalette.accent.withValues(alpha: 0.18),
-          ),
-        ),
-        child: const Row(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        decoration: FilmlyPalette.groupedCardDecoration(radius: 16),
+        child: Row(
           children: [
-            Icon(Icons.add_circle_outline_rounded, color: FilmlyPalette.accent),
-            SizedBox(width: 12),
-            Expanded(
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: FilmlyPalette.accentSoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.add_rounded,
+                color: FilmlyPalette.accent,
+                size: 21,
+              ),
+            ),
+            const SizedBox(width: 14),
+            const Expanded(
               child: Text(
                 '添加新的文件源',
                 style: TextStyle(
                   color: FilmlyPalette.accent,
-                  fontSize: 15,
+                  fontSize: 15.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-            Icon(Icons.chevron_right_rounded, color: FilmlyPalette.accent),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: FilmlyPalette.textMuted,
+            ),
           ],
         ),
       ),

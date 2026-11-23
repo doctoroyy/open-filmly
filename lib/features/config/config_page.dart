@@ -764,7 +764,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             decoration: BoxDecoration(
               color: FilmlyPalette.background,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: FilmlyPalette.divider),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
             child: TextField(

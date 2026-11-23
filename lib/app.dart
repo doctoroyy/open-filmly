@@ -43,7 +43,12 @@ class OpenFilmlyApp extends StatelessWidget {
             ? VisualDensity.compact
             : VisualDensity.standard,
         dividerColor: FilmlyPalette.divider,
-        shadowColor: Colors.black.withValues(alpha: 0.10),
+        dividerTheme: const DividerThemeData(
+          color: FilmlyPalette.divider,
+          thickness: 0.5,
+          space: 1,
+        ),
+        shadowColor: Colors.black.withValues(alpha: 0.08),
         textSelectionTheme: const TextSelectionThemeData(
           cursorColor: FilmlyPalette.accent,
           selectionColor: Color(0x332F6BFF),

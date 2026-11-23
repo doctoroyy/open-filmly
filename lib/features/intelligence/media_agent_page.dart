@@ -639,7 +639,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   ),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: FilmlyPalette.divider),
+                    border: Border.all(
+                      color: FilmlyPalette.borderSubtle,
+                      width: FilmlyPalette.cardBorderWidth,
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1344,7 +1347,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             decoration: BoxDecoration(
               color: FilmlyPalette.card,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFF3C6C0)),
+              border: Border.all(
+                color: const Color(0xFFF3C6C0),
+                width: FilmlyPalette.cardBorderWidth,
+              ),
               boxShadow: FilmlyPalette.cardShadow,
             ),
             child: Column(
@@ -1438,7 +1444,12 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
         borderRadius: isSheet
             ? const BorderRadius.vertical(top: Radius.circular(22))
             : BorderRadius.circular(20),
-        border: Border.all(color: FilmlyPalette.divider),
+        border: isSheet
+            ? null
+            : Border.all(
+                color: FilmlyPalette.borderSubtle,
+                width: FilmlyPalette.cardBorderWidth,
+              ),
         boxShadow: FilmlyPalette.cardShadow,
       ),
       padding: EdgeInsets.fromLTRB(18, isSheet ? 10 : 18, 18, 16),
@@ -1495,7 +1506,6 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
               decoration: BoxDecoration(
                 color: FilmlyPalette.background,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: FilmlyPalette.divider),
               ),
               child: const Text(
                 '当前还没有已配置凭证的模型服务商。请先前往 AI 服务配置页填入 API Key 或连接本地 Ollama。',
@@ -1532,11 +1542,12 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                           ? FilmlyPalette.accentSoft
                           : FilmlyPalette.background,
                       borderRadius: BorderRadius.circular(13),
-                      border: Border.all(
-                        color: active
-                            ? FilmlyPalette.accent
-                            : FilmlyPalette.divider,
-                      ),
+                      border: active
+                          ? Border.all(
+                              color: FilmlyPalette.accent,
+                              width: FilmlyPalette.cardBorderWidth,
+                            )
+                          : null,
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1663,14 +1674,8 @@ class _SwitcherModelChip extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected ? FilmlyPalette.accent : FilmlyPalette.divider,
-            ),
-          ),
           child: Text(
             label,
             style: TextStyle(
@@ -1700,17 +1705,13 @@ class _ErrorActionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: primary ? FilmlyPalette.accent : FilmlyPalette.background,
+      color: primary ? FilmlyPalette.primary : FilmlyPalette.background,
       borderRadius: BorderRadius.circular(9),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(9),
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(9),
-            border: primary ? null : Border.all(color: FilmlyPalette.divider),
-          ),
           child: Text(
             label,
             style: TextStyle(
@@ -1733,24 +1734,23 @@ class _SuggestionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: FilmlyPalette.card,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
+    return DecoratedBox(
+      decoration: FilmlyPalette.groupedCardDecoration(radius: 999),
+      child: Material(
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(999),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: FilmlyPalette.divider),
-          ),
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: FilmlyPalette.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
         ),

@@ -31,12 +31,7 @@ class AgentSlashMenu extends StatelessWidget {
     return Container(
       key: const Key('agent_slash_menu'),
       margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: FilmlyPalette.divider),
-        boxShadow: FilmlyPalette.cardShadow,
-      ),
+      decoration: FilmlyPalette.floatingSurfaceDecoration(radius: 14),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Column(
@@ -46,7 +41,7 @@ class AgentSlashMenu extends StatelessWidget {
               if (i > 0)
                 const Divider(
                   height: 1,
-                  thickness: 1,
+                  thickness: 0.5,
                   indent: 14,
                   endIndent: 14,
                   color: FilmlyPalette.divider,

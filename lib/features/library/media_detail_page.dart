@@ -1591,7 +1591,6 @@ class _ActionIconButton extends StatelessWidget {
           decoration: BoxDecoration(
             color: FilmlyPalette.card,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: FilmlyPalette.divider),
             boxShadow: FilmlyPalette.cardShadow,
           ),
           child: Icon(icon, color: tint ?? FilmlyPalette.textPrimary, size: 21),
@@ -2173,9 +2172,8 @@ class _DetailIntro extends StatelessWidget {
       decoration: BoxDecoration(
         color: filled
             ? FilmlyPalette.primary.withValues(alpha: enabled ? 1 : 0.45)
-            : FilmlyPalette.card,
+            : FilmlyPalette.surface,
         borderRadius: BorderRadius.circular(large ? 14 : 10),
-        border: filled ? null : Border.all(color: FilmlyPalette.divider),
         boxShadow: filled
             ? [
                 BoxShadow(
@@ -2636,7 +2634,6 @@ class _CastRow extends ConsumerWidget {
               decoration: BoxDecoration(
                 color: FilmlyPalette.surface,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: FilmlyPalette.divider),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2970,7 +2967,6 @@ class _ReMatchDialogState extends ConsumerState<_ReMatchDialog> {
                       decoration: BoxDecoration(
                         color: FilmlyPalette.surface,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: FilmlyPalette.divider),
                       ),
                       child: Row(
                         children: [
@@ -3149,9 +3145,6 @@ class _ReMatchDialogState extends ConsumerState<_ReMatchDialog> {
               ? FilmlyPalette.accent.withValues(alpha: 0.12)
               : FilmlyPalette.surface,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? FilmlyPalette.accent : FilmlyPalette.divider,
-          ),
         ),
         child: Center(
           child: Text(
@@ -3207,9 +3200,12 @@ class _ResultCardState extends State<_ResultCard> {
                 ? FilmlyPalette.surfaceStrong
                 : FilmlyPalette.surface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: _hovered ? FilmlyPalette.accent : FilmlyPalette.divider,
-            ),
+            border: _hovered
+                ? Border.all(
+                    color: FilmlyPalette.accent.withValues(alpha: 0.5),
+                    width: 1,
+                  )
+                : null,
             boxShadow: _hovered
                 ? [
                     const BoxShadow(

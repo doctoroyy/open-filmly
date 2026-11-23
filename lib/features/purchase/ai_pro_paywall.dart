@@ -145,12 +145,7 @@ class DeveloperPurchaseDebugSection extends ConsumerWidget {
     final notifier = ref.read(proEntitlementProvider.notifier);
 
     return Container(
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: FilmlyPalette.divider),
-        boxShadow: FilmlyPalette.cardShadow,
-      ),
+      decoration: FilmlyPalette.groupedCardDecoration(radius: 16),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,7 +297,12 @@ class _AiProPaywallCard extends ConsumerWidget {
       decoration: BoxDecoration(
         color: FilmlyPalette.card,
         borderRadius: borderRadius,
-        border: Border.all(color: FilmlyPalette.divider),
+        border: isSheet
+            ? null
+            : Border.all(
+                color: FilmlyPalette.borderSubtle,
+                width: FilmlyPalette.cardBorderWidth,
+              ),
         boxShadow: FilmlyPalette.cardShadow,
       ),
       padding: EdgeInsets.fromLTRB(22, isSheet ? 12 : 22, 22, 20),
@@ -395,7 +395,6 @@ class _AiProPaywallCard extends ConsumerWidget {
             decoration: BoxDecoration(
               color: FilmlyPalette.background,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: FilmlyPalette.divider),
             ),
             child: Column(
               children: [
@@ -453,9 +452,8 @@ class _AiProPaywallCard extends ConsumerWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
-              color: FilmlyPalette.card,
+              color: FilmlyPalette.background,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: FilmlyPalette.divider),
             ),
             child: Row(
               children: [
@@ -600,8 +598,8 @@ class _AiProPaywallCard extends ConsumerWidget {
               key: const Key('paywall_purchase_button'),
               onPressed: isBusy ? null : () => notifier.purchase(),
               style: FilledButton.styleFrom(
-                backgroundColor: FilmlyPalette.accent,
-                disabledBackgroundColor: FilmlyPalette.accent.withValues(
+                backgroundColor: FilmlyPalette.primary,
+                disabledBackgroundColor: FilmlyPalette.primary.withValues(
                   alpha: 0.55,
                 ),
                 foregroundColor: Colors.white,

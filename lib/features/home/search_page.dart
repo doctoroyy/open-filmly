@@ -175,7 +175,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   decoration: BoxDecoration(
                     color: FilmlyPalette.card,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: FilmlyPalette.divider),
+                    boxShadow: FilmlyPalette.cardShadow,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -251,11 +251,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           Container(
             width: 64,
             height: 64,
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: FilmlyPalette.divider),
-            ),
+            decoration: FilmlyPalette.groupedCardDecoration(radius: 20),
             child: const Icon(
               Icons.search_off_rounded,
               size: 28,
@@ -298,12 +294,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onTap: () => _openMedia(media, heroTag: heroTag),
           child: Container(
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: FilmlyPalette.divider),
-              boxShadow: FilmlyPalette.cardShadow,
-            ),
+            decoration: FilmlyPalette.groupedCardDecoration(radius: 14),
             child: Row(
               children: [
                 _MiniPoster(media: media, heroTag: heroTag),

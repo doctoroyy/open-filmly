@@ -232,11 +232,8 @@ class _AgentComposerState extends State<AgentComposer> {
                       10,
                       compactHeight ? 6 : 8,
                     ),
-                    decoration: BoxDecoration(
-                      color: FilmlyPalette.card,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: FilmlyPalette.divider),
-                      boxShadow: FilmlyPalette.cardShadow,
+                    decoration: FilmlyPalette.floatingSurfaceDecoration(
+                      radius: 18,
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -357,7 +354,6 @@ class _ModeBadge extends StatelessWidget {
           decoration: BoxDecoration(
             color: FilmlyPalette.background,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: FilmlyPalette.divider),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,

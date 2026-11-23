@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -429,50 +428,64 @@ class _TopBar extends StatelessWidget {
     bool spinning = false,
     Key? key,
   }) {
-    if (Platform.isIOS) {
+    final isMobile = PlatformCapabilities.isMobile;
+    if (spinning) {
       return Tooltip(
         message: tooltip,
-        child: SizedBox.square(
-          dimension: 38,
-          child: spinning
-              ? const Center(child: CupertinoActivityIndicator(radius: 9))
-              : CNButton.icon(
-                  key: key,
-                  customIcon: icon,
-                  onPressed: onTap,
-                  enabled: onTap != null,
-                  config: const CNButtonConfig(
-                    style: CNButtonStyle.glass,
-                    width: 38,
-                    minHeight: 38,
-                    padding: EdgeInsets.zero,
-                    borderRadius: 19,
-                    customIconSize: 18,
-                    glassEffectUnionId: 'home-toolbar',
-                  ),
-                ),
-        ),
-      );
-    }
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        key: key,
-        onTap: onTap,
         child: Container(
+          key: key,
           width: 38,
           height: 38,
           decoration: BoxDecoration(
             color: FilmlyPalette.card,
             shape: BoxShape.circle,
-            border: Border.all(color: FilmlyPalette.divider),
+            border: isMobile
+                ? null
+                : Border.all(
+                    color: FilmlyPalette.borderSubtle,
+                    width: FilmlyPalette.cardBorderWidth,
+                  ),
+            boxShadow: isMobile ? FilmlyPalette.cardShadow : null,
           ),
-          child: spinning
-              ? const Padding(
-                  padding: EdgeInsets.all(11),
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Icon(icon, color: FilmlyPalette.textSecondary, size: 19),
+          child: const Center(child: FilmlyLoadingIndicator(radius: 8.5)),
+        ),
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      child: FilmlyTapScale(
+        onTap: onTap,
+        pressedScale: 0.92,
+        child: Container(
+          key: key,
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: FilmlyPalette.card,
+            shape: BoxShape.circle,
+            border: isMobile
+                ? null
+                : Border.all(
+                    color: FilmlyPalette.borderSubtle,
+                    width: FilmlyPalette.cardBorderWidth,
+                  ),
+            boxShadow: isMobile
+                ? const [
+                    BoxShadow(
+                      color: Color(0x0B000000),
+                      blurRadius: 8,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Icon(
+            icon,
+            color: onTap != null
+                ? FilmlyPalette.textPrimary
+                : FilmlyPalette.textMuted,
+            size: 19,
+          ),
         ),
       ),
     );
@@ -565,12 +578,11 @@ class _QuickCategoryStrip extends StatelessWidget {
               decoration: BoxDecoration(
                 color: FilmlyPalette.card,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: FilmlyPalette.divider),
                 boxShadow: const [
                   BoxShadow(
-                    color: Color(0x06000000),
+                    color: Color(0x05000000),
                     blurRadius: 6,
-                    offset: Offset(0, 2),
+                    offset: Offset(0, 1),
                   ),
                 ],
               ),

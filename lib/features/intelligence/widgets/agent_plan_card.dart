@@ -37,7 +37,11 @@ class AgentPlanCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: FilmlyPalette.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: FilmlyPalette.divider),
+        border: Border.all(
+          color: FilmlyPalette.borderSubtle,
+          width: FilmlyPalette.cardBorderWidth,
+        ),
+        boxShadow: FilmlyPalette.cardShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -94,7 +98,6 @@ class AgentPlanCard extends StatelessWidget {
               decoration: BoxDecoration(
                 color: FilmlyPalette.background,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: FilmlyPalette.divider),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -103,7 +106,7 @@ class AgentPlanCard extends StatelessWidget {
                     if (i > 0)
                       const Divider(
                         height: 1,
-                        thickness: 1,
+                        thickness: 0.5,
                         indent: 10,
                         endIndent: 10,
                         color: FilmlyPalette.divider,
@@ -560,19 +563,13 @@ class _PlanButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: primary ? FilmlyPalette.accent : FilmlyPalette.background,
+      color: primary ? FilmlyPalette.primary : FilmlyPalette.background,
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: primary
-                ? null
-                : Border.all(color: FilmlyPalette.divider),
-          ),
           child: Text(
             label,
             style: TextStyle(

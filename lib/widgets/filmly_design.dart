@@ -1,15 +1,14 @@
-import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/platform/platform_capabilities.dart';
 
-/// 共享视觉规范，参考 iOS 版网易爆米花（Filmly）设计语言：
-/// 通透珍珠灰底色、纯白轻盈卡片、高对比度海报墙、iOS 原生蓝强调色与暖金评分点缀。
+/// 共享视觉规范，参考 iOS 版网易爆米花（Filmly）× Apple 极简轻质感：
+/// 通透冷调珍珠灰底色、纯白无硬框卡片、深墨黑主操作按钮与克制的 iOS 原生蓝重点点缀。
 class FilmlyPalette {
-  /// 主内容画布背景 —— 干净通透的浅珍珠灰，突出纯白卡片与电影海报色彩。
-  static const background = Color(0xFFF5F6F8);
+  /// 主内容画布背景 —— 通透冷调珍珠灰，无需粗边框即可与纯白卡片自然拉开层次。
+  static const background = Color(0xFFF2F3F7);
 
   /// 纯白浮层卡片背景（用于分组列表、信息面板、统计卡片）。
   static const card = Color(0xFFFFFFFF);
@@ -17,14 +16,20 @@ class FilmlyPalette {
   /// 桌面端侧边栏透明底色，透出 macOS 原生毛玻璃效果。
   static const sidebar = Color(0x00000000);
 
-  /// 次级填充色（胶囊按钮、搜索输入框、轻底纹）。
-  static const surface = Color(0xFFECEEF2);
-  static const surfaceStrong = Color(0xFFE2E5EC);
+  /// 次级填充色（胶囊按钮、输入框、轻底纹）。
+  static const surface = Color(0xFFEEEEF3);
+  static const surfaceStrong = Color(0xFFE5E6EC);
 
-  /// 极细分割线。
-  static const divider = Color(0xFFE6E8EE);
+  /// 极细行内分隔线（配合 0.5px 线宽）。
+  static const divider = Color(0xFFEAECEF);
 
-  /// iOS 原生蓝强调色 —— 进度条、选中态、链接、NativeGlassNavBar 联动。
+  /// 极淡发丝线轮廓，仅用于白底浮层或必须界定边界的场景。
+  static const borderSubtle = Color(0x10141519);
+
+  /// 通用发丝线宽度。
+  static const double cardBorderWidth = 0.5;
+
+  /// iOS 原生蓝强调色 —— 进度条、选中态、文字链接、Switch 与 NativeGlassNavBar 联动。
   static const accent = Color(0xFF007AFF);
 
   /// 强调色浅底。
@@ -36,7 +41,7 @@ class FilmlyPalette {
   /// 影院评分暖金色。
   static const ratingGold = Color(0xFFF5A623);
 
-  /// 主操作按钮深墨黑（播放主按钮，延续爆米花视觉层级）。
+  /// 主操作按钮深墨黑（全端主按钮统一使用深墨黑实心，延续爆米花视觉层级）。
   static const primary = Color(0xFF141519);
 
   static const textPrimary = Color(0xFF141519);
@@ -44,11 +49,29 @@ class FilmlyPalette {
   static const textMuted = Color(0xFF8E93A0);
   static const panelShadow = Color(0x14000000);
 
-  /// 轻量级 iOS 卡片阴影。
+  /// 轻盈克制的卡片微影（去除厚重双层灰影）。
   static const List<BoxShadow> cardShadow = [
-    BoxShadow(color: Color(0x0A000000), blurRadius: 16, offset: Offset(0, 4)),
-    BoxShadow(color: Color(0x05000000), blurRadius: 3, offset: Offset(0, 1)),
+    BoxShadow(color: Color(0x06000000), blurRadius: 10, offset: Offset(0, 2)),
   ];
+
+  /// 适用于 `#F2F3F7` 底色上的纯白分组卡片装饰：无外边框、无厚阴影，清爽通透。
+  static BoxDecoration groupedCardDecoration({double radius = 16}) {
+    return BoxDecoration(
+      color: card,
+      borderRadius: BorderRadius.circular(radius),
+      boxShadow: cardShadow,
+    );
+  }
+
+  /// 适用于悬浮输入栏、弹窗或顶栏浮层的轻轮廓装饰。
+  static BoxDecoration floatingSurfaceDecoration({double radius = 18}) {
+    return BoxDecoration(
+      color: card,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: borderSubtle, width: cardBorderWidth),
+      boxShadow: cardShadow,
+    );
+  }
 }
 
 /// 全局自适应加载指示器：iOS 使用原生 Cupertino 菊花，其余平台使用轻盈细线圆环。
@@ -222,6 +245,7 @@ class FilmlyGlassPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = borderRadius ?? BorderRadius.circular(16);
+    final isDesktop = PlatformCapabilities.isDesktop;
     return Container(
       width: width,
       height: height,
@@ -231,7 +255,12 @@ class FilmlyGlassPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         borderRadius: radius,
-        border: Border.all(color: FilmlyPalette.divider),
+        border: isDesktop
+            ? Border.all(
+                color: FilmlyPalette.borderSubtle,
+                width: FilmlyPalette.cardBorderWidth,
+              )
+            : null,
         boxShadow: boxShadow ??
             (color == FilmlyPalette.card ? FilmlyPalette.cardShadow : null),
       ),
@@ -278,35 +307,7 @@ class _FilmlyGlassButtonState extends State<FilmlyGlassButton> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
-    if (PlatformCapabilities.isIOS &&
-        widget.leading == null &&
-        widget.trailing == null) {
-      return SizedBox(
-        height: widget.height,
-        child: CNButton(
-          label: widget.label,
-          customIcon: widget.icon,
-          enabled: enabled,
-          onPressed: widget.onTap,
-          tint: widget.accent || widget.selected
-              ? FilmlyPalette.accent
-              : null,
-          config: CNButtonConfig(
-            style: widget.accent
-                ? CNButtonStyle.prominentGlass
-                : CNButtonStyle.glass,
-            minHeight: widget.height,
-            borderRadius: widget.radius,
-            shrinkWrap: true,
-            imagePadding: 8,
-            customIconSize: 18,
-            labelFontSize: 14,
-            labelFontWeight: FontWeight.w600,
-          ),
-        ),
-      );
-    }
-    // 强调态使用深墨黑实心（爆米花主操作风格），普通态使用轻盈白/浅灰。
+    // 全端统一视觉层级：强调态深墨黑实心（爆米花主操作风格），普通态柔和浅灰无框填充，选中态淡蓝填充。
     final Color background;
     final Color foreground;
     if (widget.accent) {
@@ -321,7 +322,7 @@ class _FilmlyGlassButtonState extends State<FilmlyGlassButton> {
           ? FilmlyPalette.accentSoft
           : (_hovered && enabled
                 ? FilmlyPalette.surfaceStrong
-                : FilmlyPalette.card);
+                : FilmlyPalette.surface);
       foreground =
           widget.foregroundColor ??
           (!enabled
@@ -335,8 +336,9 @@ class _FilmlyGlassButtonState extends State<FilmlyGlassButton> {
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
+      child: FilmlyTapScale(
         onTap: widget.onTap,
+        pressedScale: 0.97,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           height: widget.height,
@@ -344,9 +346,6 @@ class _FilmlyGlassButtonState extends State<FilmlyGlassButton> {
           decoration: BoxDecoration(
             color: background,
             borderRadius: BorderRadius.circular(widget.radius),
-            border: widget.accent
-                ? null
-                : Border.all(color: FilmlyPalette.divider),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -413,15 +412,14 @@ class _FilmlyIconButtonState extends State<FilmlyIconButton> {
         child: Container(
           width: widget.size,
           height: widget.size,
-          decoration: BoxDecoration(
+          decoration: const BoxDecoration(
             color: FilmlyPalette.card,
             shape: BoxShape.circle,
-            border: Border.all(color: FilmlyPalette.divider, width: 0.8),
-            boxShadow: const [
+            boxShadow: [
               BoxShadow(
-                color: Color(0x0F000000),
-                blurRadius: 10,
-                offset: Offset(0, 3),
+                color: Color(0x0B000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
               ),
             ],
           ),
@@ -450,7 +448,10 @@ class _FilmlyIconButtonState extends State<FilmlyIconButton> {
                 ? FilmlyPalette.surfaceStrong
                 : FilmlyPalette.card,
             borderRadius: BorderRadius.circular(widget.radius),
-            border: Border.all(color: FilmlyPalette.divider),
+            border: Border.all(
+              color: FilmlyPalette.borderSubtle,
+              width: FilmlyPalette.cardBorderWidth,
+            ),
           ),
           child: Icon(
             widget.icon,
@@ -538,13 +539,20 @@ class FilmlySearchField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = PlatformCapabilities.isDesktop;
     return Container(
       height: 42,
       padding: const EdgeInsets.symmetric(horizontal: 13),
       decoration: BoxDecoration(
         color: FilmlyPalette.card,
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: FilmlyPalette.divider),
+        border: isDesktop
+            ? Border.all(
+                color: FilmlyPalette.borderSubtle,
+                width: FilmlyPalette.cardBorderWidth,
+              )
+            : null,
+        boxShadow: isDesktop ? null : FilmlyPalette.cardShadow,
       ),
       child: Row(
         children: [

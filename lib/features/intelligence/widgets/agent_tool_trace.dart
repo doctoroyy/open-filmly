@@ -127,7 +127,10 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
       decoration: BoxDecoration(
         color: FilmlyPalette.card,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: FilmlyPalette.divider),
+        border: Border.all(
+          color: FilmlyPalette.borderSubtle,
+          width: FilmlyPalette.cardBorderWidth,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

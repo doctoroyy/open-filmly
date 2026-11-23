@@ -162,11 +162,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             child: Container(
               height: 42,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: FilmlyPalette.card,
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(color: FilmlyPalette.divider),
-              ),
+              decoration: FilmlyPalette.groupedCardDecoration(radius: 13),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -194,7 +190,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             decoration: BoxDecoration(
               color: FilmlyPalette.card,
               borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: FilmlyPalette.divider),
+              border: Border.all(
+                color: FilmlyPalette.borderSubtle,
+                width: FilmlyPalette.cardBorderWidth,
+              ),
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<MediaSort>(
@@ -292,12 +291,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
           Container(
             width: 76,
             height: 76,
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: FilmlyPalette.divider),
-              boxShadow: FilmlyPalette.cardShadow,
-            ),
+            decoration: FilmlyPalette.groupedCardDecoration(radius: 24),
             child: const Icon(
               Icons.video_library_outlined,
               size: 32,
@@ -342,11 +336,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
           Container(
             width: 68,
             height: 68,
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: FilmlyPalette.divider),
-            ),
+            decoration: FilmlyPalette.groupedCardDecoration(radius: 22),
             child: const Icon(
               Icons.search_off_rounded,
               size: 30,
