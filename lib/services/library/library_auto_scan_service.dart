@@ -4,6 +4,7 @@ import '../../data/models/app_config.dart';
 import '../../data/models/media.dart';
 import '../../data/repositories/episode_repository.dart';
 import '../../data/repositories/media_repository.dart';
+import '../llm/llm_client.dart';
 import 'library_metadata_sync_service.dart';
 import 'library_scanner_service.dart';
 import 'media_library_entry_factory.dart';
@@ -56,7 +57,11 @@ class LibraryAutoScanService {
   final MediaRepository _repo;
   final EpisodeRepository? _episodeRepo;
 
-  Future<AutoScanResult> run(AppConfig config) async {
+  Future<AutoScanResult> run(
+    AppConfig config, {
+    LlmClient? llmClient,
+    bool aiEntitled = false,
+  }) async {
     // Hygiene pass first: drop OS-junk rows (macOS `._` sidecars etc.) and
     // re-derive dirty titles. Runs even when no local folders are set, so it
     // also cleans SMB/WebDAV imports.
@@ -89,10 +94,14 @@ class LibraryAutoScanService {
     if (config.tmdbApiKey.isNotEmpty) {
       final missing = await _repo.getIdsWithoutPoster();
       if (missing.isNotEmpty) {
+        final effectiveClient = aiEntitled
+            ? (llmClient ?? _metadataSync.clientForConfig(config))
+            : null;
         final syncResult = await _metadataSync.enrichByIds(
           mediaIds: missing,
           apiKey: config.tmdbApiKey,
-          geminiApiKey: config.geminiApiKey,
+          llmClient: effectiveClient,
+          aiEntitled: aiEntitled,
         );
         enriched = syncResult.updatedItems;
       }

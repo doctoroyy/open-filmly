@@ -11,9 +11,11 @@ import '../../core/platform/platform_capabilities.dart';
 import '../../data/models/media.dart';
 import '../../providers/data_providers.dart';
 import '../../providers/intelligence_providers.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
 import '../../widgets/filmly_design.dart';
 import '../../widgets/global_search.dart';
 import '../../widgets/media_command_palette.dart';
+import '../purchase/ai_pro_paywall.dart';
 
 /// Persistent macOS-style split view: a light sidebar on the left (brand +
 /// library nav) and the routed content on the right — matching NetEase 爆米花's
@@ -51,6 +53,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   Future<void> _runStartupScan() async {
     if (_startupScanStarted) return;
     _startupScanStarted = true;
+    // 启动初期即预热内购状态与 StoreKit 监听，保证后续自动扫描与入口检查拿到真实解锁态。
+    ref.read(proEntitlementProvider);
     // 先等待首屏统计与精选货架查询落库，再让出两个事件循环给首屏渲染与用户初始滑动，
     // 避免启动清洗与字幕索引在首帧争抢 SQLite 与 UI 线程。
     try {
@@ -69,7 +73,10 @@ class _AppShellState extends ConsumerState<AppShell> {
     try {
       final config = await ref.read(configProvider.future);
       if (!mounted) return;
-      final result = await ref.read(libraryAutoScanProvider).run(config);
+      final aiEntitled = ref.read(proEntitlementProvider).isUnlocked;
+      final result = await ref
+          .read(libraryAutoScanProvider)
+          .run(config, aiEntitled: aiEntitled);
       if (mounted && result.hasChanges) {
         invalidateLibraryViews(ref);
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -281,7 +288,16 @@ class _AppShellState extends ConsumerState<AppShell> {
                                 onTapSettings: () => context.go('/config'),
                                 onTapFavorites: () => context.go('/favorites'),
                                 onTapSources: () => context.go('/sources'),
-                                onTapAgent: () => context.go('/agent'),
+                                onTapAgent: () async {
+                                  // 侧边栏点击 Filmly Agent 前先核验 AI Pro 买断权益。
+                                  final unlocked =
+                                      ref
+                                          .read(proEntitlementProvider)
+                                          .isUnlocked ||
+                                      await AiProPaywallSheet.show(context);
+                                  if (!unlocked || !context.mounted) return;
+                                  context.go('/agent');
+                                },
                                 favoritesSelected: favoritesSelected,
                                 sourcesSelected: sourcesSelected,
                                 agentSelected: agentSelected,

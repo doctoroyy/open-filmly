@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/platform/platform_capabilities.dart';
 import '../../providers/data_providers.dart';
+import '../../providers/intelligence_providers.dart';
 import '../../widgets/filmly_design.dart';
 
 /// Local folder management page — users add/remove folders and trigger scans.
@@ -121,12 +122,15 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
         return;
       }
 
+      final aiReady = ref.read(aiAccessProvider) == AiAccess.ready;
+      final llmClient = aiReady ? ref.read(llmClientProvider) : null;
       final result = await ref
           .read(libraryMetadataSyncProvider)
           .enrichByIds(
             mediaIds: ids,
             apiKey: config.tmdbApiKey,
-            geminiApiKey: config.geminiApiKey,
+            llmClient: llmClient,
+            aiEntitled: aiReady,
           );
 
       invalidateLibraryViews(ref);
@@ -159,12 +163,15 @@ class _LocalFoldersPageState extends ConsumerState<LocalFoldersPage> {
 
       var metaMsg = '';
       if (config.tmdbApiKey.isNotEmpty && result.mediaIds.isNotEmpty) {
+        final aiReady = ref.read(aiAccessProvider) == AiAccess.ready;
+        final llmClient = aiReady ? ref.read(llmClientProvider) : null;
         final metaResult = await ref
             .read(libraryMetadataSyncProvider)
             .enrichByIds(
               mediaIds: result.mediaIds,
               apiKey: config.tmdbApiKey,
-              geminiApiKey: config.geminiApiKey,
+              llmClient: llmClient,
+              aiEntitled: aiReady,
             );
         metaMsg = '，元数据 ${metaResult.updatedItems} 项已更新';
       }

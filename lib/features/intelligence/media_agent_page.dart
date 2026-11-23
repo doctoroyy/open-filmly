@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -7,16 +8,20 @@ import '../../core/platform/platform_capabilities.dart';
 import '../../core/router/app_router.dart';
 import '../../data/intelligence/agent_models.dart';
 import '../../features/player/player_page.dart';
+import '../../features/purchase/ai_pro_paywall.dart';
 import '../../providers/data_providers.dart';
 import '../../providers/intelligence_providers.dart';
 import '../../providers/smb_providers.dart';
+import '../../services/llm/llm_provider_presets.dart';
 import '../../widgets/filmly_design.dart';
 import 'widgets/agent_composer.dart';
+import 'widgets/agent_markdown_view.dart';
 import 'widgets/agent_plan_card.dart';
 import 'widgets/agent_poster_strip.dart';
 import 'widgets/agent_tool_trace.dart';
 
-/// 清理模型回复中的轻量 Markdown 标记，保持对话排版干净克制。
+/// 兼容旧版单测的纯文本清洗函数；UI 主渲染已升级为 [AgentMarkdownView]。
+@Deprecated('已改用 AgentMarkdownView 完整渲染 Markdown，保留以兼容旧测试')
 String normalizeAgentReply(String value) {
   return value
       .replaceAll('\r\n', '\n')
@@ -31,7 +36,9 @@ String normalizeAgentReply(String value) {
 ///
 /// 收敛找片、体检、观看记忆、智能合集与媒体库整理计划为单一流式会话界面：
 /// - 浅珍珠灰底色 + 纯白组件 + `#007AFF` 克制点缀，无彩色 icon 堆砌；
-/// - 支持 `/` 斜杠命令面板、单行可折叠 Tool Call 步骤条、内联海报横条与 Action Plan 审批卡。
+/// - 顶栏提供轻量 Provider / 模型快捷切换入口；
+/// - 基于 `flutter_markdown_plus` 完整渲染流式与最终 Markdown 回复；
+/// - 精准区分 5 类错误状态并提供直达操作按钮（去配置、重试、切换模型、解锁 Pro）。
 class MediaAgentPage extends ConsumerStatefulWidget {
   const MediaAgentPage({super.key, this.initialPrompt, this.conversationId});
 
@@ -63,6 +70,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
 
   String? _detailPlanId;
   int _lastObservedScrollCount = 0;
+  double _lastViewInsetsBottom = 0;
+  String? _dismissedErrorKey;
 
   @override
   void initState() {
@@ -125,9 +134,17 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     });
   }
 
+  void _pushRoute(String location) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.push(location);
+    }
+  }
+
   Future<void> _sendPrompt(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
+    _dismissedErrorKey = null;
     await ref.read(agentSessionProvider.notifier).sendMessage(trimmed);
     _scrollToBottom();
   }
@@ -154,7 +171,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       }
       if (!item.isPlayable) {
         if (!mounted) return;
-        context.push(mediaDetailLocation(item.mediaId));
+        _pushRoute(mediaDetailLocation(item.mediaId));
         return;
       }
 
@@ -255,7 +272,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   onUndo: () => _undoPlan(latest),
                   onTapMedia: (mediaId) {
                     Navigator.of(sheetContext).pop();
-                    context.push(mediaDetailLocation(mediaId));
+                    _pushRoute(mediaDetailLocation(mediaId));
                   },
                   onExcludeItem: (mediaId) => _excludePlanItem(latest, mediaId),
                 ),
@@ -288,6 +305,62 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  void _openProviderSwitcher() {
+    final useDialog =
+        !PlatformCapabilities.isMobile &&
+        MediaQuery.sizeOf(context).width >= 640;
+
+    if (useDialog) {
+      showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.28),
+        builder: (dialogContext) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 28,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440, maxHeight: 560),
+            child: _ProviderSwitcherPanel(
+              isSheet: false,
+              onClose: () => Navigator.of(dialogContext).pop(),
+              onOpenSettings: () {
+                Navigator.of(dialogContext).pop();
+                _pushRoute('/config/ai');
+              },
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+          ),
+          child: _ProviderSwitcherPanel(
+            isSheet: true,
+            onClose: () => Navigator.of(sheetContext).pop(),
+            onOpenSettings: () {
+              Navigator.of(sheetContext).pop();
+              _pushRoute('/config/ai');
+            },
+          ),
+        ),
       ),
     );
   }
@@ -369,94 +442,132 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       }
     }
 
+    // 监听 iOS 键盘弹起，自动滚到底部避免最新回复被遮挡
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    if (viewInsetsBottom > _lastViewInsetsBottom &&
+        viewInsetsBottom > 0 &&
+        session.messages.isNotEmpty) {
+      _scrollToBottom();
+    }
+    _lastViewInsetsBottom = viewInsetsBottom;
+
+    final currentErrorSig = session.errorMessage == null
+        ? null
+        : '${session.errorKind?.name ?? ''}|${session.errorMessage}';
+    if (currentErrorSig != null &&
+        _dismissedErrorKey != null &&
+        _dismissedErrorKey != currentErrorSig) {
+      _dismissedErrorKey = null;
+    }
+
     final detailRun = _detailPlanId == null
         ? null
         : session.planRuns[_detailPlanId!];
 
-    return Scaffold(
-      backgroundColor: FilmlyPalette.background,
-      body: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final railVisible = constraints.maxWidth >= 820;
-            final detailInline =
-                constraints.maxWidth >= 1120 && detailRun != null;
+    final showErrorCard =
+        session.errorMessage != null &&
+        session.errorMessage!.trim().isNotEmpty &&
+        _dismissedErrorKey != currentErrorSig;
 
-            return Row(
-              children: [
-                if (railVisible) ...[
-                  SizedBox(
-                    width: _railWidth,
-                    child: _conversationRail(session),
-                  ),
-                  const VerticalDivider(
-                    width: 1,
-                    thickness: 1,
-                    color: FilmlyPalette.divider,
-                  ),
-                ],
-                Expanded(
-                  child: Column(
-                    children: [
-                      _topBar(session, railVisible: railVisible),
-                      const Divider(height: 1, color: FilmlyPalette.divider),
-                      Expanded(child: _conversationCanvas(session)),
-                      if (session.errorMessage != null &&
-                          session.errorMessage!.trim().isNotEmpty)
-                        _errorBanner(
-                          session.errorMessage!,
-                          isMissingKey: session.isErrorMissingKey,
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (ref.read(agentSessionProvider).isRunning) {
+            ref.read(agentSessionProvider.notifier).stopGeneration();
+          }
+        },
+      },
+      child: Scaffold(
+        backgroundColor: FilmlyPalette.background,
+        resizeToAvoidBottomInset: true,
+        body: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 手机端即使横屏也不弹出桌面侧边栏，避免挤压聊天视口
+              final isPhone =
+                  PlatformCapabilities.isMobile &&
+                  MediaQuery.sizeOf(context).shortestSide < 600;
+              final railVisible = !isPhone && constraints.maxWidth >= 820;
+              final detailInline =
+                  !isPhone && constraints.maxWidth >= 1120 && detailRun != null;
+
+              return Row(
+                children: [
+                  if (railVisible) ...[
+                    SizedBox(
+                      width: _railWidth,
+                      child: _conversationRail(session),
+                    ),
+                    const VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: FilmlyPalette.divider,
+                    ),
+                  ],
+                  Expanded(
+                    child: Column(
+                      children: [
+                        _topBar(session, railVisible: railVisible),
+                        const Divider(height: 1, color: FilmlyPalette.divider),
+                        Expanded(child: _conversationCanvas(session)),
+                        if (showErrorCard)
+                          _errorCard(session, currentErrorSig!),
+                        AgentComposer(
+                          controller: _inputController,
+                          isRunning: session.isRunning,
+                          hasApiKey: session.hasApiKey,
+                          modeLabel: session.modeLabel,
+                          onSend: _sendPrompt,
+                          onStop: () => ref
+                              .read(agentSessionProvider.notifier)
+                              .stopGeneration(),
+                          onTapModeBadge: () => _pushRoute('/config/ai'),
+                          onClearSession: () {
+                            setState(() {
+                              _detailPlanId = null;
+                              _dismissedErrorKey = null;
+                            });
+                            ref
+                                .read(agentSessionProvider.notifier)
+                                .newSession();
+                          },
                         ),
-                      AgentComposer(
-                        controller: _inputController,
-                        isRunning: session.isRunning,
-                        hasApiKey: session.hasApiKey,
-                        modeLabel: session.modeLabel,
-                        onSend: _sendPrompt,
-                        onStop: () => ref
-                            .read(agentSessionProvider.notifier)
-                            .stopGeneration(),
-                        onTapModeBadge: () => context.push('/config'),
-                        onClearSession: () {
-                          setState(() => _detailPlanId = null);
-                          ref.read(agentSessionProvider.notifier).newSession();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-                if (detailInline) ...[
-                  const VerticalDivider(
-                    width: 1,
-                    thickness: 1,
-                    color: FilmlyPalette.divider,
-                  ),
-                  SizedBox(
-                    width: _detailDrawerWidth,
-                    child: AgentPlanDetailPanel(
-                      run: detailRun,
-                      onClose: () => setState(() => _detailPlanId = null),
-                      onApprove: () => ref
-                          .read(agentSessionProvider.notifier)
-                          .approvePlan(detailRun.plan),
-                      onExecute: () => ref
-                          .read(agentSessionProvider.notifier)
-                          .approvePlan(detailRun.plan),
-                      onCancel: () => ref
-                          .read(agentSessionProvider.notifier)
-                          .cancelPlan(detailRun.plan),
-                      onUndo: () => _undoPlan(detailRun),
-                      onTapMedia: (mediaId) =>
-                          context.push(mediaDetailLocation(mediaId)),
-                      onExcludeItem: (mediaId) =>
-                          _excludePlanItem(detailRun, mediaId),
+                      ],
                     ),
                   ),
+                  if (detailInline) ...[
+                    const VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: FilmlyPalette.divider,
+                    ),
+                    SizedBox(
+                      width: _detailDrawerWidth,
+                      child: AgentPlanDetailPanel(
+                        run: detailRun,
+                        onClose: () => setState(() => _detailPlanId = null),
+                        onApprove: () => ref
+                            .read(agentSessionProvider.notifier)
+                            .approvePlan(detailRun.plan),
+                        onExecute: () => ref
+                            .read(agentSessionProvider.notifier)
+                            .approvePlan(detailRun.plan),
+                        onCancel: () => ref
+                            .read(agentSessionProvider.notifier)
+                            .cancelPlan(detailRun.plan),
+                        onUndo: () => _undoPlan(detailRun),
+                        onTapMedia: (mediaId) =>
+                            _pushRoute(mediaDetailLocation(mediaId)),
+                        onExcludeItem: (mediaId) =>
+                            _excludePlanItem(detailRun, mediaId),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
@@ -465,6 +576,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   Widget _topBar(AgentSessionState session, {required bool railVisible}) {
     final isMobile = PlatformCapabilities.isMobile;
     final title = session.activeConversation?.title ?? 'Filmly Agent';
+    final chipLabel = session.hasApiKey ? session.modeLabel : '本地模式';
 
     return Container(
       height: isMobile ? 52 : 54,
@@ -511,12 +623,72 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               ),
             ),
           ),
-          if (!railVisible)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: isMobile ? 148 : 220),
+            child: Material(
+              color: FilmlyPalette.card,
+              borderRadius: BorderRadius.circular(999),
+              child: InkWell(
+                key: const Key('agent_provider_chip'),
+                onTap: _openProviderSwitcher,
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: FilmlyPalette.divider),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: session.hasApiKey
+                              ? const Color(0xFF34C759)
+                              : FilmlyPalette.textMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          chipLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: FilmlyPalette.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: FilmlyPalette.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!railVisible) ...[
+            const SizedBox(width: 4),
             IconButton(
               key: const Key('agent_new_conversation'),
               tooltip: '新对话',
               onPressed: () {
-                setState(() => _detailPlanId = null);
+                setState(() {
+                  _detailPlanId = null;
+                  _dismissedErrorKey = null;
+                });
                 ref.read(agentSessionProvider.notifier).newSession();
               },
               icon: const Icon(
@@ -525,6 +697,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 size: 19,
               ),
             ),
+          ],
         ],
       ),
     );
@@ -548,7 +721,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   : const Key('agent_sheet_new_conversation'),
               onPressed: () {
                 if (sheetContext != null) Navigator.of(sheetContext).pop();
-                setState(() => _detailPlanId = null);
+                setState(() {
+                  _detailPlanId = null;
+                  _dismissedErrorKey = null;
+                });
                 ref.read(agentSessionProvider.notifier).newSession();
               },
               icon: const Icon(Icons.add_rounded, size: 17),
@@ -630,7 +806,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           borderRadius: BorderRadius.circular(9),
           onTap: () {
             if (sheetContext != null) Navigator.of(sheetContext).pop();
-            setState(() => _detailPlanId = null);
+            setState(() {
+              _detailPlanId = null;
+              _dismissedErrorKey = null;
+            });
             ref.read(agentSessionProvider.notifier).selectSession(conv.id);
           },
           child: Container(
@@ -706,13 +885,18 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       controller: _scrollController,
       key: const Key('agent_conversation_thread'),
       physics: const BouncingScrollPhysics(),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(hPad, 20, hPad, 20),
       itemCount: totalCount,
       itemBuilder: (context, index) {
         if (index == session.messages.length) {
           return _liveTurnView(session);
         }
-        return _persistedMessageView(session, session.messages[index]);
+        return _persistedMessageView(
+          session,
+          session.messages[index],
+          isLastMessage: index == session.messages.length - 1,
+        );
       },
     );
   }
@@ -722,26 +906,31 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     final hPad = FilmlyMetrics.pageHorizontalPadding(
       PlatformCapabilities.isMobile,
     );
+    final compact = MediaQuery.sizeOf(context).height < 480;
     return Center(
       child: SingleChildScrollView(
         key: const Key('agent_conversation_empty'),
-        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 32),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.symmetric(
+          horizontal: hPad,
+          vertical: compact ? 14 : 32,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 580),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
+              Text(
                 'Filmly Agent',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: FilmlyPalette.textPrimary,
-                  fontSize: 28,
+                  fontSize: compact ? 22 : 28,
                   fontWeight: FontWeight.w700,
                   letterSpacing: -0.7,
                 ),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: compact ? 4 : 8),
               const Text(
                 '用自然语言找片、体检媒体库或规划整理任务',
                 textAlign: TextAlign.center,
@@ -751,7 +940,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   height: 1.5,
                 ),
               ),
-              const SizedBox(height: 28),
+              SizedBox(height: compact ? 16 : 28),
               Wrap(
                 alignment: WrapAlignment.center,
                 spacing: 8,
@@ -775,11 +964,26 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
 
   Widget _persistedMessageView(
     AgentSessionState session,
-    AgentConversationMessage message,
-  ) {
+    AgentConversationMessage message, {
+    required bool isLastMessage,
+  }) {
     final isUser = message.role == AgentConversationRole.user;
     if (isUser) {
       return _userBubble(message.id, message.content);
+    }
+
+    // 当底部结构化错误卡已呈现同一条最新错误时，避免在列表末尾重复展示两条相同错误文本
+    final isRedundantActiveError =
+        isLastMessage &&
+        message.status == AgentConversationMessageStatus.failed &&
+        session.errorMessage != null &&
+        session.errorMessage!.trim() == message.content.trim() &&
+        _dismissedErrorKey == null;
+    if (isRedundantActiveError &&
+        message.toolTraces.isEmpty &&
+        message.resultItems.isEmpty &&
+        message.planId == null) {
+      return const SizedBox.shrink();
     }
 
     final traces = message.toolTraces.isNotEmpty
@@ -792,16 +996,14 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         ? null
         : session.planRuns[message.planId!];
     final isSystem = message.role == AgentConversationRole.system;
-    final normalized = normalizeAgentReply(message.content);
+    final content = message.content.trim();
 
     return Align(
       alignment: Alignment.center,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: _maxContentWidth),
         child: Padding(
-          key: message.status == AgentConversationMessageStatus.failed
-              ? const Key('agent_error_text')
-              : Key('agent_message_${message.id}'),
+          key: Key('agent_message_${message.id}'),
           padding: const EdgeInsets.only(bottom: 22),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -810,17 +1012,23 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 AgentToolTraceBar(groupId: message.id, traces: traces),
                 const SizedBox(height: 10),
               ],
-              if (normalized.isNotEmpty)
-                Text(
-                  normalized,
+              if (content.isNotEmpty && !isRedundantActiveError)
+                AgentMarkdownView(
+                  data: content,
+                  textColor: isSystem
+                      ? const Color(0xFF9A3D21)
+                      : FilmlyPalette.textPrimary,
+                ),
+              if (message.status == AgentConversationMessageStatus.cancelled) ...[
+                const SizedBox(height: 6),
+                const Text(
+                  '已停止生成',
                   style: TextStyle(
-                    color: isSystem
-                        ? const Color(0xFF9A3D21)
-                        : FilmlyPalette.textPrimary,
-                    fontSize: 14.5,
-                    height: 1.6,
+                    color: FilmlyPalette.textMuted,
+                    fontSize: 11.5,
                   ),
                 ),
+              ],
               if (message.resultItems.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 AgentPosterStrip(
@@ -870,7 +1078,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     final traces = session.liveToolTraces
         .map(AgentToolTraceViewModel.fromTrace)
         .toList(growable: false);
-    final liveText = normalizeAgentReply(session.liveText);
+    final liveText = session.liveText.trimRight();
     final livePlan = session.livePlan;
     final liveRun = livePlan == null ? null : session.planRuns[livePlan.id];
 
@@ -888,16 +1096,20 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 AgentToolTraceBar(groupId: 'live', traces: traces),
                 const SizedBox(height: 10),
               ],
-              if (liveText.isNotEmpty)
-                Text(
-                  liveText,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
-                    fontSize: 14.5,
-                    height: 1.6,
+              if (liveText.isNotEmpty) ...[
+                AgentMarkdownView(data: liveText, isStreaming: true),
+                if (session.isRunning) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AgentStreamingPulseBar(
+                      onStop: () => ref
+                          .read(agentSessionProvider.notifier)
+                          .stopGeneration(),
+                    ),
                   ),
-                )
-              else if (session.isRunning)
+                ],
+              ] else if (session.isRunning)
                 Row(
                   key: const Key('agent_thinking_indicator'),
                   children: [
@@ -998,10 +1210,128 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     );
   }
 
-  Widget _errorBanner(String message, {required bool isMissingKey}) {
+  AgentErrorKind _resolveEffectiveErrorKind(AgentSessionState session) {
+    final kind = session.errorKind;
+    if ((kind == null || kind == AgentErrorKind.unknown) &&
+        session.isErrorMissingKey) {
+      return AgentErrorKind.notConfigured;
+    }
+    return kind ?? AgentErrorKind.unknown;
+  }
+
+  Widget _errorCard(AgentSessionState session, String errorSig) {
+    final message = session.errorMessage!.trim();
+    final kind = _resolveEffectiveErrorKind(session);
     final hPad = FilmlyMetrics.pageHorizontalPadding(
       PlatformCapabilities.isMobile,
     );
+
+    final (title, icon) = switch (kind) {
+      AgentErrorKind.auth => ('API Key 无效或无访问权限', Icons.key_off_outlined),
+      AgentErrorKind.rateLimit => ('请求限流或配额已耗尽', Icons.speed_outlined),
+      AgentErrorKind.network => ('无法连接到模型服务', Icons.wifi_off_rounded),
+      AgentErrorKind.timeout => ('连接模型服务超时', Icons.schedule_rounded),
+      AgentErrorKind.notConfigured => ('尚未配置 AI 服务', Icons.tune_rounded),
+      AgentErrorKind.notEntitled => (
+        '需要解锁 Filmly AI Pro',
+        Icons.lock_outline_rounded,
+      ),
+      AgentErrorKind.badRequest => ('模型请求参数有误', Icons.error_outline_rounded),
+      AgentErrorKind.server => ('模型服务暂时异常', Icons.cloud_off_outlined),
+      AgentErrorKind.unknown => ('对话未能完成', Icons.error_outline_rounded),
+    };
+
+    final actions = <Widget>[];
+    switch (kind) {
+      case AgentErrorKind.auth:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_settings'),
+            label: '前往 AI 设置',
+            primary: true,
+            onTap: () => _pushRoute('/config/ai'),
+          ),
+        );
+      case AgentErrorKind.rateLimit:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_retry'),
+            label: '重试',
+            primary: true,
+            onTap: () {
+              setState(() => _dismissedErrorKey = errorSig);
+              ref.read(agentSessionProvider.notifier).retryLastMessage();
+            },
+          ),
+        );
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_switch_model'),
+            label: '切换模型',
+            primary: false,
+            onTap: _openProviderSwitcher,
+          ),
+        );
+      case AgentErrorKind.network:
+      case AgentErrorKind.timeout:
+      case AgentErrorKind.server:
+      case AgentErrorKind.unknown:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_retry'),
+            label: '重试',
+            primary: true,
+            onTap: () {
+              setState(() => _dismissedErrorKey = errorSig);
+              ref.read(agentSessionProvider.notifier).retryLastMessage();
+            },
+          ),
+        );
+      case AgentErrorKind.badRequest:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_retry'),
+            label: '重试',
+            primary: false,
+            onTap: () {
+              setState(() => _dismissedErrorKey = errorSig);
+              ref.read(agentSessionProvider.notifier).retryLastMessage();
+            },
+          ),
+        );
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_settings'),
+            label: '前往 AI 设置',
+            primary: true,
+            onTap: () => _pushRoute('/config/ai'),
+          ),
+        );
+      case AgentErrorKind.notConfigured:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_settings'),
+            label: '配置 AI 服务',
+            primary: true,
+            onTap: () => _pushRoute('/config/ai'),
+          ),
+        );
+      case AgentErrorKind.notEntitled:
+        actions.add(
+          _ErrorActionChip(
+            key: const Key('agent_error_action_unlock_pro'),
+            label: '立即解锁 Pro',
+            primary: true,
+            onTap: () async {
+              final unlocked = await AiProPaywallSheet.show(context);
+              if (unlocked && mounted) {
+                setState(() => _dismissedErrorKey = errorSig);
+              }
+            },
+          ),
+        );
+    }
+
     return Padding(
       padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
       child: Align(
@@ -1009,43 +1339,62 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: _maxContentWidth),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            key: const Key('agent_error_card'),
+            padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
             decoration: BoxDecoration(
-              color: const Color(0xFFFFF0EE),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFF6CFCB)),
+              color: FilmlyPalette.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFF3C6C0)),
+              boxShadow: FilmlyPalette.cardShadow,
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: Text(
-                    message,
-                    style: const TextStyle(
-                      color: Color(0xFF9A3D21),
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
-                  ),
-                ),
-                if (isMissingKey) ...[
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: () => context.push('/config'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: FilmlyPalette.accent,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text(
-                      '去设置',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                Row(
+                  children: [
+                    Icon(icon, size: 16, color: const Color(0xFF9A3D21)),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          color: FilmlyPalette.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
+                    IconButton(
+                      tooltip: '关闭提示',
+                      onPressed: () =>
+                          setState(() => _dismissedErrorKey = errorSig),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 26,
+                        minHeight: 26,
+                      ),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: FilmlyPalette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  message,
+                  key: const Key('agent_error_text'),
+                  style: const TextStyle(
+                    color: Color(0xFF9A3D21),
+                    fontSize: 12.5,
+                    height: 1.4,
                   ),
-                ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
               ],
             ),
           ),
@@ -1063,6 +1412,316 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     }
     if (now.difference(local).inDays < 7) return '最近 7 天';
     return '更早';
+  }
+}
+
+class _ProviderSwitcherPanel extends ConsumerWidget {
+  const _ProviderSwitcherPanel({
+    required this.isSheet,
+    required this.onClose,
+    required this.onOpenSettings,
+  });
+
+  final bool isSheet;
+  final VoidCallback onClose;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(llmSettingsProvider);
+    final configuredIds = settings.configuredProviderIds;
+
+    return Container(
+      key: const Key('agent_provider_switcher'),
+      decoration: BoxDecoration(
+        color: FilmlyPalette.card,
+        borderRadius: isSheet
+            ? const BorderRadius.vertical(top: Radius.circular(22))
+            : BorderRadius.circular(20),
+        border: Border.all(color: FilmlyPalette.divider),
+        boxShadow: FilmlyPalette.cardShadow,
+      ),
+      padding: EdgeInsets.fromLTRB(18, isSheet ? 10 : 18, 18, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isSheet)
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: FilmlyPalette.surfaceStrong,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '切换模型服务',
+                  style: TextStyle(
+                    color: FilmlyPalette.textPrimary,
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                onPressed: onClose,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(
+                  Icons.close_rounded,
+                  size: 18,
+                  color: FilmlyPalette.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '可直接在已配置的服务商或推荐模型间切换。',
+            style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          if (configuredIds.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: FilmlyPalette.background,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: FilmlyPalette.divider),
+              ),
+              child: const Text(
+                '当前还没有已配置凭证的模型服务商。请先前往 AI 服务配置页填入 API Key 或连接本地 Ollama。',
+                style: TextStyle(
+                  color: FilmlyPalette.textSecondary,
+                  fontSize: 12.5,
+                  height: 1.45,
+                ),
+              ),
+            )
+          else
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: configuredIds.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final id = configuredIds[index];
+                  final preset = LlmProviderPresets.byIdOrCustom(id);
+                  final resolved = settings.resolveCredential(id);
+                  final active = settings.activeProviderId == id;
+                  final currentModel = resolved?.model.isNotEmpty == true
+                      ? resolved!.model
+                      : preset.defaultModel;
+                  final models = <String>{
+                    if (currentModel.isNotEmpty) currentModel,
+                    ...preset.suggestedModels,
+                  }.toList(growable: false);
+
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? FilmlyPalette.accentSoft
+                          : FilmlyPalette.background,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(
+                        color: active
+                            ? FilmlyPalette.accent
+                            : FilmlyPalette.divider,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        InkWell(
+                          key: Key('agent_switch_provider_${preset.id}'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () async {
+                            await ref
+                                .read(llmSettingsProvider.notifier)
+                                .setActiveProvider(preset.id);
+                            onClose();
+                          },
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: active
+                                      ? FilmlyPalette.accent
+                                      : const Color(0xFF34C759),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  preset.displayName,
+                                  style: TextStyle(
+                                    color: active
+                                        ? FilmlyPalette.accent
+                                        : FilmlyPalette.textPrimary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (active)
+                                const Text(
+                                  '当前使用',
+                                  style: TextStyle(
+                                    color: FilmlyPalette.accent,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                )
+                              else
+                                const Text(
+                                  '切换',
+                                  style: TextStyle(
+                                    color: FilmlyPalette.textSecondary,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (models.isNotEmpty && resolved != null) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final model in models)
+                                _SwitcherModelChip(
+                                  key: Key(
+                                    'agent_switch_model_${preset.id}_$model',
+                                  ),
+                                  label: model,
+                                  selected: active && currentModel == model,
+                                  onTap: () async {
+                                    await ref
+                                        .read(llmSettingsProvider.notifier)
+                                        .saveCredential(
+                                          preset.id,
+                                          resolved.copyWith(model: model),
+                                          activate: true,
+                                        );
+                                    onClose();
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 14),
+          FilmlyGlassButton(
+            key: const Key('agent_switcher_open_settings'),
+            label: configuredIds.isEmpty ? '前往配置 AI 服务' : '管理 AI 服务设置',
+            icon: Icons.tune_rounded,
+            accent: configuredIds.isEmpty,
+            onTap: onOpenSettings,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwitcherModelChip extends StatelessWidget {
+  const _SwitcherModelChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? FilmlyPalette.accent : FilmlyPalette.card,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? FilmlyPalette.accent : FilmlyPalette.divider,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.white : FilmlyPalette.textSecondary,
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorActionChip extends StatelessWidget {
+  const _ErrorActionChip({
+    super.key,
+    required this.label,
+    required this.primary,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool primary;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: primary ? FilmlyPalette.accent : FilmlyPalette.background,
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9),
+            border: primary ? null : Border.all(color: FilmlyPalette.divider),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: primary ? Colors.white : FilmlyPalette.textPrimary,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

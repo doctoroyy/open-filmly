@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../data/models/app_config.dart';
 import '../../data/models/resource_source.dart';
 import '../../providers/data_providers.dart';
+import '../../providers/intelligence_providers.dart';
 import '../../providers/smb_providers.dart';
 import '../../services/emby/emby_service.dart';
 import '../../core/platform/platform_capabilities.dart';
@@ -167,12 +168,15 @@ class _EmbyBrowserPageState extends ConsumerState<EmbyBrowserPage> {
             .getIdsWithoutPoster();
         final toEnrich = missing.where(result.mediaIds.contains).toList();
         if (toEnrich.isNotEmpty) {
+          final aiReady = ref.read(aiAccessProvider) == AiAccess.ready;
+          final llmClient = aiReady ? ref.read(llmClientProvider) : null;
           final meta = await ref
               .read(libraryMetadataSyncProvider)
               .enrichByIds(
                 mediaIds: toEnrich,
                 apiKey: config.tmdbApiKey,
-                geminiApiKey: config.geminiApiKey,
+                llmClient: llmClient,
+                aiEntitled: aiReady,
               );
           metaMsg = '，补全元数据 ${meta.updatedItems} 项';
         }

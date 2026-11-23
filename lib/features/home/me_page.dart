@@ -5,7 +5,9 @@ import 'package:go_router/go_router.dart';
 import '../../core/platform/platform_capabilities.dart';
 import '../../data/models/library_shelf.dart';
 import '../../providers/data_providers.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
 import '../../widgets/filmly_design.dart';
+import '../purchase/ai_pro_paywall.dart';
 
 /// 移动端「我的」页：参考 iOS 网易爆米花个人中心风格，
 /// 顶部展示 Open Filmly 品牌与实时媒体库统计卡片，下方为纯白分组列表。
@@ -62,6 +64,7 @@ class MePage extends ConsumerWidget {
 
     final movieCount = shelfCounts[LibraryShelf.movie] ?? 0;
     final tvCount = shelfCounts[LibraryShelf.tv] ?? 0;
+    final proEntitlement = ref.watch(proEntitlementProvider);
 
     return SafeArea(
       bottom: !PlatformCapabilities.isIOS,
@@ -190,7 +193,44 @@ class MePage extends ConsumerWidget {
                 tint: FilmlyPalette.accent,
                 label: 'Filmly Agent',
                 subtitle: '找片、体检与媒体库整理',
-                onTap: () => context.push('/agent'),
+                badge: Container(
+                  key: const Key('me_filmly_agent_pro_badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: proEntitlement.isUnlocked
+                        ? FilmlyPalette.accentSoft
+                        : FilmlyPalette.surface,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: proEntitlement.isUnlocked
+                          ? FilmlyPalette.accent.withValues(alpha: 0.25)
+                          : FilmlyPalette.divider,
+                    ),
+                  ),
+                  child: Text(
+                    'PRO',
+                    style: TextStyle(
+                      color: proEntitlement.isUnlocked
+                          ? FilmlyPalette.accent
+                          : FilmlyPalette.textSecondary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+                trailingText: proEntitlement.isUnlocked ? '已解锁' : '需买断',
+                onTap: () async {
+                  // 未解锁 AI Pro 时先弹出一次性买断付费墙，解锁后再进入 Agent 工作台。
+                  final unlocked =
+                      ref.read(proEntitlementProvider).isUnlocked ||
+                      await AiProPaywallSheet.show(context);
+                  if (!unlocked || !context.mounted) return;
+                  context.push('/agent');
+                },
               ),
             ],
           ),
@@ -321,6 +361,7 @@ class MePage extends ConsumerWidget {
     required Color tint,
     required String label,
     String? subtitle,
+    Widget? badge,
     String? trailingText,
     required VoidCallback onTap,
   }) {
@@ -346,13 +387,24 @@ class MePage extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          label,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: FilmlyPalette.textPrimary,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (badge != null) ...[
+                        const SizedBox(width: 7),
+                        badge,
+                      ],
+                    ],
                   ),
                   if (subtitle != null) ...[
                     const SizedBox(height: 1),

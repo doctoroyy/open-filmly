@@ -16,6 +16,7 @@ import '../../data/models/library_shelf.dart';
 import '../../data/models/media.dart';
 import '../../providers/data_providers.dart';
 import '../../providers/smb_providers.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
 import '../../widgets/filmly_design.dart';
 import '../../widgets/global_search.dart';
 import '../../widgets/media_poster_card.dart';
@@ -70,7 +71,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() => _refreshing = true);
     try {
       final config = await ref.read(configProvider.future);
-      final result = await ref.read(libraryAutoScanProvider).run(config);
+      final aiEntitled = ref.read(proEntitlementProvider).isUnlocked;
+      final result = await ref
+          .read(libraryAutoScanProvider)
+          .run(config, aiEntitled: aiEntitled);
       invalidateLibraryViews(ref);
       if (!mounted) return;
       final parts = <String>[

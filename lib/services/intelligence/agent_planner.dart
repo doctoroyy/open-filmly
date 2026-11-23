@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../data/intelligence/agent_models.dart';
+import '../llm/gemini_llm_client.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_types.dart';
 import 'local_rule_agent_planner.dart';
 
 class AgentIntent {
@@ -50,125 +53,59 @@ class AgentPlannerException implements Exception {
   String toString() => 'AgentPlannerException: $message';
 }
 
-/// Converts a natural-language request into the small, safe operation
-/// allowlist supported by [MediaAgentService]. Gemini never receives media
-/// files or paths and never executes an operation directly.
-class GeminiAgentPlanner implements MediaAgentPlanner {
-  GeminiAgentPlanner({
-    required this.apiKey,
-    this.model = 'gemini-2.5-flash',
-    this.client,
-  });
+/// 基于通用 [LlmClient] 的自然语言安全操作规划器。
+/// 仅将自然语言请求转换为白名单内的结构化计划，绝不向模型暴露文件路径或静默执行写操作。
+class LlmAgentPlanner implements MediaAgentPlanner {
+  LlmAgentPlanner({required this.client});
 
-  final String apiKey;
-  final String model;
-  final http.Client? client;
+  final LlmClient client;
 
   @override
   Future<AgentIntent> plan(String request) async {
     final normalized = request.trim();
-    if (apiKey.trim().isEmpty) {
-      throw const AgentPlannerException('尚未配置 Gemini API Key');
-    }
     if (normalized.isEmpty) {
       throw const AgentPlannerException('请输入希望 Agent 执行的任务');
     }
 
-    final requestClient = client ?? http.Client();
     try {
-      final endpoint = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
+      final response = await client.complete(
+        LlmRequest(
+          messages: [
+            LlmMessage(role: LlmRole.user, text: _prompt(normalized)),
+          ],
+          temperature: 0,
+          maxOutputTokens: 512,
+          jsonMode: true,
+          responseSchema: _responseSchema,
+        ),
       );
-      final response = await requestClient
-          .post(
-            endpoint,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey.trim(),
-            },
-            body: jsonEncode({
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': _prompt(normalized)},
-                  ],
-                },
-              ],
-              'generationConfig': {
-                'temperature': 0,
-                'maxOutputTokens': 512,
-                'responseMimeType': 'application/json',
-                'responseSchema': {
-                  'type': 'object',
-                  'properties': {
-                    'operation': {
-                      'type': 'string',
-                      'enum': [
-                        for (final value in MediaAgentOperation.values)
-                          value.name,
-                      ],
-                    },
-                    'query': {'type': 'string'},
-                    'collectionName': {'type': 'string'},
-                    'reasoning': {'type': 'string'},
-                  },
-                  'required': ['operation'],
-                  'propertyOrdering': [
-                    'operation',
-                    'query',
-                    'collectionName',
-                    'reasoning',
-                  ],
-                },
-              },
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw AgentPlannerException(
-          'Gemini 请求失败（HTTP ${response.statusCode}）：${_errorSummary(response.body)}',
-        );
-      }
-      return _parseResponse(response.body);
+      return _parseResponseText(response.text);
     } on AgentPlannerException {
       rethrow;
+    } on LlmException catch (error) {
+      throw AgentPlannerException(error.message);
     } catch (error) {
-      throw AgentPlannerException('Gemini Agent 规划失败：$error');
-    } finally {
-      if (client == null) requestClient.close();
+      throw AgentPlannerException(
+        'Agent 规划失败：${LlmHttpSupport.sanitizeErrorText('$error')}',
+      );
     }
   }
 
-  AgentIntent _parseResponse(String body) {
+  AgentIntent _parseResponseText(String rawText) {
     try {
-      final decoded = jsonDecode(body);
-      Map<String, dynamic>? candidate;
-      if (decoded is Map && decoded['candidates'] is List) {
-        final candidates = decoded['candidates'] as List;
-        if (candidates.isNotEmpty && candidates.first is Map) {
-          candidate = Map<String, dynamic>.from(candidates.first as Map);
-        }
-      }
-      final content = candidate?['content'];
-      final parts = content is Map ? content['parts'] : null;
-      String? rawText;
-      if (parts is List && parts.isNotEmpty && parts.first is Map) {
-        rawText = (parts.first as Map)['text']?.toString();
-      }
-      if (rawText == null || rawText.trim().isEmpty) {
-        throw const AgentPlannerException('Gemini 没有返回 Agent 规划');
+      if (rawText.trim().isEmpty) {
+        throw const AgentPlannerException('模型没有返回 Agent 规划');
       }
       final jsonText = _stripJsonEnvelope(rawText);
       final value = jsonDecode(jsonText);
       if (value is! Map) {
-        throw const AgentPlannerException('Gemini 返回的规划不是 JSON 对象');
+        throw const AgentPlannerException('模型返回的规划不是 JSON 对象');
       }
       final operationName = value['operation']?.toString().trim() ?? '';
       final operation = MediaAgentOperation.values.firstWhere(
         (item) => item.name == operationName,
         orElse: () => throw AgentPlannerException(
-          'Gemini 返回了不允许的 Agent 操作：$operationName',
+          '模型返回了不允许的 Agent 操作：$operationName',
         ),
       );
       return AgentIntent(
@@ -180,7 +117,7 @@ class GeminiAgentPlanner implements MediaAgentPlanner {
     } on AgentPlannerException {
       rethrow;
     } catch (error) {
-      throw AgentPlannerException('无法解析 Gemini Agent 规划：$error');
+      throw AgentPlannerException('无法解析 Agent 规划：$error');
     }
   }
 
@@ -198,25 +135,27 @@ class GeminiAgentPlanner implements MediaAgentPlanner {
     return result;
   }
 
-  String _errorSummary(String body) {
-    try {
-      final value = jsonDecode(body);
-      if (value is Map) {
-        final error = value['error'];
-        if (error is Map) {
-          final message = error['message']?.toString().trim();
-          if (message != null && message.isNotEmpty) {
-            return message.length > 240
-                ? '${message.substring(0, 240)}…'
-                : message;
-          }
-        }
-      }
-    } catch (_) {
-      // Use the generic status below when the provider returned non-JSON text.
-    }
-    return '服务未返回可用错误说明';
-  }
+  static final Map<String, dynamic> _responseSchema = {
+    'type': 'object',
+    'properties': {
+      'operation': {
+        'type': 'string',
+        'enum': [
+          for (final value in MediaAgentOperation.values) value.name,
+        ],
+      },
+      'query': {'type': 'string'},
+      'collectionName': {'type': 'string'},
+      'reasoning': {'type': 'string'},
+    },
+    'required': ['operation'],
+    'propertyOrdering': [
+      'operation',
+      'query',
+      'collectionName',
+      'reasoning',
+    ],
+  };
 
   String _prompt(String request) =>
       '''
@@ -242,4 +181,44 @@ class GeminiAgentPlanner implements MediaAgentPlanner {
 3. 如果用户没有提供合集名称，collectionName 留空。
 4. 只返回 JSON，不要 markdown，不要额外解释。
 ''';
+}
+
+/// 兼容既有测试与调用方的包装类：优先使用注入的 [LlmClient]，
+/// 若仅传入旧版 `apiKey` 参数则内部委托给 [GeminiLlmClient]。
+class GeminiAgentPlanner implements MediaAgentPlanner {
+  GeminiAgentPlanner({
+    this.llmClient,
+    this.apiKey = '',
+    this.model = 'gemini-2.5-flash',
+    this.client,
+  });
+
+  final LlmClient? llmClient;
+  final String apiKey;
+  final String model;
+  final http.Client? client;
+
+  @override
+  Future<AgentIntent> plan(String request) async {
+    final existing = llmClient;
+    if (existing != null) {
+      return LlmAgentPlanner(client: existing).plan(request);
+    }
+    if (apiKey.trim().isEmpty) {
+      throw const AgentPlannerException('尚未配置 Gemini API Key');
+    }
+    final ownsClient = client == null;
+    final requestClient = client ?? http.Client();
+    try {
+      final gemini = GeminiLlmClient(
+        apiKey: apiKey.trim(),
+        model: model,
+        httpClient: requestClient,
+        requestTimeout: const Duration(seconds: 45),
+      );
+      return await LlmAgentPlanner(client: gemini).plan(request);
+    } finally {
+      if (ownsClient) requestClient.close();
+    }
+  }
 }

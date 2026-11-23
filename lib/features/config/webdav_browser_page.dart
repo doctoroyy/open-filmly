@@ -6,6 +6,7 @@ import '../../core/platform/open_player.dart';
 import '../../data/models/app_config.dart';
 import '../../data/models/resource_source.dart';
 import '../../providers/data_providers.dart';
+import '../../providers/intelligence_providers.dart';
 import '../../providers/smb_providers.dart';
 import '../../services/library/media_library_entry_factory.dart';
 import '../../services/playback/external_subtitle_finder.dart';
@@ -356,12 +357,15 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
       if (config != null &&
           config.tmdbApiKey.isNotEmpty &&
           mediaIds.isNotEmpty) {
+        final aiReady = ref.read(aiAccessProvider) == AiAccess.ready;
+        final llmClient = aiReady ? ref.read(llmClientProvider) : null;
         final meta = await ref
             .read(libraryMetadataSyncProvider)
             .enrichByIds(
               mediaIds: mediaIds,
               apiKey: config.tmdbApiKey,
-              geminiApiKey: config.geminiApiKey,
+              llmClient: llmClient,
+              aiEntitled: aiReady,
             );
         metaMsg = '，元数据 ${meta.updatedItems} 项已更新';
       }

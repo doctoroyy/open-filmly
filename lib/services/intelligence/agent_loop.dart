@@ -4,36 +4,61 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../data/intelligence/agent_models.dart';
+import '../llm/gemini_llm_client.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_types.dart';
 import 'agent_event.dart';
 import 'agent_tool_registry.dart';
 
 /// Filmly Agent v2 统一 ReAct 运行时循环。
 ///
-/// - 斜杠命令：无需 LLM Key，直接调度正交工具并产出统一 `AgentEvent` 流。
-/// - 在线模式（配置 Gemini API Key）：多轮 Function Calling ReAct 循环（最多 6 轮），
-///   支持共享 Apple 原生 `http.Client` 与中途取消。
-/// - 本地模式（未配置 API Key）：本地意图路由器，严格复用同一套工具与事件流协议。
+/// - 斜杠命令：无需模型 Key，直接调度正交工具并产出统一 `AgentEvent` 流。
+/// - 在线模式（配置任意 [LlmClient] 或兼容的 `geminiApiKey`）：多轮 Function Calling ReAct 循环（最多 6 轮），
+///   优先走实时 SSE 流式输出，流失败且未产生输出前自动回退非流式补全。
+/// - 本地模式（未配置远程模型或未解锁 Pro）：本地意图路由器，严格复用同一套工具与事件流协议。
 class AgentLoop {
   AgentLoop({
     required this.registry,
+    this.llmClient,
     this.geminiApiKey = '',
     this.model = 'gemini-2.5-flash',
+    String? modeLabel,
+    String apiKeyForSanitize = '',
     this.httpClient,
+    this.isEntitled = true,
     this.maxSteps = 6,
     this.requestTimeout = const Duration(seconds: 45),
-  });
+  }) : _explicitModeLabel = modeLabel?.trim() ?? '',
+       _apiKeyForSanitize = apiKeyForSanitize.trim();
 
   final AgentToolRegistry registry;
+  final LlmClient? llmClient;
   final String geminiApiKey;
   final String model;
+  final String _explicitModeLabel;
+  final String _apiKeyForSanitize;
   final http.Client? httpClient;
+
+  /// 是否已解锁 AI Pro（未解锁时禁止调用云端大模型，并返回 [AgentErrorKind.notEntitled]）。
+  final bool isEntitled;
   final int maxSteps;
   final Duration requestTimeout;
 
-  bool get hasApiKey => geminiApiKey.trim().isNotEmpty;
+  /// 当前是否具备可用的在线大模型客户端（且已解锁权限）。
+  bool get hasApiKey =>
+      isEntitled && (llmClient != null || geminiApiKey.trim().isNotEmpty);
 
+  /// 用于 UI 展示的当前运行模式标签。
   String get modeLabel {
+    if (_explicitModeLabel.isNotEmpty) return _explicitModeLabel;
     if (!hasApiKey) return '本地模式';
+    final client = llmClient;
+    if (client != null) {
+      if (client.providerId == 'gemini' && client.model == 'gemini-2.5-flash') {
+        return 'Gemini 2.5 Flash';
+      }
+      return client.model;
+    }
     if (model == 'gemini-2.5-flash') return 'Gemini 2.5 Flash';
     return model;
   }
@@ -223,126 +248,117 @@ class AgentLoop {
   }) async* {
     yield const AgentThinkingEvent(text: '正在思考并规划工具调用…');
 
-    final contents = <Map<String, dynamic>>[
+    final messages = <LlmMessage>[
+      const LlmMessage(role: LlmRole.system, text: _systemInstruction),
       for (final message in history)
         if (message.content.trim().isNotEmpty)
-          {
-            'role': message.role == AgentConversationRole.model
-                ? 'model'
-                : 'user',
-            'parts': [
-              {'text': message.content.trim()},
-            ],
-          },
-      {
-        'role': 'user',
-        'parts': [
-          {'text': prompt},
-        ],
-      },
+          LlmMessage(
+            role: message.role == AgentConversationRole.model
+                ? LlmRole.assistant
+                : LlmRole.user,
+            text: message.content.trim(),
+          ),
+      LlmMessage(role: LlmRole.user, text: prompt),
     ];
 
-    final ownClient = httpClient == null;
-    final client = httpClient ?? http.Client();
+    final ownClient = llmClient == null && httpClient == null;
+    final fallbackHttpClient = ownClient ? http.Client() : httpClient;
+    final effectiveClient =
+        llmClient ??
+        GeminiLlmClient(
+          apiKey: geminiApiKey.trim(),
+          model: model,
+          httpClient: fallbackHttpClient!,
+          requestTimeout: requestTimeout,
+        );
+    final toolSpecs = registry.llmToolSpecs;
     final traces = <AgentToolTrace>[];
     final resultItems = <AgentResultItem>[];
     MediaAgentPlan? latestPlan;
     var finalReply = '';
 
     try {
-      final endpoint = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
-      );
-
       for (var step = 0; step < maxSteps; step++) {
         if (cancelToken?.isCancelled == true) return;
 
-        final requestBody = jsonEncode({
-          'systemInstruction': {
-            'parts': [
-              {'text': _systemInstruction},
-            ],
-          },
-          'contents': contents,
-          'tools': [
-            {'functionDeclarations': registry.functionDeclarations},
-          ],
-          'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 1024},
-        });
-
-        final response = await _postWithCancel(
-          client: client,
-          endpoint: endpoint,
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiApiKey.trim(),
-          },
-          body: requestBody,
+        final request = LlmRequest(
+          messages: List.unmodifiable(messages),
+          tools: toolSpecs,
+          temperature: 0.2,
+          maxOutputTokens: 2048,
           cancelToken: cancelToken,
         );
-        if (response == null || cancelToken?.isCancelled == true) return;
 
-        if (response.statusCode == 401 || response.statusCode == 403) {
-          yield const AgentErrorEvent(
-            message: 'Gemini API Key 无效或无权限，请在设置中检查后重试。',
-            isMissingKey: true,
-          );
-          return;
-        }
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          yield AgentErrorEvent(
-            message: '模型请求失败（HTTP ${response.statusCode}），请稍后重试。',
-          );
-          return;
-        }
+        final stepTextBuffer = StringBuffer();
+        final stepToolCalls = <LlmToolCall>[];
+        var emittedOutput = false;
 
-        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-        final candidates = decoded is Map ? decoded['candidates'] : null;
-        final candidate = candidates is List && candidates.isNotEmpty
-            ? candidates.first
-            : null;
-        final content = candidate is Map ? candidate['content'] : null;
-        final parts = content is Map && content['parts'] is List
-            ? content['parts'] as List
-            : const [];
-
-        final functionCalls = <Map<String, dynamic>>[];
-        final textBuffer = StringBuffer();
-
-        for (final part in parts) {
-          if (part is! Map) continue;
-          if (part['functionCall'] is Map) {
-            functionCalls.add(
-              Map<String, dynamic>.from(part['functionCall'] as Map),
-            );
-          }
-          if (part['text'] != null) {
-            textBuffer.write(part['text'].toString());
-          }
-        }
-
-        if (functionCalls.isNotEmpty) {
-          contents.add({
-            'role': 'model',
-            'parts': [
-              if (textBuffer.toString().trim().isNotEmpty)
-                {'text': textBuffer.toString().trim()},
-              for (final call in functionCalls) {'functionCall': call},
-            ],
-          });
-
-          final responseParts = <Map<String, dynamic>>[];
-          for (final call in functionCalls) {
+        try {
+          await for (final event in effectiveClient.stream(request)) {
             if (cancelToken?.isCancelled == true) return;
-            final toolName = call['name']?.toString() ?? '';
-            final rawArgs = call['args'];
-            final toolArgs = rawArgs is Map
-                ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
-                : <String, dynamic>{};
+            switch (event) {
+              case LlmTextDelta(:final delta):
+                if (delta.isNotEmpty) {
+                  emittedOutput = true;
+                  stepTextBuffer.write(delta);
+                  yield AgentTextDeltaEvent(delta: delta);
+                }
+              case LlmToolCallEvent(:final call):
+                emittedOutput = true;
+                stepToolCalls.add(call);
+              case LlmDone(:final response):
+                if (stepTextBuffer.isEmpty && response.text.isNotEmpty) {
+                  emittedOutput = true;
+                  stepTextBuffer.write(response.text);
+                  yield AgentTextDeltaEvent(delta: response.text);
+                }
+                if (stepToolCalls.isEmpty && response.toolCalls.isNotEmpty) {
+                  emittedOutput = true;
+                  stepToolCalls.addAll(response.toolCalls);
+                }
+            }
+          }
+        } catch (streamError) {
+          if (cancelToken?.isCancelled == true) return;
+          final shouldFallback =
+              !emittedOutput &&
+              !(streamError is LlmException &&
+                  (streamError.kind == LlmErrorKind.auth ||
+                      streamError.kind == LlmErrorKind.rateLimit ||
+                      streamError.kind == LlmErrorKind.timeout ||
+                      streamError.kind == LlmErrorKind.notConfigured ||
+                      streamError.kind == LlmErrorKind.notEntitled));
+          if (!shouldFallback) rethrow;
 
+          // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
+          final response = await effectiveClient.complete(request);
+          if (cancelToken?.isCancelled == true) return;
+          if (response.text.isNotEmpty) {
+            stepTextBuffer.write(response.text);
+            for (final chunk in _chunkText(response.text)) {
+              if (cancelToken?.isCancelled == true) return;
+              yield AgentTextDeltaEvent(delta: chunk);
+            }
+          }
+          stepToolCalls.addAll(response.toolCalls);
+        }
+
+        if (cancelToken?.isCancelled == true) return;
+
+        if (stepToolCalls.isNotEmpty) {
+          messages.add(
+            LlmMessage(
+              role: LlmRole.assistant,
+              text: stepTextBuffer.toString(),
+              toolCalls: List.unmodifiable(stepToolCalls),
+            ),
+          );
+
+          for (final call in stepToolCalls) {
+            if (cancelToken?.isCancelled == true) return;
             final stepOut = await _executeToolStep(
-              toolName: toolName,
-              arguments: toolArgs,
+              toolName: call.name,
+              arguments: call.arguments,
               traces: traces,
               resultItems: resultItems,
               cancelToken: cancelToken,
@@ -357,24 +373,25 @@ class AgentLoop {
               yield AgentPlanProposalEvent(plan: latestPlan!);
             }
 
-            responseParts.add({
-              'functionResponse': {
-                'name': toolName,
-                'response': {
+            messages.add(
+              LlmMessage(
+                role: LlmRole.tool,
+                toolCallId: call.id,
+                toolName: call.name,
+                text: jsonEncode({
                   'success': stepOut.result.success,
                   'summary': stepOut.result.summary,
                   ...stepOut.result.output,
-                },
-              },
-            });
+                }),
+              ),
+            );
           }
 
-          contents.add({'role': 'user', 'parts': responseParts});
           yield const AgentThinkingEvent(text: '正在汇总工具结果…');
           continue;
         }
 
-        finalReply = textBuffer.toString().trim();
+        finalReply = stepTextBuffer.toString().trim();
         break;
       }
 
@@ -384,9 +401,11 @@ class AgentLoop {
           ? finalReply
           : (latestPlan != null ? '已为你生成可审批的操作计划，请在下方确认后再执行。' : '处理完成。');
 
-      for (final chunk in _chunkText(resolvedText)) {
-        if (cancelToken?.isCancelled == true) return;
-        yield AgentTextDeltaEvent(delta: chunk);
+      if (finalReply.isEmpty && resolvedText.isNotEmpty) {
+        for (final chunk in _chunkText(resolvedText)) {
+          if (cancelToken?.isCancelled == true) return;
+          yield AgentTextDeltaEvent(delta: chunk);
+        }
       }
       yield AgentTurnCompleteEvent(
         finalText: resolvedText,
@@ -394,14 +413,43 @@ class AgentLoop {
         resultItems: _dedupeResultItems(resultItems),
         plan: latestPlan,
       );
+    } on LlmException catch (error) {
+      if (cancelToken?.isCancelled == true) return;
+      final kind = _mapLlmErrorKind(error.kind);
+      yield AgentErrorEvent(
+        message: error.message,
+        isMissingKey: kind == AgentErrorKind.notConfigured,
+        kind: kind,
+      );
     } on TimeoutException {
-      yield const AgentErrorEvent(message: '连接模型超时，请检查网络或代理设置后重试。');
+      if (cancelToken?.isCancelled == true) return;
+      yield const AgentErrorEvent(
+        message: '连接模型超时，请检查网络或代理设置后重试。',
+        kind: AgentErrorKind.timeout,
+      );
     } catch (error) {
       if (cancelToken?.isCancelled == true) return;
-      yield AgentErrorEvent(message: 'Agent 执行失败：$error');
+      final sanitizedInput = LlmHttpSupport.sanitizeErrorText(
+        LlmHttpSupport.sanitizeErrorText('$error', apiKey: geminiApiKey),
+        apiKey: _apiKeyForSanitize,
+      );
+      final mapped = LlmHttpSupport.mapTransportError(
+        error is Exception ? error : sanitizedInput,
+        apiKey: _apiKeyForSanitize.isNotEmpty ? _apiKeyForSanitize : geminiApiKey,
+      );
+      final safeMessage = LlmHttpSupport.sanitizeErrorText(
+        LlmHttpSupport.sanitizeErrorText(mapped.message, apiKey: geminiApiKey),
+        apiKey: _apiKeyForSanitize,
+      );
+      yield AgentErrorEvent(
+        message: mapped.kind == LlmErrorKind.unknown
+            ? 'Agent 执行失败：$sanitizedInput'
+            : safeMessage,
+        kind: _mapLlmErrorKind(mapped.kind),
+      );
     } finally {
       if (ownClient) {
-        client.close();
+        fallbackHttpClient?.close();
       }
     }
   }
@@ -415,10 +463,19 @@ class AgentLoop {
 
     final route = _routeLocalIntent(prompt);
     if (route == null) {
+      if (!isEntitled) {
+        yield const AgentErrorEvent(
+          message:
+              '当前尚未解锁 Filmly AI Pro，无法使用多模型自然语言对话；请解锁后重试，或使用 /find、/audit、/recommend、/rename、/memory 命令。',
+          kind: AgentErrorKind.notEntitled,
+        );
+        return;
+      }
       yield const AgentErrorEvent(
         message:
-            '当前为本地模式，无法理解该自由自然语言请求。可配置 Gemini API Key 开启完整对话，或使用 /find、/audit、/recommend、/rename、/memory 命令。',
+            '当前为本地模式，无法理解该自由自然语言请求。请在「AI 服务」中配置模型开启完整对话，或使用 /find、/audit、/recommend、/rename、/memory 命令。',
         isMissingKey: true,
+        kind: AgentErrorKind.notConfigured,
       );
       return;
     }
@@ -511,21 +568,18 @@ class AgentLoop {
     return (events: events, result: result);
   }
 
-  Future<http.Response?> _postWithCancel({
-    required http.Client client,
-    required Uri endpoint,
-    required Map<String, String> headers,
-    required String body,
-    AgentCancellationToken? cancelToken,
-  }) async {
-    final future = client
-        .post(endpoint, headers: headers, body: body)
-        .timeout(requestTimeout);
-    if (cancelToken == null) return future;
-    return Future.any<http.Response?>([
-      future,
-      cancelToken.onCancelled.then((_) => null),
-    ]);
+  AgentErrorKind _mapLlmErrorKind(LlmErrorKind kind) {
+    return switch (kind) {
+      LlmErrorKind.auth => AgentErrorKind.auth,
+      LlmErrorKind.rateLimit => AgentErrorKind.rateLimit,
+      LlmErrorKind.network => AgentErrorKind.network,
+      LlmErrorKind.timeout => AgentErrorKind.timeout,
+      LlmErrorKind.badRequest => AgentErrorKind.badRequest,
+      LlmErrorKind.server => AgentErrorKind.server,
+      LlmErrorKind.notConfigured => AgentErrorKind.notConfigured,
+      LlmErrorKind.notEntitled => AgentErrorKind.notEntitled,
+      LlmErrorKind.unknown => AgentErrorKind.unknown,
+    };
   }
 
   _LocalToolRoute? _routeLocalIntent(String prompt) {

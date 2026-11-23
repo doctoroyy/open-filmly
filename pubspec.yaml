@@ -2,7 +2,7 @@ name: open_filmly
 description: "Open Filmly — cross-platform media library (Flutter rewrite)."
 publish_to: 'none'
 
-version: 1.0.0+3
+version: 1.0.0+4
 
 environment:
   sdk: ^3.12.0
@@ -36,6 +36,8 @@ dependencies:
   cupertino_native_better: ^1.5.2
   desktop_multi_window: ^0.3.0
   cupertino_http: ^3.1.0
+  in_app_purchase: ^3.3.1
+  flutter_markdown_plus: ^1.0.12
 dev_dependencies:
   flutter_test:
     sdk: flutter

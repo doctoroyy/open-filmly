@@ -2,7 +2,11 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Result of AI-based media name recognition.
+import '../llm/gemini_llm_client.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_types.dart';
+
+/// AI 媒体文件/目录名识别结果。
 class MediaNameRecognition {
   const MediaNameRecognition({
     required this.cleanTitle,
@@ -17,25 +21,39 @@ class MediaNameRecognition {
   final double confidence;
 }
 
-/// Uses Gemini AI to intelligently parse media file/folder names into
-/// clean searchable titles — the same approach as the Electron version's
-/// IntelligentNameRecognizer.
+/// 基于通用 [LlmClient] 的智能文件名清洗与影视标题识别服务。
+/// 当未配置模型或未解锁 AI Pro 时静默返回 `null`，自动回退至本地正则解析。
 class IntelligentNameRecognizer {
-  IntelligentNameRecognizer(this._client);
+  IntelligentNameRecognizer(this._client, {this.defaultClient});
 
   final http.Client _client;
+  final LlmClient? defaultClient;
 
-  static const _geminiEndpoint =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
+  /// 暴露共享的 HTTP 客户端，便于上层按配置构建 [LlmClient]。
+  http.Client get httpClient => _client;
 
-  /// Recognize a media title from a filename and optional file path.
-  /// Returns null if recognition fails or API key is missing.
+  /// 从文件名与可选路径中识别干净的影视标题。
+  /// 未解锁、未配置或调用失败时静默返回 `null`。
   Future<MediaNameRecognition?> recognize(
     String filename, {
     String? filePath,
-    required String geminiApiKey,
+    LlmClient? llmClient,
+    String geminiApiKey = '',
+    bool isEntitled = true,
   }) async {
-    if (geminiApiKey.isEmpty) return null;
+    if (!isEntitled) return null;
+
+    final effectiveClient =
+        llmClient ??
+        defaultClient ??
+        (geminiApiKey.trim().isEmpty
+            ? null
+            : GeminiLlmClient(
+                apiKey: geminiApiKey.trim(),
+                model: 'gemini-2.0-flash',
+                httpClient: _client,
+              ));
+    if (effectiveClient == null) return null;
 
     final prompt =
         '''
@@ -71,37 +89,25 @@ ${filePath != null ? '文件路径：$filePath' : ''}
 ''';
 
     try {
-      final uri = Uri.parse('$_geminiEndpoint?key=$geminiApiKey');
-      final response = await _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'contents': [
-            {
-              'parts': [
-                {'text': prompt},
-              ],
-            },
-          ],
-          'generationConfig': {'temperature': 0.1, 'maxOutputTokens': 256},
-        }),
+      final response = await effectiveClient.complete(
+        LlmRequest(
+          messages: [LlmMessage(role: LlmRole.user, text: prompt)],
+          temperature: 0.1,
+          maxOutputTokens: 256,
+          jsonMode: true,
+        ),
       );
+      final text = response.text.trim();
+      if (text.isEmpty) return null;
 
-      if (response.statusCode != 200) return null;
-
-      final decoded = jsonDecode(response.body);
-      final text =
-          decoded['candidates']?[0]?['content']?['parts']?[0]?['text']
-              as String?;
-      if (text == null || text.isEmpty) return null;
-
-      // Parse JSON from response (strip markdown code blocks if present)
-      var cleanText = text
+      // 兼容清理可能出现的 Markdown 代码块包裹
+      final cleanText = text
           .replaceAll(RegExp(r'```json\s*'), '')
           .replaceAll(RegExp(r'```\s*'), '')
           .trim();
 
-      final parsed = jsonDecode(cleanText) as Map<String, dynamic>;
+      final parsed = jsonDecode(cleanText);
+      if (parsed is! Map<String, dynamic>) return null;
 
       return MediaNameRecognition(
         cleanTitle: (parsed['cleanTitle'] as String?)?.trim() ?? filename,
@@ -109,8 +115,8 @@ ${filePath != null ? '文件路径：$filePath' : ''}
         year: parsed['year'] as String?,
         confidence: (parsed['confidence'] as num?)?.toDouble() ?? 0.5,
       );
-    } catch (e) {
-      // AI recognition is best-effort; fall through to regex-based parsing
+    } catch (_) {
+      // AI 识别为增强项，任何异常均静默回退到本地正则解析
       return null;
     }
   }

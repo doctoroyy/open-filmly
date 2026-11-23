@@ -1,3 +1,5 @@
+import '../../services/llm/llm_provider_presets.dart';
+import '../../services/llm/llm_settings.dart';
 import 'resource_source.dart';
 
 /// Persisted application configuration, serialized as JSON under the
@@ -16,6 +18,7 @@ class AppConfig {
     this.tmdbApiBaseUrl = '',
     this.tmdbImageBaseUrl = '',
     this.geminiApiKey = '',
+    this.llm = const LlmSettings(),
     this.aiExecutionMode = 'local',
     this.aiWorkerPath = '',
     this.aiModelDirectory = '',
@@ -46,6 +49,8 @@ class AppConfig {
   final String tmdbApiBaseUrl;
   final String tmdbImageBaseUrl;
   final String geminiApiKey;
+  /// 多模型服务商配置；旧版仅配置 [geminiApiKey] 时会在读取与解析时自动迁移到此字段。
+  final LlmSettings llm;
   final String aiExecutionMode;
   final String aiWorkerPath;
   final String aiModelDirectory;
@@ -64,6 +69,25 @@ class AppConfig {
   final String embyUsername;
   final String embyPassword;
   final List<ResourceSource> resourceSources;
+
+  /// 获取生效的多模型配置；若 [llm] 尚未写入任何服务商且旧 [geminiApiKey] 非空，则自动兼容迁移。
+  LlmSettings get effectiveLlmSettings {
+    if (llm.providers.isNotEmpty || llm.hasAnyConfiguredProvider) {
+      return llm;
+    }
+    final legacyKey = geminiApiKey.trim();
+    if (legacyKey.isEmpty) return llm;
+    return LlmSettings(
+      activeProviderId: LlmProviderPresets.gemini.id,
+      providers: {
+        LlmProviderPresets.gemini.id: LlmProviderCredential(
+          apiKey: legacyKey,
+          baseUrl: LlmProviderPresets.gemini.defaultBaseUrl,
+          model: LlmProviderPresets.gemini.defaultModel,
+        ),
+      },
+    );
+  }
 
   factory AppConfig.fromJson(Map<String, dynamic> json) {
     String pick(List<String> keys) {
@@ -118,6 +142,26 @@ class AppConfig {
         );
       }
     }
+    final legacyGeminiKey = pick(['geminiApiKey', 'geminiApi']);
+    final rawLlm = json['llm'];
+    var parsedLlm = rawLlm is Map
+        ? LlmSettings.fromJson(Map<String, dynamic>.from(rawLlm))
+        : const LlmSettings();
+    // 若新版 llm 为空/未配置且旧版 geminiApiKey 非空，自动迁移生成 Gemini 凭证并激活
+    if (!parsedLlm.hasAnyConfiguredProvider &&
+        parsedLlm.providers.isEmpty &&
+        legacyGeminiKey.trim().isNotEmpty) {
+      parsedLlm = LlmSettings(
+        activeProviderId: LlmProviderPresets.gemini.id,
+        providers: {
+          LlmProviderPresets.gemini.id: LlmProviderCredential(
+            apiKey: legacyGeminiKey.trim(),
+            baseUrl: LlmProviderPresets.gemini.defaultBaseUrl,
+            model: LlmProviderPresets.gemini.defaultModel,
+          ),
+        },
+      );
+    }
     return AppConfig(
       smbHost: pick(['smbHost', 'host', 'ip']),
       smbUsername: pick(['smbUsername', 'username']).isEmpty
@@ -132,7 +176,8 @@ class AppConfig {
       tmdbApiKey: pick(['tmdbApiKey', 'tmdbApi']),
       tmdbApiBaseUrl: pick(['tmdbApiBaseUrl']),
       tmdbImageBaseUrl: pick(['tmdbImageBaseUrl']),
-      geminiApiKey: pick(['geminiApiKey', 'geminiApi']),
+      geminiApiKey: legacyGeminiKey,
+      llm: parsedLlm,
       aiExecutionMode: pick(['aiExecutionMode']).isEmpty
           ? 'local'
           : pick(['aiExecutionMode']),
@@ -173,6 +218,7 @@ class AppConfig {
     'tmdbApiBaseUrl': tmdbApiBaseUrl,
     'tmdbImageBaseUrl': tmdbImageBaseUrl,
     'geminiApiKey': geminiApiKey,
+    'llm': llm.toJson(),
     'aiExecutionMode': aiExecutionMode,
     'aiWorkerPath': aiWorkerPath,
     'aiModelDirectory': aiModelDirectory,
@@ -206,6 +252,7 @@ class AppConfig {
     String? tmdbApiBaseUrl,
     String? tmdbImageBaseUrl,
     String? geminiApiKey,
+    LlmSettings? llm,
     String? aiExecutionMode,
     String? aiWorkerPath,
     String? aiModelDirectory,
@@ -236,6 +283,7 @@ class AppConfig {
       tmdbApiBaseUrl: tmdbApiBaseUrl ?? this.tmdbApiBaseUrl,
       tmdbImageBaseUrl: tmdbImageBaseUrl ?? this.tmdbImageBaseUrl,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
+      llm: llm ?? this.llm,
       aiExecutionMode: aiExecutionMode ?? this.aiExecutionMode,
       aiWorkerPath: aiWorkerPath ?? this.aiWorkerPath,
       aiModelDirectory: aiModelDirectory ?? this.aiModelDirectory,

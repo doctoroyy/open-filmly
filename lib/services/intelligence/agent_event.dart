@@ -101,10 +101,34 @@ final class AgentTurnCompleteEvent extends AgentEvent {
   final MediaAgentPlan? plan;
 }
 
+/// Agent 运行错误细分类型，用于前端错误卡片展示针对性的修复操作。
+enum AgentErrorKind {
+  auth,
+  rateLimit,
+  network,
+  timeout,
+  badRequest,
+  server,
+  notConfigured,
+  notEntitled,
+  unknown,
+}
+
 /// 错误或能力受限事件。
 final class AgentErrorEvent extends AgentEvent {
-  const AgentErrorEvent({required this.message, this.isMissingKey = false});
+  const AgentErrorEvent({
+    required this.message,
+    this.isMissingKey = false,
+    this.kind = AgentErrorKind.unknown,
+  });
 
   final String message;
   final bool isMissingKey;
+  final AgentErrorKind kind;
+
+  /// 兼容仅设置了 [isMissingKey] 的旧调用方，返回有效的错误分类。
+  AgentErrorKind get effectiveKind =>
+      (kind == AgentErrorKind.unknown && isMissingKey)
+      ? AgentErrorKind.notConfigured
+      : kind;
 }

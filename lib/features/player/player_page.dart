@@ -33,6 +33,8 @@ import '../../services/intelligence/intelligence_storage.dart';
 import '../../services/intelligence/smart_skip_service.dart';
 import '../../data/intelligence/watch_event_repository.dart';
 import '../../features/intelligence/companion_sheet.dart';
+import '../../features/purchase/ai_pro_paywall.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
 
 /// Host handle so the window chrome can stop VLC **before** the NSWindow is
 /// torn down (otherwise audio keeps playing in the background).
@@ -655,6 +657,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   Future<void> _openCompanion() async {
+    // AI 字幕伴看为 Filmly AI Pro 能力，进入前校验一次性买断权益。
+    final unlocked =
+        ref.read(proEntitlementProvider).isUnlocked ||
+        await AiProPaywallSheet.show(context);
+    if (!unlocked || !mounted) return;
     final localPath = _localPathForAiSubtitle(_uri);
     if (localPath == null) {
       _showToast('AI Companion 当前只支持本地媒体');

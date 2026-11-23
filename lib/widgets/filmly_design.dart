@@ -336,7 +336,6 @@ class _FilmlyGlassButtonState extends State<FilmlyGlassButton> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        key: widget.key,
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),

@@ -3,6 +3,7 @@ import '../../data/intelligence/smart_collection_repository.dart';
 import '../../data/models/media.dart';
 import '../../data/repositories/media_repository.dart';
 import '../../data/repositories/playback_progress_repository.dart';
+import '../llm/llm_types.dart';
 import 'library_health_service.dart';
 import 'library_intelligence_indexer.dart';
 import 'media_agent_service.dart';
@@ -54,6 +55,13 @@ class AgentToolDefinition {
     'description': description,
     'parameters': parametersSchema,
   };
+
+  /// 导出为跨模型统一的 [LlmToolSpec] 工具定义。
+  LlmToolSpec toLlmToolSpec() => LlmToolSpec(
+    name: name,
+    description: description,
+    parameters: parametersSchema,
+  );
 }
 
 /// Filmly Agent v2 正交工具注册表（7 只读工具 + 3 写操作提案工具）。
@@ -94,6 +102,10 @@ class AgentToolRegistry {
   List<Map<String, dynamic>> get functionDeclarations => _tools.values
       .map((tool) => tool.toFunctionDeclaration())
       .toList(growable: false);
+
+  /// 导出所有工具的跨模型统一规格列表。
+  List<LlmToolSpec> get llmToolSpecs =>
+      _tools.values.map((tool) => tool.toLlmToolSpec()).toList(growable: false);
 
   AgentToolDefinition? find(String name) => _tools[name];
 

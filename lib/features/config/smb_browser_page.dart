@@ -9,6 +9,7 @@ import '../../core/platform/open_player.dart';
 import '../../data/models/app_config.dart';
 import '../../data/models/resource_source.dart';
 import '../../providers/data_providers.dart';
+import '../../providers/intelligence_providers.dart';
 import '../../providers/smb_providers.dart';
 import '../../services/playback/external_subtitle_finder.dart';
 import '../../services/playback/playback_source_resolver.dart';
@@ -253,12 +254,15 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
       final config = await ref.read(configProvider.future);
       var metadataMessage = '';
       if (config.tmdbApiKey.isNotEmpty && mediaIds.isNotEmpty) {
+        final aiReady = ref.read(aiAccessProvider) == AiAccess.ready;
+        final llmClient = aiReady ? ref.read(llmClientProvider) : null;
         final metadataResult = await ref
             .read(libraryMetadataSyncProvider)
             .enrichByIds(
               mediaIds: mediaIds,
               apiKey: config.tmdbApiKey,
-              geminiApiKey: config.geminiApiKey,
+              llmClient: llmClient,
+              aiEntitled: aiReady,
             );
         metadataMessage =
             '，元数据更新 ${metadataResult.updatedItems}/${metadataResult.requestedItems}';

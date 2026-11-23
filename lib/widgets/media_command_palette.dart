@@ -7,9 +7,11 @@ import '../core/platform/open_player.dart';
 import '../core/router/app_router.dart';
 import '../data/models/media.dart';
 import '../features/player/player_page.dart';
+import '../features/purchase/ai_pro_paywall.dart';
 import '../providers/data_providers.dart';
 import '../providers/intelligence_providers.dart';
 import '../services/intelligence/semantic_search_service.dart';
+import '../services/purchase/pro_entitlement_service.dart';
 import 'filmly_design.dart';
 
 /// Desktop-first command palette. Search opens library destinations directly;
@@ -137,8 +139,14 @@ class _MediaCommandPaletteSheetState
 
   Future<void> _openAgent() async {
     final prompt = _query.trim();
+    final unlockedNow = ref.read(proEntitlementProvider).isUnlocked;
     await _dismissForNavigation();
     if (!widget.appContext.mounted) return;
+    if (!unlockedNow) {
+      // 未解锁时先弹出 AI Pro 付费墙，用户买断或恢复后再继续跳转。
+      final unlocked = await AiProPaywallSheet.show(widget.appContext);
+      if (!unlocked || !widget.appContext.mounted) return;
+    }
     final location = prompt.isEmpty
         ? '/agent'
         : '/agent?prompt=${Uri.encodeQueryComponent(prompt)}';
@@ -147,8 +155,14 @@ class _MediaCommandPaletteSheetState
 
   Future<void> _openAskFilmly() async {
     final query = _query.trim();
+    final unlockedNow = ref.read(proEntitlementProvider).isUnlocked;
     await _dismissForNavigation();
     if (!widget.appContext.mounted) return;
+    if (!unlockedNow) {
+      // 未解锁时先弹出 AI Pro 付费墙，避免未授权进入 AI 对话。
+      final unlocked = await AiProPaywallSheet.show(widget.appContext);
+      if (!unlocked || !widget.appContext.mounted) return;
+    }
     final location = query.isEmpty
         ? '/ask'
         : '/ask?q=${Uri.encodeQueryComponent(query)}';

@@ -1,8 +1,9 @@
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
 
 import '../../data/intelligence/intelligence_models.dart';
+import '../llm/gemini_llm_client.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_types.dart';
 import 'content_segment_service.dart';
 import 'spoiler_guard_service.dart';
 import 'transcript_service.dart';
@@ -186,14 +187,56 @@ class MediaContextService {
   }
 }
 
-/// Optional Gemini companion that only sees spoiler-safe transcript context.
+/// 基于通用 [LlmClient] 的防剧透 AI 伴看回答器。
+class LlmCompanionResponder {
+  LlmCompanionResponder({required this.client});
+
+  final LlmClient client;
+
+  Future<String> call({
+    required String question,
+    required String safeContext,
+    required int positionMs,
+  }) async {
+    final response = await client.complete(
+      LlmRequest(
+        messages: [
+          LlmMessage(
+            role: LlmRole.user,
+            text:
+                '你是 Open Filmly 的 AI Companion。用户当前播放到 ${_format(positionMs)}。\n'
+                '你只能根据“已看过的内容”回答，严禁剧透后续剧情。\n'
+                '如果上下文不足以回答，就明确说不知道，并建议回看相关时间点。\n'
+                '用简洁中文回答。\n\n'
+                '已看过的内容：\n$safeContext\n\n'
+                '用户问题：$question',
+          ),
+        ],
+        temperature: 0.2,
+        maxOutputTokens: 512,
+      ),
+    );
+    return response.text.trim();
+  }
+
+  String _format(int milliseconds) {
+    final duration = Duration(milliseconds: milliseconds);
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(duration.inHours)}:${two(duration.inMinutes.remainder(60))}:${two(duration.inSeconds.remainder(60))}';
+  }
+}
+
+/// 兼容旧构造签名的伴看回答器包装类：优先使用 [llmClient]，
+/// 若仅传旧版 [apiKey] 则委托给 [GeminiLlmClient]。
 class GeminiCompanionResponder {
   GeminiCompanionResponder({
-    required this.apiKey,
+    this.llmClient,
+    this.apiKey = '',
     this.model = 'gemini-2.5-flash',
     this.client,
   });
 
+  final LlmClient? llmClient;
   final String apiKey;
   final String model;
   final http.Client? client;
@@ -203,64 +246,32 @@ class GeminiCompanionResponder {
     required String safeContext,
     required int positionMs,
   }) async {
-    if (apiKey.trim().isEmpty) {
-      throw StateError('Gemini API Key missing');
+    final existing = llmClient;
+    if (existing != null) {
+      return LlmCompanionResponder(client: existing)(
+        question: question,
+        safeContext: safeContext,
+        positionMs: positionMs,
+      );
     }
-    final requestClient = client ?? http.Client();
+    if (apiKey.trim().isEmpty) {
+      throw StateError('AI API Key missing');
+    }
     final ownsClient = client == null;
+    final requestClient = client ?? http.Client();
     try {
-      final endpoint = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
+      final gemini = GeminiLlmClient(
+        apiKey: apiKey.trim(),
+        model: model,
+        httpClient: requestClient,
       );
-      final response = await requestClient.post(
-        endpoint,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey.trim(),
-        },
-        body: jsonEncode({
-          'contents': [
-            {
-              'role': 'user',
-              'parts': [
-                {
-                  'text':
-                      '你是 Open Filmly 的 AI Companion。用户当前播放到 ${_format(positionMs)}。\n'
-                      '你只能根据“已看过的内容”回答，严禁剧透后续剧情。\n'
-                      '如果上下文不足以回答，就明确说不知道，并建议回看相关时间点。\n'
-                      '用简洁中文回答。\n\n'
-                      '已看过的内容：\n$safeContext\n\n'
-                      '用户问题：$question',
-                },
-              ],
-            },
-          ],
-          'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 512},
-        }),
+      return await LlmCompanionResponder(client: gemini)(
+        question: question,
+        safeContext: safeContext,
+        positionMs: positionMs,
       );
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw StateError('Gemini companion failed: ${response.statusCode}');
-      }
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map) return '';
-      final candidates = decoded['candidates'];
-      if (candidates is! List || candidates.isEmpty) return '';
-      final content = candidates.first['content'];
-      if (content is! Map) return '';
-      final parts = content['parts'];
-      if (parts is! List || parts.isEmpty) return '';
-      return parts
-          .map((part) => part is Map ? part['text']?.toString() ?? '' : '')
-          .join()
-          .trim();
     } finally {
       if (ownsClient) requestClient.close();
     }
-  }
-
-  String _format(int milliseconds) {
-    final duration = Duration(milliseconds: milliseconds);
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${two(duration.inHours)}:${two(duration.inMinutes.remainder(60))}:${two(duration.inSeconds.remainder(60))}';
   }
 }

@@ -1,10 +1,13 @@
 import 'dart:async';
 
 import '../../core/image/filmly_image_cache.dart';
+import '../../data/models/app_config.dart';
 import '../../data/models/episode.dart';
 import '../../data/models/media.dart';
 import '../../data/repositories/episode_repository.dart';
 import '../../data/repositories/media_repository.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_client_factory.dart';
 import '../metadata/intelligent_name_recognizer.dart';
 import '../metadata/tmdb_metadata_service.dart';
 import 'media_library_entry_factory.dart';
@@ -40,9 +43,19 @@ class LibraryMetadataSyncService {
   final IntelligentNameRecognizer _recognizer;
   final EpisodeRepository? _episodeRepo;
 
+  /// 根据当前应用配置构建激活的 [LlmClient]（共享内置 HTTP 客户端）。
+  LlmClient? clientForConfig(AppConfig config) {
+    return LlmClientFactory.createActive(
+      config.effectiveLlmSettings,
+      httpClient: _recognizer.httpClient,
+    );
+  }
+
   Future<LibraryMetadataSyncResult> enrichByIds({
     required List<String> mediaIds,
     required String apiKey,
+    LlmClient? llmClient,
+    bool aiEntitled = true,
     String geminiApiKey = '',
   }) async {
     var updated = 0;
@@ -58,14 +71,16 @@ class LibraryMetadataSyncService {
           continue;
         }
 
-        // Step 1: Try AI recognition to get a better search title
+        // 第一步：在已解锁且模型已配置时，尝试通过 AI 识别更准确的搜索片名
         String? aiTitle;
         String? aiYear;
-        if (geminiApiKey.isNotEmpty) {
+        if (aiEntitled && (llmClient != null || geminiApiKey.trim().isNotEmpty)) {
           final recognition = await _recognizer.recognize(
             media.title,
             filePath: media.fullPath ?? media.path,
+            llmClient: llmClient,
             geminiApiKey: geminiApiKey,
+            isEntitled: aiEntitled,
           );
           if (recognition != null && recognition.confidence > 0.6) {
             aiTitle = recognition.cleanTitle;

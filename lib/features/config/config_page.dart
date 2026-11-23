@@ -14,7 +14,10 @@ import '../../providers/data_providers.dart';
 import '../../services/data/database_transfer_service.dart';
 import '../../data/intelligence/intelligence_models.dart';
 import '../../providers/intelligence_providers.dart';
+import '../../services/llm/llm_provider_presets.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
 import '../../widgets/filmly_design.dart';
+import '../purchase/ai_pro_paywall.dart';
 
 /// Apple-styled settings page grouped into: library scan, metadata APIs,
 /// network sources, and cache management. Persisted via [configProvider].
@@ -34,7 +37,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   final _tmdb = TextEditingController();
   final _tmdbApiBaseUrl = TextEditingController();
   final _tmdbImageBaseUrl = TextEditingController();
-  final _gemini = TextEditingController();
   final _folders = TextEditingController();
   final _aiWorker = TextEditingController();
   final _aiModelDirectory = TextEditingController();
@@ -45,7 +47,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   bool _filled = false;
   bool _obscurePass = true;
   bool _obscureTmdb = true;
-  bool _obscureGemini = true;
   bool _saving = false;
   bool _scanning = false;
   bool _clearingCache = false;
@@ -66,7 +67,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
       _tmdb,
       _tmdbApiBaseUrl,
       _tmdbImageBaseUrl,
-      _gemini,
       _folders,
       _aiWorker,
       _aiModelDirectory,
@@ -89,7 +89,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     _tmdb.text = c.tmdbApiKey;
     _tmdbApiBaseUrl.text = c.tmdbApiBaseUrl;
     _tmdbImageBaseUrl.text = c.tmdbImageBaseUrl;
-    _gemini.text = c.geminiApiKey;
     _folders.text = c.selectedFolders.join('\n');
     _aiWorker.text = c.aiWorkerPath;
     _aiModelDirectory.text = c.aiModelDirectory;
@@ -120,7 +119,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
       tmdbApiKey: _tmdb.text.trim(),
       tmdbApiBaseUrl: _tmdbApiBaseUrl.text.trim(),
       tmdbImageBaseUrl: _tmdbImageBaseUrl.text.trim(),
-      geminiApiKey: _gemini.text.trim(),
       aiWorkerPath: _aiWorker.text.trim(),
       aiModelDirectory: _aiModelDirectory.text.trim(),
       aiIndexDirectory: _aiIndexDirectory.text.trim(),
@@ -163,13 +161,13 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           .scanFolders(config.selectedFolders);
       var metadataMessage = '';
       if (config.tmdbApiKey.isNotEmpty && result.mediaIds.isNotEmpty) {
-        final metadataResult = await ref
-            .read(libraryMetadataSyncProvider)
-            .enrichByIds(
-              mediaIds: result.mediaIds,
-              apiKey: config.tmdbApiKey,
-              geminiApiKey: config.geminiApiKey,
-            );
+        final metadataSync = ref.read(libraryMetadataSyncProvider);
+        final metadataResult = await metadataSync.enrichByIds(
+          mediaIds: result.mediaIds,
+          apiKey: config.tmdbApiKey,
+          llmClient: metadataSync.clientForConfig(config),
+          aiEntitled: ref.read(proEntitlementProvider).isUnlocked,
+        );
         metadataMessage =
             '，元数据更新 ${metadataResult.updatedItems}/${metadataResult.requestedItems}';
       }
@@ -368,14 +366,14 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           ),
           data: (config) {
             _fill(config);
-            return _body(context);
+            return _body(context, config);
           },
         ),
       ),
     );
   }
 
-  Widget _body(BuildContext context) {
+  Widget _body(BuildContext context, AppConfig config) {
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
 
@@ -431,6 +429,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
               ],
             ),
             const SizedBox(height: 20),
+            _aiServiceSection(context, config),
+            const SizedBox(height: 20),
             _section(
               title: '元数据 API',
               children: [
@@ -441,14 +441,6 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   obscure: _obscureTmdb,
                   onToggleObscure: () =>
                       setState(() => _obscureTmdb = !_obscureTmdb),
-                ),
-                _field(
-                  _gemini,
-                  'Gemini API Key（可选）',
-                  hint: '用于 AI 智能识别文件名',
-                  obscure: _obscureGemini,
-                  onToggleObscure: () =>
-                      setState(() => _obscureGemini = !_obscureGemini),
                 ),
                 _field(
                   _tmdbApiBaseUrl,
@@ -612,9 +604,107 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
               leading: _saving ? _spinner() : null,
               onTap: _saving ? null : _save,
             ),
+            if (kDevUnlockBuild) ...[
+              const SizedBox(height: 24),
+              const DeveloperPurchaseDebugSection(),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  Widget _aiServiceSection(BuildContext context, AppConfig config) {
+    final llm = config.effectiveLlmSettings;
+    final activeId = llm.activeProviderId;
+    final isConfigured = llm.isProviderConfigured(activeId);
+    final preset = LlmProviderPresets.byIdOrCustom(activeId);
+    final resolved = llm.resolveCredential(activeId);
+    final activeModel = (resolved?.model.trim().isNotEmpty == true)
+        ? resolved!.model.trim()
+        : preset.defaultModel;
+    final statusText = isConfigured
+        ? '${preset.displayName} · $activeModel'
+        : '未配置，点击设置';
+
+    return _section(
+      title: 'AI 服务',
+      children: [
+        InkWell(
+          key: const Key('config_ai_service_entry'),
+          onTap: () => context.push('/config/ai'),
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: FilmlyPalette.accentSoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.auto_awesome_outlined,
+                    color: FilmlyPalette.accent,
+                    size: 19,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'AI 服务与模型',
+                        style: TextStyle(
+                          color: FilmlyPalette.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isConfigured
+                                  ? const Color(0xFF34C759)
+                                  : FilmlyPalette.textMuted,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              statusText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: FilmlyPalette.textSecondary,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: FilmlyPalette.textMuted,
+                  size: 20,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

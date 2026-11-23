@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/intelligence/agent_conversation_repository.dart';
 import '../../data/intelligence/agent_models.dart';
 import '../../data/intelligence/agent_run_repository.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_types.dart';
 import 'agent_event.dart';
 import 'agent_loop.dart';
 import 'media_agent_service.dart';
@@ -22,7 +24,10 @@ class AgentSessionState {
     this.liveResultItems = const [],
     this.hasApiKey = false,
     this.modeLabel = '本地模式',
+    this.activeProviderId = '',
+    this.activeModel = '',
     this.errorMessage,
+    this.errorKind,
     this.isErrorMissingKey = false,
     this.liveThinkingText,
     this.planRuns = const {},
@@ -39,7 +44,10 @@ class AgentSessionState {
   final List<AgentResultItem> liveResultItems;
   final bool hasApiKey;
   final String modeLabel;
+  final String activeProviderId;
+  final String activeModel;
   final String? errorMessage;
+  final AgentErrorKind? errorKind;
   final bool isErrorMissingKey;
   final String? liveThinkingText;
 
@@ -69,7 +77,10 @@ class AgentSessionState {
     List<AgentResultItem>? liveResultItems,
     bool? hasApiKey,
     String? modeLabel,
+    String? activeProviderId,
+    String? activeModel,
     Object? errorMessage = _unset,
+    Object? errorKind = _unset,
     bool? isErrorMissingKey,
     Object? liveThinkingText = _unset,
     Map<String, MediaAgentRun>? planRuns,
@@ -90,9 +101,14 @@ class AgentSessionState {
       liveResultItems: liveResultItems ?? this.liveResultItems,
       hasApiKey: hasApiKey ?? this.hasApiKey,
       modeLabel: modeLabel ?? this.modeLabel,
+      activeProviderId: activeProviderId ?? this.activeProviderId,
+      activeModel: activeModel ?? this.activeModel,
       errorMessage: identical(errorMessage, _unset)
           ? this.errorMessage
           : errorMessage as String?,
+      errorKind: identical(errorKind, _unset)
+          ? this.errorKind
+          : errorKind as AgentErrorKind?,
       isErrorMissingKey: isErrorMissingKey ?? this.isErrorMissingKey,
       liveThinkingText: identical(liveThinkingText, _unset)
           ? this.liveThinkingText
@@ -114,6 +130,8 @@ class AgentSessionDependencies {
     required this.resolveAgentService,
     required this.hasApiKey,
     required this.modeLabel,
+    this.activeProviderId = '',
+    this.activeModel = '',
   });
 
   final AgentConversationRepository conversations;
@@ -122,6 +140,8 @@ class AgentSessionDependencies {
   final Future<MediaAgentService> Function() resolveAgentService;
   final bool hasApiKey;
   final String modeLabel;
+  final String activeProviderId;
+  final String activeModel;
 }
 
 /// Filmly Agent 会话与流式运行控制器。
@@ -132,10 +152,20 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
 
   AgentCancellationToken? _cancelToken;
   StreamSubscription<AgentEvent>? _subscription;
+  Completer<void>? _activeTurnCompleter;
   String? _lastInitialPrompt;
+  String? _lastUserPrompt;
   bool _initialized = false;
 
   AgentSessionDependencies get _deps => ref.read(_depsProvider);
+
+  void _completeActiveTurn() {
+    final completer = _activeTurnCompleter;
+    _activeTurnCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
 
   @override
   AgentSessionState build() {
@@ -143,6 +173,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
     ref.onDispose(() {
       _cancelToken?.cancel();
       unawaited(_subscription?.cancel());
+      _completeActiveTurn();
     });
 
     if (!_initialized) {
@@ -155,11 +186,15 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       return current.copyWith(
         hasApiKey: deps.hasApiKey,
         modeLabel: deps.modeLabel,
+        activeProviderId: deps.activeProviderId,
+        activeModel: deps.activeModel,
       );
     }
     return AgentSessionState(
       hasApiKey: deps.hasApiKey,
       modeLabel: deps.modeLabel,
+      activeProviderId: deps.activeProviderId,
+      activeModel: deps.activeModel,
     );
   }
 
@@ -198,6 +233,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       liveResultItems: const [],
       liveThinkingText: null,
       errorMessage: null,
+      errorKind: null,
       isErrorMissingKey: false,
       planRuns: const {},
     );
@@ -230,6 +266,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       liveResultItems: const [],
       liveThinkingText: null,
       errorMessage: null,
+      errorKind: null,
       isErrorMissingKey: false,
       planRuns: runsMap,
     );
@@ -260,11 +297,28 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
         messages: const [],
         planRuns: const {},
         errorMessage: null,
+        errorKind: null,
         isErrorMissingKey: false,
       );
     } else {
       state = state.copyWith(conversations: list);
     }
+  }
+
+  /// 一键重试最近一条用户消息（供错误卡片快速恢复）。
+  Future<void> retryLastMessage() async {
+    if (state.isRunning) return;
+    String? targetPrompt;
+    for (final msg in state.messages.reversed) {
+      if (msg.role == AgentConversationRole.user &&
+          msg.content.trim().isNotEmpty) {
+        targetPrompt = msg.content.trim();
+        break;
+      }
+    }
+    targetPrompt ??= _lastUserPrompt;
+    if (targetPrompt == null || targetPrompt.isEmpty) return;
+    await sendMessage(targetPrompt);
   }
 
   /// 发送一条自然语言或 `/` 斜杠命令消息并流式消费 `AgentEvent`。
@@ -278,6 +332,8 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       await newSession();
       return;
     }
+
+    _lastUserPrompt = prompt;
 
     var conversationId = state.conversationId;
     if (conversationId == null) {
@@ -320,14 +376,34 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       liveResultItems: const [],
       liveThinkingText: '正在准备…',
       errorMessage: null,
+      errorKind: null,
       isErrorMissingKey: false,
     );
 
-    final loop = await _deps.resolveLoop();
+    final activeConversationId = conversationId;
+    late final AgentLoop loop;
+    try {
+      loop = await _deps.resolveLoop();
+    } catch (error) {
+      if (!ref.mounted || token.isCancelled) return;
+      final kind = error is LlmException
+          ? _mapLlmErrorKind(error.kind)
+          : AgentErrorKind.unknown;
+      final message = error is LlmException
+          ? error.message
+          : '初始化 Agent 失败：${LlmHttpSupport.sanitizeErrorText('$error')}';
+      await _finishWithError(
+        activeConversationId,
+        message,
+        isMissingKey: kind == AgentErrorKind.notConfigured,
+        errorKind: kind,
+      );
+      return;
+    }
     if (!ref.mounted || token.isCancelled) return;
 
     final completer = Completer<void>();
-    final activeConversationId = conversationId;
+    _activeTurnCompleter = completer;
     var eventChain = Future<void>.value();
 
     _subscription = loop
@@ -347,25 +423,43 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
           onError: (Object error, StackTrace _) {
             eventChain = eventChain.then((_) async {
               if (!ref.mounted || token.isCancelled) return;
+              final kind = error is LlmException
+                  ? _mapLlmErrorKind(error.kind)
+                  : AgentErrorKind.unknown;
+              final message = error is LlmException
+                  ? error.message
+                  : 'Agent 执行异常：${LlmHttpSupport.sanitizeErrorText('$error')}';
               await _finishWithError(
                 activeConversationId,
-                'Agent 执行异常：$error',
-                isMissingKey: false,
+                message,
+                isMissingKey: kind == AgentErrorKind.notConfigured,
+                errorKind: kind,
               );
             });
             eventChain.whenComplete(() {
-              if (!completer.isCompleted) completer.complete();
+              if (identical(_activeTurnCompleter, completer)) {
+                _completeActiveTurn();
+              } else if (!completer.isCompleted) {
+                completer.complete();
+              }
             });
           },
           onDone: () {
             eventChain.whenComplete(() {
-              if (!completer.isCompleted) completer.complete();
+              if (identical(_activeTurnCompleter, completer)) {
+                _completeActiveTurn();
+              } else if (!completer.isCompleted) {
+                completer.complete();
+              }
             });
           },
           cancelOnError: true,
         );
 
     await completer.future;
+    if (identical(_activeTurnCompleter, completer)) {
+      _activeTurnCompleter = null;
+    }
     if (ref.mounted && state.isRunning && !token.isCancelled) {
       state = state.copyWith(isRunning: false, liveThinkingText: null);
     }
@@ -378,6 +472,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       if (state.isRunning) {
         state = state.copyWith(isRunning: false, liveThinkingText: null);
       }
+      _completeActiveTurn();
       return;
     }
     token.cancel();
@@ -414,8 +509,10 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
           toolTraces: traces,
           resultItems: items,
           planId: planId,
-        ),
+        ).whenComplete(_completeActiveTurn),
       );
+    } else {
+      _completeActiveTurn();
     }
   }
 
@@ -608,6 +705,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
           liveResultItems: const [],
           liveThinkingText: null,
           errorMessage: null,
+          errorKind: null,
           isErrorMissingKey: false,
           planRuns: latestRun == null
               ? state.planRuns
@@ -615,10 +713,13 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
         );
 
       case AgentErrorEvent(:final message, :final isMissingKey):
+        final effectiveKind = event.effectiveKind;
         await _finishWithError(
           conversationId,
           message,
-          isMissingKey: isMissingKey,
+          isMissingKey:
+              isMissingKey || effectiveKind == AgentErrorKind.notConfigured,
+          errorKind: effectiveKind,
         );
     }
   }
@@ -627,6 +728,7 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
     String conversationId,
     String message, {
     required bool isMissingKey,
+    AgentErrorKind errorKind = AgentErrorKind.unknown,
   }) async {
     await _deps.conversations.appendMessage(
       conversationId: conversationId,
@@ -651,8 +753,23 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
       liveResultItems: const [],
       liveThinkingText: null,
       errorMessage: message,
+      errorKind: errorKind,
       isErrorMissingKey: isMissingKey,
     );
+  }
+
+  AgentErrorKind _mapLlmErrorKind(LlmErrorKind kind) {
+    return switch (kind) {
+      LlmErrorKind.auth => AgentErrorKind.auth,
+      LlmErrorKind.rateLimit => AgentErrorKind.rateLimit,
+      LlmErrorKind.network => AgentErrorKind.network,
+      LlmErrorKind.timeout => AgentErrorKind.timeout,
+      LlmErrorKind.badRequest => AgentErrorKind.badRequest,
+      LlmErrorKind.server => AgentErrorKind.server,
+      LlmErrorKind.notConfigured => AgentErrorKind.notConfigured,
+      LlmErrorKind.notEntitled => AgentErrorKind.notEntitled,
+      LlmErrorKind.unknown => AgentErrorKind.unknown,
+    };
   }
 
   Future<void> _persistCancelledPartial({
@@ -662,24 +779,28 @@ class AgentSessionNotifier extends Notifier<AgentSessionState> {
     required List<AgentResultItem> resultItems,
     String? planId,
   }) async {
-    await _deps.conversations.appendMessage(
-      conversationId: conversationId,
-      id: _newId('message', DateTime.now()),
-      role: AgentConversationRole.model,
-      content: content,
-      toolsUsed: toolTraces.map((t) => t.toolName).toList(growable: false),
-      toolTraces: toolTraces,
-      resultItems: resultItems,
-      planId: planId,
-      status: AgentConversationMessageStatus.cancelled,
-    );
-    final messages = await _deps.conversations.listMessages(conversationId);
-    final conversations = await _deps.conversations.list();
-    if (!ref.mounted) return;
-    if (state.conversationId == conversationId) {
-      state = state.copyWith(conversations: conversations, messages: messages);
-    } else {
-      state = state.copyWith(conversations: conversations);
+    try {
+      await _deps.conversations.appendMessage(
+        conversationId: conversationId,
+        id: _newId('message', DateTime.now()),
+        role: AgentConversationRole.model,
+        content: content,
+        toolsUsed: toolTraces.map((t) => t.toolName).toList(growable: false),
+        toolTraces: toolTraces,
+        resultItems: resultItems,
+        planId: planId,
+        status: AgentConversationMessageStatus.cancelled,
+      );
+      final messages = await _deps.conversations.listMessages(conversationId);
+      final conversations = await _deps.conversations.list();
+      if (!ref.mounted) return;
+      if (state.conversationId == conversationId) {
+        state = state.copyWith(conversations: conversations, messages: messages);
+      } else {
+        state = state.copyWith(conversations: conversations);
+      }
+    } catch (_) {
+      // 若底层数据库已随页面或容器销毁而关闭，则静默忽略部分落盘失败
     }
   }
 

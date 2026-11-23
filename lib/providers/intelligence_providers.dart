@@ -14,6 +14,7 @@ import '../data/intelligence/intelligence_search_repository.dart';
 import '../data/intelligence/media_technical_profile_repository.dart';
 import '../data/intelligence/smart_collection_repository.dart';
 import '../data/intelligence/watch_event_repository.dart';
+import '../data/models/app_config.dart';
 import '../data/models/media.dart';
 import '../providers/data_providers.dart';
 import '../services/intelligence/agent_loop.dart';
@@ -41,12 +42,89 @@ import '../services/intelligence/subtitle_generation_service.dart';
 import '../services/intelligence/smart_skip_service.dart';
 import '../services/intelligence/subtitle_ingest_service.dart';
 import '../services/intelligence/transcript_service.dart';
+import '../services/llm/llm_client.dart';
+import '../services/llm/llm_client_factory.dart';
+import '../services/llm/llm_provider_presets.dart';
+import '../services/llm/llm_settings.dart';
 import '../services/metadata/tmdb_metadata_service.dart';
+import '../services/purchase/pro_entitlement_service.dart';
 
 export '../services/intelligence/agent_event.dart';
 export '../services/intelligence/agent_loop.dart';
 export '../services/intelligence/agent_session_controller.dart';
 export '../services/intelligence/agent_tool_registry.dart';
+
+/// 统一 AI 能力访问状态枚举：就绪 / 未配置模型 / 未解锁 AI Pro。
+enum AiAccess { ready, notConfigured, locked }
+
+/// 多模型设置控制器：同步读取 [configProvider]，并提供便捷的凭证保存与切换方法。
+class LlmSettingsNotifier extends Notifier<LlmSettings> {
+  @override
+  LlmSettings build() {
+    final config = ref.watch(configProvider).asData?.value;
+    return config?.effectiveLlmSettings ?? const LlmSettings();
+  }
+
+  /// 保存指定服务商凭证并可选设为当前激活模型。
+  Future<void> saveCredential(
+    String providerId,
+    LlmProviderCredential credential, {
+    bool activate = true,
+  }) async {
+    final base = ref.read(configProvider).asData?.value ?? const AppConfig();
+    final nextLlm = base.effectiveLlmSettings.withProviderCredential(
+      providerId,
+      credential,
+      activate: activate,
+    );
+    await ref.read(configProvider.notifier).save(
+          base.copyWith(
+            llm: nextLlm,
+            geminiApiKey: providerId == LlmProviderPresets.gemini.id
+                ? credential.apiKey.trim()
+                : base.geminiApiKey,
+          ),
+        );
+  }
+
+  /// 切换当前激活的模型服务商（需已完成配置）。
+  Future<void> setActiveProvider(String providerId) async {
+    final base = ref.read(configProvider).asData?.value ?? const AppConfig();
+    final nextLlm = base.effectiveLlmSettings.copyWith(
+      activeProviderId: providerId,
+    );
+    await ref.read(configProvider.notifier).save(base.copyWith(llm: nextLlm));
+  }
+}
+
+/// 当前生效的多模型服务商设置。
+final llmSettingsProvider = NotifierProvider<LlmSettingsNotifier, LlmSettings>(
+  LlmSettingsNotifier.new,
+);
+
+/// 当前激活服务商对应的 [LlmClient]（注入共享 Apple 原生 `http.Client`），未配置时为 `null`。
+final llmClientProvider = Provider<LlmClient?>((ref) {
+  final settings = ref.watch(llmSettingsProvider);
+  final httpClient = ref.watch(tmdbHttpClientProvider);
+  return LlmClientFactory.createActive(settings, httpClient: httpClient);
+});
+
+/// 结合 AI Pro 买断状态与模型配置状态，计算全局 AI 能力可用性。
+final aiAccessProvider = Provider<AiAccess>((ref) {
+  final entitlement = ref.watch(proEntitlementProvider);
+  if (!entitlement.isUnlocked) return AiAccess.locked;
+  final client = ref.watch(llmClientProvider);
+  return client != null ? AiAccess.ready : AiAccess.notConfigured;
+});
+
+String _formatAgentModeLabel(LlmClient? client, AiAccess access) {
+  if (access != AiAccess.ready || client == null) return '本地模式';
+  final preset = LlmProviderPresets.findById(client.providerId);
+  if (preset != null && preset.displayName.isNotEmpty) {
+    return '${preset.displayName} · ${client.model}';
+  }
+  return client.model;
+}
 
 AgentMetadataMatchCandidate? _selectAgentMetadataCandidate(
   Media media,
@@ -245,14 +323,14 @@ final libraryIntelligenceIndexerProvider = Provider<LibraryIntelligenceIndexer>(
 );
 
 final mediaContextServiceProvider = Provider<MediaContextService>((ref) {
-  final configAsync = ref.watch(configProvider);
-  final apiKey = configAsync.asData?.value.geminiApiKey.trim() ?? '';
+  final access = ref.watch(aiAccessProvider);
+  final client = access == AiAccess.ready ? ref.watch(llmClientProvider) : null;
   return MediaContextService(
     ref.watch(transcriptServiceProvider),
     contentSegments: ref.watch(contentSegmentServiceProvider),
-    modelResponder: apiKey.isEmpty
+    modelResponder: client == null
         ? null
-        : GeminiCompanionResponder(apiKey: apiKey).call,
+        : LlmCompanionResponder(client: client).call,
   );
 });
 
@@ -269,6 +347,10 @@ final mediaAgentServiceProvider = FutureProvider<MediaAgentService>((
 ) async {
   final config = await ref.watch(configProvider.future);
   final intelligence = await ref.watch(mediaIntelligenceServiceProvider.future);
+  final aiAccess = ref.watch(aiAccessProvider);
+  final llmClient = aiAccess == AiAccess.ready
+      ? ref.watch(llmClientProvider)
+      : null;
   final tmdbApiKey = config.tmdbApiKey.trim();
   final service = MediaAgentService(
     mediaRepository: ref.watch(mediaRepositoryProvider),
@@ -298,9 +380,7 @@ final mediaAgentServiceProvider = FutureProvider<MediaAgentService>((
               ),
     planner: CompositeMediaAgentPlanner(
       local: const LocalRuleAgentPlanner(),
-      remote: config.geminiApiKey.trim().isEmpty
-          ? null
-          : GeminiAgentPlanner(apiKey: config.geminiApiKey),
+      remote: llmClient == null ? null : LlmAgentPlanner(client: llmClient),
     ),
     subtitleGenerator: intelligence == null
         ? null
@@ -335,11 +415,13 @@ final mediaAgentServiceProvider = FutureProvider<MediaAgentService>((
 
 final conversationalAgentEngineProvider =
     FutureProvider<ConversationalAgentEngine?>((ref) async {
-      final config = await ref.watch(configProvider.future);
-      if (config.geminiApiKey.trim().isEmpty) return null;
+      final aiAccess = ref.watch(aiAccessProvider);
+      if (aiAccess != AiAccess.ready) return null;
+      final llmClient = ref.watch(llmClientProvider);
+      if (llmClient == null) return null;
       final service = await ref.watch(mediaAgentServiceProvider.future);
       return ConversationalAgentEngine(
-        apiKey: config.geminiApiKey,
+        llmClient: llmClient,
         mediaRepository: ref.watch(mediaRepositoryProvider),
         progressRepository: ref.watch(playbackProgressRepositoryProvider),
         agentService: service,
@@ -349,8 +431,7 @@ final conversationalAgentEngineProvider =
       );
     });
 
-/// Conversation persistence works offline for common library jobs via
-/// [OfflineMediaAgentEngine]. Free-form NL escalates to Gemini when configured.
+/// 对话持久化与离线常规调度（[OfflineMediaAgentEngine]），自由自然语言在已配置且已解锁时升级到当前模型。
 final agentConversationServiceProvider = Provider<AgentConversationService>((
   ref,
 ) {
@@ -372,8 +453,14 @@ final agentConversationServiceProvider = Provider<AgentConversationService>((
 
       final engine = await ref.read(conversationalAgentEngineProvider.future);
       if (engine == null) {
+        final access = ref.read(aiAccessProvider);
+        if (access == AiAccess.locked) {
+          throw const AgentPlannerException(
+            '需要解锁 Filmly AI Pro 才能使用云端自然语言对话，请先在设置或付费墙完成解锁。',
+          );
+        }
         throw const AgentPlannerException(
-          '该请求需要更自由的自然语言理解。请配置 Gemini API Key，或改用：影视库统计 / 健康度 / 查重复 / 未观看 / 智能合集 / 对白场景 / 索引状态',
+          '该请求需要更自由的自然语言理解。请前往「AI 服务」配置模型，或改用：影视库统计 / 健康度 / 查重复 / 未观看 / 智能合集 / 对白场景 / 索引状态',
         );
       }
       return engine.sendUserMessage(userPrompt: userPrompt, context: context);
@@ -400,11 +487,17 @@ final agentToolRegistryProvider = FutureProvider<AgentToolRegistry>((
 
 /// Filmly Agent v2 统一 ReAct 运行时循环（在线共享 Apple 原生网络栈，离线走本地规则，统一 AgentEvent 流）。
 final agentLoopProvider = FutureProvider<AgentLoop>((ref) async {
-  final config = await ref.watch(configProvider.future);
   final registry = await ref.watch(agentToolRegistryProvider.future);
+  final settings = ref.watch(llmSettingsProvider);
+  final access = ref.watch(aiAccessProvider);
+  final llmClient = access == AiAccess.ready ? ref.watch(llmClientProvider) : null;
+  final modeLabel = _formatAgentModeLabel(llmClient, access);
   return AgentLoop(
     registry: registry,
-    geminiApiKey: config.geminiApiKey.trim(),
+    llmClient: llmClient,
+    modeLabel: modeLabel,
+    apiKeyForSanitize: settings.activeCredential?.apiKey ?? '',
+    isEntitled: access != AiAccess.locked,
     httpClient: ref.watch(tmdbHttpClientProvider),
   );
 });
@@ -412,16 +505,24 @@ final agentLoopProvider = FutureProvider<AgentLoop>((ref) async {
 final _agentSessionDependenciesProvider = Provider<AgentSessionDependencies>((
   ref,
 ) {
-  final configAsync = ref.watch(configProvider);
-  final apiKey = configAsync.asData?.value.geminiApiKey.trim() ?? '';
-  final hasApiKey = apiKey.isNotEmpty;
+  final settings = ref.watch(llmSettingsProvider);
+  final access = ref.watch(aiAccessProvider);
+  final llmClient = access == AiAccess.ready ? ref.watch(llmClientProvider) : null;
+  final hasApiKey = llmClient != null;
+  final preset = LlmProviderPresets.findById(settings.activeProviderId);
+  final activeModel = llmClient?.model ??
+      settings.resolveCredential(settings.activeProviderId)?.model ??
+      preset?.defaultModel ??
+      '';
   return AgentSessionDependencies(
     conversations: ref.watch(agentConversationRepositoryProvider),
     runs: ref.watch(agentRunRepositoryProvider),
     resolveLoop: () => ref.read(agentLoopProvider.future),
     resolveAgentService: () => ref.read(mediaAgentServiceProvider.future),
     hasApiKey: hasApiKey,
-    modeLabel: hasApiKey ? 'Gemini 2.5 Flash' : '本地模式',
+    modeLabel: _formatAgentModeLabel(llmClient, access),
+    activeProviderId: settings.activeProviderId,
+    activeModel: activeModel,
   );
 });
 

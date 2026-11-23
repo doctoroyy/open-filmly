@@ -1,11 +1,14 @@
 import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/models/library_shelf.dart';
 import '../../data/models/media.dart';
 import '../../data/models/resource_source.dart';
+import '../../features/config/ai_provider_settings_page.dart';
 import '../../features/config/config_page.dart';
 import '../../features/config/emby_browser_page.dart';
 import '../../features/config/smb_browser_page.dart';
@@ -19,10 +22,13 @@ import '../../features/library/library_page.dart';
 import '../../features/library/media_detail_page.dart';
 import '../../features/library/recent_page.dart';
 import '../../features/player/player_page.dart';
+import '../../features/purchase/ai_pro_paywall.dart';
 import '../../features/shell/app_shell.dart';
 import '../../features/sources/local_folders_page.dart';
 import '../../features/sources/resource_source_pages.dart';
 import '../../features/sources/sources_page.dart';
+import '../../services/purchase/pro_entitlement_service.dart';
+import '../../widgets/filmly_design.dart';
 
 /// Location for a media detail page. Ids are raw file paths / URIs, so they
 /// must be query-encoded — never interpolate an id into the path.
@@ -252,6 +258,15 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
           pageBuilder: (context, state) => _pushPage(state, const ConfigPage()),
         ),
         GoRoute(
+          path: '/config/ai',
+          pageBuilder: (context, state) => _pushPage(
+            state,
+            AiProviderSettingsPage(
+              initialProviderId: state.uri.queryParameters['provider'],
+            ),
+          ),
+        ),
+        GoRoute(
           path: '/memory',
           redirect: (_, _) => agentLocation(prompt: '/memory'),
         ),
@@ -275,15 +290,21 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
           path: '/agent',
           pageBuilder: (context, state) => _pushPage(
             state,
-            MediaAgentPage(initialPrompt: state.uri.queryParameters['prompt']),
+            _AiProRouteGuard(
+              child: MediaAgentPage(
+                initialPrompt: state.uri.queryParameters['prompt'],
+              ),
+            ),
           ),
         ),
         GoRoute(
           path: '/agent/:conversationId',
           pageBuilder: (context, state) => _pushPage(
             state,
-            MediaAgentPage(
-              conversationId: state.pathParameters['conversationId'],
+            _AiProRouteGuard(
+              child: MediaAgentPage(
+                conversationId: state.pathParameters['conversationId'],
+              ),
             ),
           ),
         ),
@@ -291,6 +312,28 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
     ),
   ],
   );
+}
+
+/// AI 路由守卫：未解锁 AI Pro 时展示整页买断门控视图，解锁后立即呈现目标页面。
+class _AiProRouteGuard extends ConsumerWidget {
+  const _AiProRouteGuard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final entitlement = ref.watch(proEntitlementProvider);
+    if (entitlement.isUnlocked) {
+      return child;
+    }
+    if (entitlement.status == ProEntitlementStatus.loading) {
+      return const Scaffold(
+        backgroundColor: FilmlyPalette.background,
+        body: Center(child: FilmlyLoadingIndicator()),
+      );
+    }
+    return const AiProGateView();
+  }
 }
 
 final appRouter = createAppRouter();
