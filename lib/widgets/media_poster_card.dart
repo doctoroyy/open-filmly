@@ -43,6 +43,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final episodeCountAsync = widget.media.type == MediaType.tv
         ? ref.watch(episodeCountProvider(widget.media.id))
         : null;
@@ -67,9 +68,11 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(
-                    alpha: showHoverPlay ? 0.22 : 0.13,
+                    alpha: t.isDark
+                        ? (showHoverPlay ? 0.55 : 0.36)
+                        : (showHoverPlay ? 0.22 : 0.14),
                   ),
-                  blurRadius: showHoverPlay ? 20 : 12,
+                  blurRadius: showHoverPlay ? 22 : 13,
                   offset: Offset(0, showHoverPlay ? 10 : 5),
                 ),
               ],
@@ -88,13 +91,15 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
                           ),
                         )
                       : _poster(context),
-                  // 极细内描边，避免白色/浅色海报边缘融入浅色画布。
+                  // 极细内描边：深色模式下以微高光界定黑边海报，浅色模式下防白底融边。
                   IgnorePointer(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: Colors.black.withValues(alpha: 0.06),
+                          color: t.isDark
+                              ? Colors.white.withValues(alpha: 0.10)
+                              : Colors.black.withValues(alpha: 0.06),
                           width: 0.6,
                         ),
                       ),
@@ -105,7 +110,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
                       opacity: showHoverPlay ? 1 : 0,
                       duration: const Duration(milliseconds: 180),
                       child: Container(
-                        color: Colors.black.withValues(alpha: 0.28),
+                        color: Colors.black.withValues(alpha: 0.34),
                         alignment: Alignment.center,
                         child: ClipOval(
                           child: BackdropFilter(
@@ -158,8 +163,8 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
           widget.media.title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: FilmlyPalette.textPrimary,
+          style: TextStyle(
+            color: t.textPrimary,
             fontSize: 13,
             fontWeight: FontWeight.w600,
             height: 1.25,
@@ -171,10 +176,11 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
           widget.media.year.isEmpty ? '—' : widget.media.year,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: FilmlyPalette.textMuted,
+          style: TextStyle(
+            color: t.textMuted,
             fontSize: 11,
             fontWeight: FontWeight.w400,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
       ],
@@ -226,12 +232,13 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
   }
 
   Widget _loadingPlaceholder(BuildContext context) {
+    final t = context.filmly;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFFE6E9F0), Color(0xFFF0F2F7)],
+          colors: [t.surface2, t.surface1],
         ),
       ),
       alignment: Alignment.center,
@@ -240,18 +247,21 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
             ? Icons.tv_rounded
             : Icons.movie_creation_outlined,
         size: 26,
-        color: FilmlyPalette.textMuted.withValues(alpha: 0.45),
+        color: t.textMuted.withValues(alpha: 0.45),
       ),
     );
   }
 
   Widget _placeholder(BuildContext context) {
+    final t = context.filmly;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF23283A), Color(0xFF151926)],
+          colors: t.isDark
+              ? const [Color(0xFF1A1D28), Color(0xFF101218)]
+              : const [Color(0xFF282521), Color(0xFF181512)],
         ),
       ),
       alignment: Alignment.center,
@@ -264,7 +274,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
                 ? Icons.tv_rounded
                 : Icons.movie_creation_outlined,
             size: 32,
-            color: Colors.white.withValues(alpha: 0.45),
+            color: Colors.white.withValues(alpha: 0.48),
           ),
           const SizedBox(height: 8),
           Text(
@@ -273,7 +283,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.85),
+              color: Colors.white.withValues(alpha: 0.88),
               fontSize: 12,
               fontWeight: FontWeight.w500,
               height: 1.3,
@@ -288,7 +298,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.62),
+        color: Colors.black.withValues(alpha: 0.68),
         borderRadius: BorderRadius.circular(7),
       ),
       child: Row(
@@ -297,7 +307,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
           const Icon(
             Icons.star_rounded,
             size: 11,
-            color: FilmlyPalette.ratingGold,
+            color: Color(0xFFF0A84B),
           ),
           const SizedBox(width: 2),
           Text(
@@ -307,6 +317,7 @@ class _MediaPosterCardState extends ConsumerState<MediaPosterCard> {
               fontSize: 10.5,
               fontWeight: FontWeight.w700,
               height: 1.1,
+              fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
         ],

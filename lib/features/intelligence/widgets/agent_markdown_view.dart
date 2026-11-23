@@ -19,24 +19,22 @@ String sanitizeStreamingMarkdown(String raw, {bool isStreaming = false}) {
   return text;
 }
 
-/// Filmly Agent 专用 Markdown 渲染组件。
-///
-/// 基于 `flutter_markdown_plus` 与 [FilmlyPalette] 定制排版：
-/// - 浅珍珠灰代码底纹与等宽字体；
-/// - 舒适的段落与列表间距；
-/// - 支持 `selectable: true` 选中复制，并对流式未闭合片段安全容错。
+/// Filmly Agent 专用 Markdown 渲染组件（双主题语义适配）：
+/// - 内联与代码块使用语义次级表面色 `surface2`；
+/// - 链接、引用左边界与脉冲指示器使用品牌强调色；
+/// - 支持 `selectable: true` 选中复制与流式安全补全。
 class AgentMarkdownView extends StatelessWidget {
   const AgentMarkdownView({
     super.key,
     required this.data,
     this.isStreaming = false,
-    this.textColor = FilmlyPalette.textPrimary,
+    this.textColor,
     this.selectable = true,
   });
 
   final String data;
   final bool isStreaming;
-  final Color textColor;
+  final Color? textColor;
   final bool selectable;
 
   @override
@@ -44,8 +42,11 @@ class AgentMarkdownView extends StatelessWidget {
     final normalized = sanitizeStreamingMarkdown(data, isStreaming: isStreaming);
     if (normalized.trim().isEmpty) return const SizedBox.shrink();
 
+    final t = context.filmly;
+    final fg = textColor ?? t.textPrimary;
+
     final baseStyle = TextStyle(
-      color: textColor,
+      color: fg,
       fontSize: 14.5,
       height: 1.6,
     );
@@ -80,21 +81,21 @@ class AgentMarkdownView extends StatelessWidget {
       h6: baseStyle.copyWith(
         fontSize: 13.5,
         fontWeight: FontWeight.w600,
-        color: FilmlyPalette.textSecondary,
+        color: t.textSecondary,
       ),
       strong: baseStyle.copyWith(fontWeight: FontWeight.w700),
       em: baseStyle.copyWith(fontStyle: FontStyle.italic),
       del: baseStyle.copyWith(
         decoration: TextDecoration.lineThrough,
-        color: FilmlyPalette.textMuted,
+        color: t.textMuted,
       ),
-      a: const TextStyle(
-        color: FilmlyPalette.accent,
+      a: TextStyle(
+        color: t.accent,
         decoration: TextDecoration.underline,
       ),
       code: TextStyle(
-        color: FilmlyPalette.textPrimary,
-        backgroundColor: FilmlyPalette.surface,
+        color: t.textPrimary,
+        backgroundColor: t.surface2,
         fontFamily: monoFamily,
         fontFamilyFallback: monoFallback,
         fontSize: 13,
@@ -105,33 +106,36 @@ class AgentMarkdownView extends StatelessWidget {
         vertical: 12,
       ),
       codeblockDecoration: BoxDecoration(
-        color: FilmlyPalette.surface,
+        color: t.surface2,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: FilmlyPalette.divider),
+        border: Border.all(
+          color: t.borderSubtle,
+          width: FilmlyThemeTokens.borderWidth,
+        ),
       ),
-      blockquote: const TextStyle(
-        color: FilmlyPalette.textSecondary,
+      blockquote: TextStyle(
+        color: t.textSecondary,
         fontSize: 14,
         height: 1.55,
       ),
       blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       blockquoteDecoration: BoxDecoration(
-        color: FilmlyPalette.card,
+        color: t.surface1,
         borderRadius: BorderRadius.circular(8),
-        border: const Border(
-          left: BorderSide(color: FilmlyPalette.accent, width: 3),
+        border: Border(
+          left: BorderSide(color: t.accent, width: 3),
         ),
       ),
       blockSpacing: 10,
       listIndent: 22,
       listBullet: baseStyle.copyWith(fontWeight: FontWeight.w600),
       listBulletPadding: const EdgeInsets.only(right: 6),
-      horizontalRuleDecoration: const BoxDecoration(
-        border: Border(top: BorderSide(width: 1, color: FilmlyPalette.divider)),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(width: 0.5, color: t.divider)),
       ),
       tableHead: baseStyle.copyWith(fontSize: 13, fontWeight: FontWeight.w700),
       tableBody: baseStyle.copyWith(fontSize: 13, height: 1.45),
-      tableBorder: TableBorder.all(color: FilmlyPalette.divider, width: 1),
+      tableBorder: TableBorder.all(color: t.divider, width: 0.8),
       tableCellsPadding: const EdgeInsets.symmetric(
         horizontal: 10,
         vertical: 7,
@@ -148,13 +152,13 @@ class AgentMarkdownView extends StatelessWidget {
       imageBuilder: (_, _, alt) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: FilmlyPalette.surface,
+          color: t.surface2,
           borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           alt?.trim().isNotEmpty == true ? '[图片：$alt]' : '[图片]',
-          style: const TextStyle(
-            color: FilmlyPalette.textMuted,
+          style: TextStyle(
+            color: t.textMuted,
             fontSize: 12,
           ),
         ),
@@ -201,6 +205,7 @@ class _AgentStreamingPulseBarState extends State<AgentStreamingPulseBar>
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     return Row(
       key: const Key('agent_streaming_indicator'),
       mainAxisSize: MainAxisSize.min,
@@ -210,8 +215,8 @@ class _AgentStreamingPulseBarState extends State<AgentStreamingPulseBar>
           child: Container(
             width: 7,
             height: 7,
-            decoration: const BoxDecoration(
-              color: FilmlyPalette.accent,
+            decoration: BoxDecoration(
+              color: t.accent,
               shape: BoxShape.circle,
             ),
           ),
@@ -222,8 +227,8 @@ class _AgentStreamingPulseBarState extends State<AgentStreamingPulseBar>
             widget.statusText,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: FilmlyPalette.textMuted,
+            style: TextStyle(
+              color: t.textMuted,
               fontSize: 12,
             ),
           ),
@@ -236,23 +241,26 @@ class _AgentStreamingPulseBarState extends State<AgentStreamingPulseBar>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
             decoration: BoxDecoration(
-              color: FilmlyPalette.card,
+              color: t.surface1,
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: FilmlyPalette.divider),
+              border: Border.all(
+                color: t.borderSubtle,
+                width: FilmlyThemeTokens.borderWidth,
+              ),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   Icons.stop_rounded,
                   size: 12,
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                 ),
-                SizedBox(width: 3),
+                const SizedBox(width: 3),
                 Text(
                   '停止生成',
                   style: TextStyle(
-                    color: FilmlyPalette.textSecondary,
+                    color: t.textSecondary,
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),

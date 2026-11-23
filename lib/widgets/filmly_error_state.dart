@@ -24,24 +24,28 @@ class FilmlyErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     if (compact) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
         child: Row(
           children: [
-            Icon(icon, color: FilmlyPalette.textMuted, size: 20),
+            Icon(icon, color: t.textMuted, size: 20),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 message,
-                style: const TextStyle(
-                  color: FilmlyPalette.textSecondary,
-                  fontSize: 13,
-                ),
+                style: TextStyle(color: t.textSecondary, fontSize: 13),
               ),
             ),
             if (onRetry != null)
-              TextButton(onPressed: onRetry, child: const Text('重试')),
+              FilmlyButton(
+                label: '重试',
+                variant: FilmlyButtonVariant.ghost,
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                onTap: onRetry,
+              ),
           ],
         ),
       );
@@ -57,16 +61,20 @@ class FilmlyErrorState extends StatelessWidget {
               width: 72,
               height: 72,
               decoration: BoxDecoration(
-                color: FilmlyPalette.surface,
-                borderRadius: BorderRadius.circular(26),
+                color: t.surface2,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: t.borderSubtle,
+                  width: FilmlyThemeTokens.borderWidth,
+                ),
               ),
-              child: Icon(icon, size: 32, color: FilmlyPalette.textMuted),
+              child: Icon(icon, size: 32, color: t.textMuted),
             ),
             const SizedBox(height: 18),
-            const Text(
+            Text(
               '出错了',
               style: TextStyle(
-                color: FilmlyPalette.textPrimary,
+                color: t.textPrimary,
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,
@@ -78,18 +86,18 @@ class FilmlyErrorState extends StatelessWidget {
               textAlign: TextAlign.center,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: FilmlyPalette.textSecondary,
+              style: TextStyle(
+                color: t.textSecondary,
                 fontSize: 14,
                 height: 1.5,
               ),
             ),
             if (onRetry != null) ...[
               const SizedBox(height: 20),
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: '重试',
                 icon: Icons.refresh_rounded,
-                accent: true,
+                variant: FilmlyButtonVariant.accent,
                 onTap: onRetry,
               ),
             ],

@@ -112,8 +112,9 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
   Widget build(BuildContext context) {
     if (widget.traces.isEmpty) return const SizedBox.shrink();
 
-    final anyRunning = widget.traces.any((t) => t.isRunning);
-    final anyError = widget.traces.any((t) => t.isError);
+    final t = context.filmly;
+    final anyRunning = widget.traces.any((item) => item.isRunning);
+    final anyError = widget.traces.any((item) => item.isError);
     final totalDurationMs = widget.traces.fold<int>(
       0,
       (sum, item) => sum + (item.durationMs ?? 0),
@@ -124,21 +125,14 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
 
     return Container(
       key: Key('agent_tool_trace_${widget.groupId}'),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(
-          color: FilmlyPalette.borderSubtle,
-          width: FilmlyPalette.cardBorderWidth,
-        ),
-      ),
+      decoration: t.cardDecoration(radius: 12, withShadow: false),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
             key: Key('agent_tool_trace_toggle_${widget.groupId}'),
             onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(12),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
               child: Row(
@@ -151,8 +145,8 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
                       headerLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: FilmlyPalette.textPrimary,
+                      style: TextStyle(
+                        color: t.textPrimary,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
@@ -165,8 +159,8 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
                         headerSummary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: FilmlyPalette.textMuted,
+                        style: TextStyle(
+                          color: t.textMuted,
                           fontSize: 11.5,
                         ),
                       ),
@@ -177,10 +171,10 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
                     const SizedBox(width: 8),
                     Text(
                       _formatToolDuration(totalDurationMs),
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      style: TextStyle(
+                        color: t.textMuted,
                         fontSize: 10.5,
-                        fontFeatures: [FontFeature.tabularFigures()],
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
@@ -190,7 +184,7 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
                     size: 16,
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                   ),
                 ],
               ),
@@ -200,9 +194,9 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
             firstChild: const SizedBox.shrink(),
             secondChild: Container(
               key: Key('agent_tool_trace_details_${widget.groupId}'),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(
-                  top: BorderSide(color: FilmlyPalette.divider),
+                  top: BorderSide(color: t.divider, width: 0.5),
                 ),
               ),
               padding: const EdgeInsets.fromLTRB(11, 8, 11, 9),
@@ -211,9 +205,9 @@ class _AgentToolTraceBarState extends State<AgentToolTraceBar> {
                 children: [
                   for (var i = 0; i < widget.traces.length; i++) ...[
                     if (i > 0)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 7),
-                        child: Divider(height: 1, color: FilmlyPalette.divider),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        child: Divider(height: 1, thickness: 0.5, color: t.divider),
                       ),
                     _TraceDetailItem(trace: widget.traces[i]),
                   ],
@@ -266,6 +260,7 @@ class _TraceDetailItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final hasArgs = trace.arguments.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -279,8 +274,8 @@ class _TraceDetailItem extends StatelessWidget {
                 trace.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -289,10 +284,10 @@ class _TraceDetailItem extends StatelessWidget {
             if (trace.durationMs != null && trace.durationMs! > 0)
               Text(
                 _formatToolDuration(trace.durationMs!),
-                style: const TextStyle(
-                  color: FilmlyPalette.textMuted,
+                style: TextStyle(
+                  color: t.textMuted,
                   fontSize: 10.5,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
           ],
@@ -302,16 +297,13 @@ class _TraceDetailItem extends StatelessWidget {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: FilmlyPalette.background,
-              borderRadius: BorderRadius.circular(7),
-            ),
+            decoration: t.insetDecoration(radius: 7),
             child: Text(
               _formatArguments(trace.arguments),
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: FilmlyPalette.textSecondary,
+              style: TextStyle(
+                color: t.textSecondary,
                 fontSize: 11,
                 fontFamily: 'Menlo',
                 height: 1.35,
@@ -326,9 +318,7 @@ class _TraceDetailItem extends StatelessWidget {
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: trace.isError
-                  ? const Color(0xFF9A3D21)
-                  : FilmlyPalette.textSecondary,
+              color: trace.isError ? t.danger : t.textSecondary,
               fontSize: 11.5,
               height: 1.4,
             ),
@@ -355,13 +345,14 @@ class _StatusDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     if (isRunning) {
-      return const SizedBox(
+      return SizedBox(
         width: 11,
         height: 11,
         child: CircularProgressIndicator(
           strokeWidth: 1.6,
-          color: FilmlyPalette.accent,
+          color: t.accent,
         ),
       );
     }
@@ -369,7 +360,7 @@ class _StatusDot extends StatelessWidget {
       width: 7,
       height: 7,
       decoration: BoxDecoration(
-        color: isError ? const Color(0xFFFF3B30) : const Color(0xFF34C759),
+        color: isError ? t.danger : t.success,
         shape: BoxShape.circle,
       ),
     );

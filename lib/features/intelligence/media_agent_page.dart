@@ -366,26 +366,42 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Future<void> _promptRename(AgentConversation conversation) async {
+    final t = context.filmly;
     final controller = TextEditingController(text: conversation.title);
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('重命名对话'),
-        content: TextField(
+        backgroundColor: t.surface1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        title: Text(
+          '重命名对话',
+          style: TextStyle(color: t.textPrimary, fontWeight: FontWeight.w700),
+        ),
+        content: FilmlyTextField(
           controller: controller,
-          autofocus: true,
-          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
-          decoration: const InputDecoration(hintText: '输入对话标题'),
+          hintText: '输入对话标题',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
+          FilmlyButton(
+            label: '取消',
+            variant: FilmlyButtonVariant.ghost,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            onTap: () => Navigator.of(dialogContext).pop(),
           ),
-          FilledButton(
-            onPressed: () =>
+          FilmlyButton(
+            label: '保存',
+            variant: FilmlyButtonVariant.primary,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            onTap: () =>
                 Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('保存'),
           ),
         ],
       ),
@@ -399,20 +415,44 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Future<void> _confirmDelete(AgentConversation conversation) async {
+    final t = context.filmly;
     final confirmed =
         await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('删除此对话？'),
-            content: Text('将删除“${conversation.title}”的本地记录，不影响媒体库与已执行计划。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('取消'),
+            backgroundColor: t.surface1,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: t.borderSubtle,
+                width: FilmlyThemeTokens.borderWidth,
               ),
-              FilledButton.tonal(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('删除'),
+            ),
+            title: Text(
+              '删除此对话？',
+              style: TextStyle(
+                color: t.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            content: Text(
+              '将删除“${conversation.title}”的本地记录，不影响媒体库与已执行计划。',
+              style: TextStyle(color: t.textSecondary, fontSize: 13.5),
+            ),
+            actions: [
+              FilmlyButton(
+                label: '取消',
+                variant: FilmlyButtonVariant.ghost,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                onTap: () => Navigator.of(dialogContext).pop(false),
+              ),
+              FilmlyButton(
+                label: '删除',
+                variant: FilmlyButtonVariant.danger,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                onTap: () => Navigator.of(dialogContext).pop(true),
               ),
             ],
           ),
@@ -430,6 +470,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final session = ref.watch(agentSessionProvider);
     final scrollToken =
         session.messages.length * 10 +
@@ -478,7 +519,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
         },
       },
       child: Scaffold(
-        backgroundColor: FilmlyPalette.background,
+        backgroundColor: t.canvas,
         resizeToAvoidBottomInset: true,
         body: SafeArea(
           bottom: false,
@@ -499,17 +540,17 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                       width: _railWidth,
                       child: _conversationRail(session),
                     ),
-                    const VerticalDivider(
+                    VerticalDivider(
                       width: 1,
-                      thickness: 1,
-                      color: FilmlyPalette.divider,
+                      thickness: 0.5,
+                      color: t.divider,
                     ),
                   ],
                   Expanded(
                     child: Column(
                       children: [
                         _topBar(session, railVisible: railVisible),
-                        const Divider(height: 1, color: FilmlyPalette.divider),
+                        Divider(height: 1, thickness: 0.5, color: t.divider),
                         Expanded(child: _conversationCanvas(session)),
                         if (showErrorCard)
                           _errorCard(session, currentErrorSig!),
@@ -537,10 +578,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                     ),
                   ),
                   if (detailInline) ...[
-                    const VerticalDivider(
+                    VerticalDivider(
                       width: 1,
-                      thickness: 1,
-                      color: FilmlyPalette.divider,
+                      thickness: 0.5,
+                      color: t.divider,
                     ),
                     SizedBox(
                       width: _detailDrawerWidth,
@@ -574,6 +615,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Widget _topBar(AgentSessionState session, {required bool railVisible}) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final title = session.activeConversation?.title ?? 'Filmly Agent';
     final chipLabel = session.hasApiKey ? session.modeLabel : '本地模式';
@@ -581,7 +623,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     return Container(
       height: isMobile ? 52 : 54,
       padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 20),
-      color: FilmlyPalette.background,
+      color: t.canvas,
       child: Row(
         children: [
           if (!railVisible) ...[
@@ -589,9 +631,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               IconButton(
                 tooltip: '返回',
                 onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(
+                icon: Icon(
                   Icons.chevron_left_rounded,
-                  color: FilmlyPalette.textPrimary,
+                  color: t.textPrimary,
                   size: 24,
                 ),
               ),
@@ -599,9 +641,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               key: const Key('agent_open_history'),
               tooltip: '会话历史',
               onPressed: _openHistorySheet,
-              icon: const Icon(
+              icon: Icon(
                 Icons.menu_rounded,
-                color: FilmlyPalette.textPrimary,
+                color: t.textPrimary,
                 size: 20,
               ),
             ),
@@ -614,8 +656,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 key: const Key('agent_thread_title'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                   letterSpacing: -0.3,
@@ -626,7 +668,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           ConstrainedBox(
             constraints: BoxConstraints(maxWidth: isMobile ? 148 : 220),
             child: Material(
-              color: FilmlyPalette.card,
+              color: t.surface1,
               borderRadius: BorderRadius.circular(999),
               child: InkWell(
                 key: const Key('agent_provider_chip'),
@@ -640,8 +682,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
-                      color: FilmlyPalette.borderSubtle,
-                      width: FilmlyPalette.cardBorderWidth,
+                      color: t.borderSubtle,
+                      width: FilmlyThemeTokens.borderWidth,
                     ),
                   ),
                   child: Row(
@@ -652,9 +694,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                         height: 6,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: session.hasApiKey
-                              ? const Color(0xFF34C759)
-                              : FilmlyPalette.textMuted,
+                          color: session.hasApiKey ? t.success : t.textMuted,
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -663,18 +703,18 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                           chipLabel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                          style: TextStyle(
+                            color: t.textPrimary,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       const SizedBox(width: 2),
-                      const Icon(
+                      Icon(
                         Icons.keyboard_arrow_down_rounded,
                         size: 16,
-                        color: FilmlyPalette.textMuted,
+                        color: t.textMuted,
                       ),
                     ],
                   ),
@@ -694,9 +734,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 });
                 ref.read(agentSessionProvider.notifier).newSession();
               },
-              icon: const Icon(
+              icon: Icon(
                 Icons.edit_square,
-                color: FilmlyPalette.textPrimary,
+                color: t.textPrimary,
                 size: 19,
               ),
             ),
@@ -710,19 +750,26 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     AgentSessionState session, {
     BuildContext? sheetContext,
   }) {
+    final t = context.filmly;
     final conversations = session.conversations;
     return DecoratedBox(
-      decoration: const BoxDecoration(color: FilmlyPalette.card),
+      decoration: BoxDecoration(color: t.surface1),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
-            child: OutlinedButton.icon(
+            child: FilmlyButton(
               key: sheetContext == null
                   ? const Key('agent_new_conversation')
                   : const Key('agent_sheet_new_conversation'),
-              onPressed: () {
+              label: '新对话',
+              icon: Icons.add_rounded,
+              variant: FilmlyButtonVariant.secondary,
+              expanded: true,
+              height: 40,
+              radius: 10,
+              onTap: () {
                 if (sheetContext != null) Navigator.of(sheetContext).pop();
                 setState(() {
                   _detailPlanId = null;
@@ -730,31 +777,17 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 });
                 ref.read(agentSessionProvider.notifier).newSession();
               },
-              icon: const Icon(Icons.add_rounded, size: 17),
-              label: const Text('新对话'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: FilmlyPalette.textPrimary,
-                side: const BorderSide(color: FilmlyPalette.divider),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 11),
-                textStyle: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
             ),
           ),
-          const Divider(height: 1, color: FilmlyPalette.divider),
+          Divider(height: 1, thickness: 0.5, color: t.divider),
           if (conversations.isEmpty)
-            const Expanded(
+            Expanded(
               child: Padding(
-                padding: EdgeInsets.all(18),
+                padding: const EdgeInsets.all(18),
                 child: Text(
                   '暂无历史对话',
                   style: TextStyle(
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                     fontSize: 12.5,
                   ),
                 ),
@@ -782,6 +815,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     required String? activeId,
     BuildContext? sheetContext,
   }) {
+    final t = context.filmly;
     final widgets = <Widget>[];
     String? currentGroup;
     for (final conv in conversations) {
@@ -793,8 +827,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
             child: Text(
               group,
-              style: const TextStyle(
-                color: FilmlyPalette.textMuted,
+              style: TextStyle(
+                color: t.textMuted,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
@@ -818,7 +852,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
           child: Container(
             padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
             decoration: BoxDecoration(
-              color: active ? FilmlyPalette.accentSoft : Colors.transparent,
+              color: active ? t.accentSoft : Colors.transparent,
               borderRadius: BorderRadius.circular(9),
             ),
             child: Row(
@@ -829,9 +863,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: active
-                          ? FilmlyPalette.accent
-                          : FilmlyPalette.textPrimary,
+                      color: active ? t.accent : t.textPrimary,
                       fontSize: 13,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
@@ -841,10 +873,11 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   tooltip: '会话操作',
                   padding: EdgeInsets.zero,
                   iconSize: 16,
-                  icon: const Icon(
+                  color: t.surface1,
+                  icon: Icon(
                     Icons.more_horiz_rounded,
                     size: 16,
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                   ),
                   onSelected: (action) {
                     if (action == 'rename') {
@@ -853,9 +886,15 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                       _confirmDelete(conv);
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'rename', child: Text('重命名')),
-                    PopupMenuItem(value: 'delete', child: Text('删除')),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'rename',
+                      child: Text('重命名', style: TextStyle(color: t.textPrimary)),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Text('删除', style: TextStyle(color: t.danger)),
+                    ),
                   ],
                 ),
               ],
@@ -904,8 +943,9 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
     );
   }
 
-  /// 极简空态：居中标题 + 轻盈副标题 + 纯文字轻描边建议提示，无彩色 icon 堆砌。
+  /// 极简空态：居中标题 + 轻盈副标题 + 自研无色差建议胶囊。
   Widget _emptyState(AgentSessionState session) {
+    final t = context.filmly;
     final hPad = FilmlyMetrics.pageHorizontalPadding(
       PlatformCapabilities.isMobile,
     );
@@ -927,18 +967,18 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 'Filmly Agent',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                  color: t.textPrimary,
                   fontSize: compact ? 22 : 28,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
                   letterSpacing: -0.7,
                 ),
               ),
               SizedBox(height: compact ? 4 : 8),
-              const Text(
+              Text(
                 '用自然语言找片、体检媒体库或规划整理任务',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                   fontSize: 14,
                   height: 1.5,
                 ),
@@ -989,6 +1029,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
       return const SizedBox.shrink();
     }
 
+    final t = context.filmly;
     final traces = message.toolTraces.isNotEmpty
         ? message.toolTraces
               .map(AgentToolTraceViewModel.fromTrace)
@@ -1018,16 +1059,14 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               if (content.isNotEmpty && !isRedundantActiveError)
                 AgentMarkdownView(
                   data: content,
-                  textColor: isSystem
-                      ? const Color(0xFF9A3D21)
-                      : FilmlyPalette.textPrimary,
+                  textColor: isSystem ? t.danger : t.textPrimary,
                 ),
               if (message.status == AgentConversationMessageStatus.cancelled) ...[
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '已停止生成',
                   style: TextStyle(
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                     fontSize: 11.5,
                   ),
                 ),
@@ -1078,6 +1117,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Widget _liveTurnView(AgentSessionState session) {
+    final t = context.filmly;
     final traces = session.liveToolTraces
         .map(AgentToolTraceViewModel.fromTrace)
         .toList(growable: false);
@@ -1123,8 +1163,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                         session.liveThinkingText ?? '正在思考…',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: FilmlyPalette.textMuted,
+                        style: TextStyle(
+                          color: t.textMuted,
                           fontSize: 12.5,
                         ),
                       ),
@@ -1177,6 +1217,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Widget _userBubble(String messageId, String text) {
+    final t = context.filmly;
     return Align(
       alignment: Alignment.center,
       child: ConstrainedBox(
@@ -1194,15 +1235,16 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  color: FilmlyPalette.accent,
+                  color: t.accent,
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Text(
                   text,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: t.onAccent,
                     fontSize: 14.5,
                     height: 1.45,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -1223,6 +1265,7 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
   }
 
   Widget _errorCard(AgentSessionState session, String errorSig) {
+    final t = context.filmly;
     final message = session.errorMessage!.trim();
     final kind = _resolveEffectiveErrorKind(session);
     final hPad = FilmlyMetrics.pageHorizontalPadding(
@@ -1345,13 +1388,13 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
             key: const Key('agent_error_card'),
             padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
             decoration: BoxDecoration(
-              color: FilmlyPalette.card,
+              color: t.surface1,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: const Color(0xFFF3C6C0),
-                width: FilmlyPalette.cardBorderWidth,
+                color: t.danger.withValues(alpha: 0.35),
+                width: FilmlyThemeTokens.borderWidth,
               ),
-              boxShadow: FilmlyPalette.cardShadow,
+              boxShadow: t.cardShadow,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1359,13 +1402,13 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
               children: [
                 Row(
                   children: [
-                    Icon(icon, size: 16, color: const Color(0xFF9A3D21)),
+                    Icon(icon, size: 16, color: t.danger),
                     const SizedBox(width: 7),
                     Expanded(
                       child: Text(
                         title,
-                        style: const TextStyle(
-                          color: FilmlyPalette.textPrimary,
+                        style: TextStyle(
+                          color: t.textPrimary,
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
                         ),
@@ -1381,10 +1424,10 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                         minWidth: 26,
                         minHeight: 26,
                       ),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close_rounded,
                         size: 16,
-                        color: FilmlyPalette.textMuted,
+                        color: t.textMuted,
                       ),
                     ),
                   ],
@@ -1393,8 +1436,8 @@ class _MediaAgentPageState extends ConsumerState<MediaAgentPage> {
                 Text(
                   message,
                   key: const Key('agent_error_text'),
-                  style: const TextStyle(
-                    color: Color(0xFF9A3D21),
+                  style: TextStyle(
+                    color: t.danger,
                     fontSize: 12.5,
                     height: 1.4,
                   ),
@@ -1434,23 +1477,29 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final t = context.filmly;
     final settings = ref.watch(llmSettingsProvider);
     final configuredIds = settings.configuredProviderIds;
 
     return Container(
       key: const Key('agent_provider_switcher'),
       decoration: BoxDecoration(
-        color: FilmlyPalette.card,
+        color: t.surface1,
         borderRadius: isSheet
             ? const BorderRadius.vertical(top: Radius.circular(22))
             : BorderRadius.circular(20),
         border: isSheet
-            ? null
+            ? Border(
+                top: BorderSide(
+                  color: t.borderSubtle,
+                  width: FilmlyThemeTokens.borderWidth,
+                ),
+              )
             : Border.all(
-                color: FilmlyPalette.borderSubtle,
-                width: FilmlyPalette.cardBorderWidth,
+                color: t.borderSubtle,
+                width: FilmlyThemeTokens.borderWidth,
               ),
-        boxShadow: FilmlyPalette.cardShadow,
+        boxShadow: t.floatingShadow,
       ),
       padding: EdgeInsets.fromLTRB(18, isSheet ? 10 : 18, 18, 16),
       child: Column(
@@ -1464,18 +1513,18 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 12),
                 decoration: BoxDecoration(
-                  color: FilmlyPalette.surfaceStrong,
+                  color: t.surface3,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
             ),
           Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text(
                   '切换模型服务',
                   style: TextStyle(
-                    color: FilmlyPalette.textPrimary,
+                    color: t.textPrimary,
                     fontSize: 16.5,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.3,
@@ -1486,31 +1535,28 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                 tooltip: '关闭',
                 onPressed: onClose,
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(
+                icon: Icon(
                   Icons.close_rounded,
                   size: 18,
-                  color: FilmlyPalette.textMuted,
+                  color: t.textMuted,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '可直接在已配置的服务商或推荐模型间切换。',
-            style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+            style: TextStyle(color: t.textMuted, fontSize: 12),
           ),
           const SizedBox(height: 12),
           if (configuredIds.isEmpty)
             Container(
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: FilmlyPalette.background,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
+              decoration: t.insetDecoration(radius: 12),
+              child: Text(
                 '当前还没有已配置凭证的模型服务商。请先前往 AI 服务配置页填入 API Key 或连接本地 Ollama。',
                 style: TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                   fontSize: 12.5,
                   height: 1.45,
                 ),
@@ -1538,14 +1584,12 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                   return Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: active
-                          ? FilmlyPalette.accentSoft
-                          : FilmlyPalette.background,
+                      color: active ? t.accentSoft : t.surface2,
                       borderRadius: BorderRadius.circular(13),
                       border: active
                           ? Border.all(
-                              color: FilmlyPalette.accent,
-                              width: FilmlyPalette.cardBorderWidth,
+                              color: t.accent,
+                              width: FilmlyThemeTokens.borderWidth,
                             )
                           : null,
                     ),
@@ -1568,9 +1612,7 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                                 height: 7,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: active
-                                      ? FilmlyPalette.accent
-                                      : const Color(0xFF34C759),
+                                  color: active ? t.accent : t.success,
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -1578,28 +1620,26 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
                                 child: Text(
                                   preset.displayName,
                                   style: TextStyle(
-                                    color: active
-                                        ? FilmlyPalette.accent
-                                        : FilmlyPalette.textPrimary,
+                                    color: active ? t.accent : t.textPrimary,
                                     fontSize: 14,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
                               if (active)
-                                const Text(
+                                Text(
                                   '当前使用',
                                   style: TextStyle(
-                                    color: FilmlyPalette.accent,
+                                    color: t.accent,
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 )
                               else
-                                const Text(
+                                Text(
                                   '切换',
                                   style: TextStyle(
-                                    color: FilmlyPalette.textSecondary,
+                                    color: t.textSecondary,
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -1641,11 +1681,14 @@ class _ProviderSwitcherPanel extends ConsumerWidget {
               ),
             ),
           const SizedBox(height: 14),
-          FilmlyGlassButton(
+          FilmlyButton(
             key: const Key('agent_switcher_open_settings'),
             label: configuredIds.isEmpty ? '前往配置 AI 服务' : '管理 AI 服务设置',
             icon: Icons.tune_rounded,
-            accent: configuredIds.isEmpty,
+            variant: configuredIds.isEmpty
+                ? FilmlyButtonVariant.primary
+                : FilmlyButtonVariant.secondary,
+            expanded: true,
             onTap: onOpenSettings,
           ),
         ],
@@ -1668,21 +1711,26 @@ class _SwitcherModelChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected ? FilmlyPalette.accent : FilmlyPalette.card,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? Colors.white : FilmlyPalette.textSecondary,
-              fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            ),
+    final t = context.filmly;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? t.accent : t.surface1,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected ? t.accent : t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? t.onAccent : t.textSecondary,
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
       ),
@@ -1704,24 +1752,15 @@ class _ErrorActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: primary ? FilmlyPalette.primary : FilmlyPalette.background,
-      borderRadius: BorderRadius.circular(9),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(9),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: primary ? Colors.white : FilmlyPalette.textPrimary,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
+    return FilmlyButton(
+      label: label,
+      variant: primary
+          ? FilmlyButtonVariant.primary
+          : FilmlyButtonVariant.secondary,
+      height: 32,
+      radius: 9,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      onTap: onTap,
     );
   }
 }
@@ -1734,27 +1773,10 @@ class _SuggestionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: FilmlyPalette.groupedCardDecoration(radius: 999),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(999),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      ),
+    return FilmlyChip(
+      label: label,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      onTap: onTap,
     );
   }
 }

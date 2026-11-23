@@ -1,9 +1,7 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:native_glass_navbar/native_glass_navbar.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/platform/desktop_window.dart';
@@ -270,11 +268,14 @@ class _AppShellState extends ConsumerState<AppShell> {
               final sourcesSelected = location.startsWith('/sources');
               final agentSelected = location.startsWith('/agent');
 
+              final t = context.filmly;
               return AnnotatedRegion<SystemUiOverlayStyle>(
-                value: SystemUiOverlayStyle.dark,
+                value: t.isDark
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark,
                 child: Scaffold(
-                  extendBody: showMobileTabBar && PlatformCapabilities.isIOS,
-                  backgroundColor: FilmlyPalette.background,
+                  extendBody: showMobileTabBar,
+                  backgroundColor: t.canvas,
                 body: useSidebar
                     ? Stack(
                         children: [
@@ -302,10 +303,10 @@ class _AppShellState extends ConsumerState<AppShell> {
                                 sourcesSelected: sourcesSelected,
                                 agentSelected: agentSelected,
                               ),
-                              const VerticalDivider(
+                              VerticalDivider(
                                 width: 1,
-                                thickness: 1,
-                                color: FilmlyPalette.divider,
+                                thickness: 0.5,
+                                color: t.divider,
                               ),
                               Expanded(child: widget.child),
                             ],
@@ -319,14 +320,14 @@ class _AppShellState extends ConsumerState<AppShell> {
                               child: DragToMoveArea(child: SizedBox.expand()),
                             ),
                           if (PlatformCapabilities.isWindows)
-                            const Positioned(
+                            Positioned(
                               top: 0,
                               left: 0,
                               right: 0,
                               height: kWindowCaptionHeight,
                               child: WindowCaption(
-                                brightness: Brightness.light,
-                                title: Text('Open Filmly'),
+                                brightness: t.brightness,
+                                title: const Text('Open Filmly'),
                               ),
                             ),
                         ],
@@ -348,7 +349,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 }
 
-/// Baomihua-style mobile tabs — fixed 4 destinations, never an ActionSheet.
+/// 移动端自研悬浮磨砂胶囊底栏，替代系统原生 TabBar。
 class _MobileNavigation extends StatelessWidget {
   const _MobileNavigation({
     required this.selectedIndex,
@@ -369,92 +370,9 @@ class _MobileNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (PlatformCapabilities.isIOS) {
-      return NativeGlassNavBar(
-        currentIndex: _current,
-        tintColor: CupertinoColors.activeBlue,
-        tabs: const [
-          NativeGlassNavBarItem(label: '媒体库', symbol: 'play.rectangle'),
-          NativeGlassNavBarItem(label: '资源', symbol: 'folder'),
-          NativeGlassNavBarItem(label: '搜索', symbol: 'magnifyingglass'),
-          NativeGlassNavBarItem(label: '我的', symbol: 'person'),
-        ],
-        onTap: (index) {
-          HapticFeedback.selectionClick();
-          _select(index);
-        },
-        fallback: CupertinoTabBar(
-          height: 58,
-          currentIndex: _current,
-          onTap: _select,
-          border: null,
-          items: const [
-            BottomNavigationBarItem(
-              icon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.play_rectangle),
-              ),
-              activeIcon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.play_rectangle_fill),
-              ),
-              label: '媒体库',
-            ),
-            BottomNavigationBarItem(
-              icon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.folder),
-              ),
-              activeIcon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.folder_fill),
-              ),
-              label: '资源',
-            ),
-            BottomNavigationBarItem(
-              icon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.search),
-              ),
-              label: '搜索',
-            ),
-            BottomNavigationBarItem(
-              icon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.person),
-              ),
-              activeIcon: Padding(
-                padding: EdgeInsets.only(bottom: 5),
-                child: Icon(CupertinoIcons.person_fill),
-              ),
-              label: '我的',
-            ),
-          ],
-        ),
-      );
-    }
-    return NavigationBar(
-      height: 68,
+    return FilmlyFloatingDock(
       selectedIndex: _current,
-      onDestinationSelected: _select,
-      destinations: const [
-        NavigationDestination(
-          icon: Icon(Icons.video_library_outlined),
-          selectedIcon: Icon(Icons.video_library_rounded),
-          label: '媒体库',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.folder_outlined),
-          selectedIcon: Icon(Icons.folder_rounded),
-          label: '资源',
-        ),
-        NavigationDestination(icon: Icon(Icons.search_rounded), label: '搜索'),
-        NavigationDestination(
-          icon: Icon(Icons.person_outline_rounded),
-          selectedIcon: Icon(Icons.person_rounded),
-          label: '我的',
-        ),
-      ],
+      onSelect: _select,
     );
   }
 }
@@ -486,11 +404,12 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMac = Theme.of(context).platform == TargetPlatform.macOS;
     final leftInset = MediaQuery.paddingOf(context).left;
     return Container(
       width: 212 + leftInset,
-      color: FilmlyPalette.sidebar,
+      color: t.surface1.withValues(alpha: t.isDark ? 0.65 : 0.45),
       child: SafeArea(
         right: false,
         child: Padding(
@@ -505,12 +424,12 @@ class _Sidebar extends StatelessWidget {
                   children: [
                     const FilmlyBrandIcon(size: 26, borderRadius: 7),
                     const SizedBox(width: 9),
-                    const Flexible(
+                    Flexible(
                       child: Text(
                         'Open Filmly',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: FilmlyPalette.textPrimary,
+                          color: t.textPrimary,
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: -0.3,
@@ -532,25 +451,28 @@ class _Sidebar extends StatelessWidget {
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.04),
+                    color: t.surface2,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: FilmlyPalette.divider),
+                    border: Border.all(
+                      color: t.borderSubtle,
+                      width: FilmlyThemeTokens.borderWidth,
+                    ),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
                       Icon(
                         Icons.search_rounded,
-                        color: FilmlyPalette.textMuted,
+                        color: t.textMuted,
                         size: 15,
                       ),
-                      SizedBox(width: 8),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           '输入影片名称搜索',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: FilmlyPalette.textMuted,
+                            color: t.textMuted,
                             fontSize: 12,
                             fontWeight: FontWeight.w400,
                           ),
@@ -561,12 +483,12 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 10),
-              const Padding(
-                padding: EdgeInsets.only(left: 10, bottom: 6),
+              Padding(
+                padding: const EdgeInsets.only(left: 10, bottom: 6),
                 child: Text(
                   '媒体库',
                   style: TextStyle(
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.3,
@@ -595,7 +517,7 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              const Divider(height: 1, color: FilmlyPalette.divider),
+              Divider(height: 1, thickness: 0.5, color: t.divider),
               const SizedBox(height: 8),
               // 统一 AI 入口：收敛为单一「Filmly Agent」导航项，避免底栏堆砌多个 AI 图标。
               _SidebarItem(
@@ -606,7 +528,7 @@ class _Sidebar extends StatelessWidget {
                 onTap: onTapAgent,
               ),
               const SizedBox(height: 8),
-              const Divider(height: 1, color: FilmlyPalette.divider),
+              Divider(height: 1, thickness: 0.5, color: t.divider),
               const SizedBox(height: 10),
               // 底部快捷图标仅保留核心非 AI 工具：收藏、来源、设置。
               Padding(
@@ -669,12 +591,11 @@ class _SidebarItemState extends State<_SidebarItem> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final bg = widget.selected
-        ? FilmlyPalette.accent.withValues(alpha: 0.12)
-        : (_hovered ? FilmlyPalette.surfaceStrong : Colors.transparent);
-    final fg = widget.selected
-        ? FilmlyPalette.accent
-        : FilmlyPalette.textPrimary;
+        ? t.accentSoft
+        : (_hovered ? t.surface2 : Colors.transparent);
+    final fg = widget.selected ? t.accent : t.textPrimary;
 
     return Semantics(
       label: widget.label,
@@ -706,7 +627,9 @@ class _SidebarItemState extends State<_SidebarItem> {
                     style: TextStyle(
                       color: fg,
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: widget.selected
+                          ? FontWeight.w600
+                          : FontWeight.w500,
                     ),
                   ),
                 ),
@@ -735,24 +658,21 @@ class _SidebarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 26,
-          height: 26,
+          width: 28,
+          height: 28,
           decoration: BoxDecoration(
-            color: selected
-                ? FilmlyPalette.accent.withValues(alpha: 0.12)
-                : Colors.transparent,
+            color: selected ? t.accentSoft : Colors.transparent,
             shape: BoxShape.circle,
           ),
           child: Icon(
             icon,
-            color: selected
-                ? FilmlyPalette.accent
-                : FilmlyPalette.textSecondary,
+            color: selected ? t.accent : t.textSecondary,
             size: 16,
           ),
         ),

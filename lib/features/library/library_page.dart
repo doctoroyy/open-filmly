@@ -70,6 +70,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     final query = _query;
@@ -77,7 +78,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final itemCount = async.asData?.value.length;
 
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         bottom: !PlatformCapabilities.isIOS,
         child: Padding(
@@ -85,13 +86,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FilmlyInlineHeader(
-                leading: FilmlyIconButton(
-                  icon: Icons.chevron_left_rounded,
-                  size: isMobile ? 38 : 40,
-                  radius: isMobile ? 19 : 12,
-                  onTap: () => _goBack(context),
-                ),
+              FilmlyPageHeader(
+                onBack: () => _goBack(context),
                 title: _title,
                 subtitle: itemCount == null ? '正在整理内容' : '共 $itemCount 部',
               ),
@@ -149,6 +145,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Widget _controls(BuildContext context, bool isMobile) {
+    final t = context.filmly;
     final searchField = FilmlySearchField(
       controller: _searchController,
       hintText: '搜索$_title...',
@@ -160,22 +157,22 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             onTap: () => _pickSortMobile(context),
             pressedScale: 0.95,
             child: Container(
-              height: 42,
+              height: 44,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: FilmlyPalette.groupedCardDecoration(radius: 13),
+              decoration: t.cardDecoration(radius: 14),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.sort_rounded,
-                    color: FilmlyPalette.textSecondary,
+                    color: t.textSecondary,
                     size: 16,
                   ),
                   const SizedBox(width: 5),
                   Text(
                     _sort.label,
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
+                    style: TextStyle(
+                      color: t.textPrimary,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                     ),
@@ -185,30 +182,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             ),
           )
         : Container(
-            height: 42,
+            height: 44,
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: FilmlyPalette.borderSubtle,
-                width: FilmlyPalette.cardBorderWidth,
-              ),
-            ),
+            decoration: t.cardDecoration(radius: 14, withShadow: false),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<MediaSort>(
                 value: _sort,
                 isDense: true,
-                dropdownColor: FilmlyPalette.card,
+                dropdownColor: t.surface1,
                 borderRadius: BorderRadius.circular(14),
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
-                icon: const Icon(
+                icon: Icon(
                   Icons.keyboard_arrow_down_rounded,
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                   size: 18,
                 ),
                 items: MediaSort.values
@@ -234,6 +224,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Widget _results(BuildContext context, List<Media> items, bool isMobile) {
+    final t = context.filmly;
     final hasSearch = _searchTerm.trim().isNotEmpty;
     final grid = ResponsiveMediaGrid(
       spacing: isMobile ? 12 : 20,
@@ -271,8 +262,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       children: [
         Text(
           '找到 ${items.length} 部',
-          style: const TextStyle(
-            color: FilmlyPalette.textMuted,
+          style: TextStyle(
+            color: t.textMuted,
             fontSize: 12.5,
             fontWeight: FontWeight.w500,
           ),
@@ -284,43 +275,43 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Widget _emptyLibrary(BuildContext context) {
+    final t = context.filmly;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 76,
-            height: 76,
-            decoration: FilmlyPalette.groupedCardDecoration(radius: 24),
-            child: const Icon(
+          FilmlyCard(
+            radius: 24,
+            padding: const EdgeInsets.all(22),
+            child: Icon(
               Icons.video_library_outlined,
               size: 32,
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
             ),
           ),
           const SizedBox(height: 18),
           Text(
             '还没有$_title内容',
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
+            style: TextStyle(
+              color: t.textPrimary,
               fontSize: 19,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.4,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '添加来源并扫描后，内容将自动出现',
             style: TextStyle(
-              color: FilmlyPalette.textSecondary,
+              color: t.textSecondary,
               fontSize: 13.5,
             ),
           ),
           const SizedBox(height: 22),
-          FilmlyGlassButton(
+          FilmlyButton(
             label: '添加来源',
             icon: Icons.add_rounded,
-            accent: true,
+            variant: FilmlyButtonVariant.primary,
             onTap: () => context.push('/sources'),
           ),
         ],
@@ -329,25 +320,25 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Widget _emptySearch(BuildContext context) {
+    final t = context.filmly;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 68,
-            height: 68,
-            decoration: FilmlyPalette.groupedCardDecoration(radius: 22),
-            child: const Icon(
+          FilmlyCard(
+            radius: 22,
+            padding: const EdgeInsets.all(19),
+            child: Icon(
               Icons.search_off_rounded,
               size: 30,
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
             ),
           ),
           const SizedBox(height: 16),
           Text(
             '未找到 “$_searchTerm” 的相关内容',
-            style: const TextStyle(
-              color: FilmlyPalette.textSecondary,
+            style: TextStyle(
+              color: t.textSecondary,
               fontSize: 14,
             ),
           ),

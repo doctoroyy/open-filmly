@@ -96,11 +96,12 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final counts = _counts;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -109,36 +110,23 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
               physics: const BouncingScrollPhysics(),
               padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 28, hPad, 40),
               children: [
-                Row(
-                  children: [
-                    FilmlyIconButton(
-                      icon: Icons.chevron_left_rounded,
-                      onTap: () =>
-                          context.canPop() ? context.pop() : context.go('/'),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Text(
-                        '媒体智能引擎',
-                        style: TextStyle(
-                          color: FilmlyPalette.textPrimary,
-                          fontSize: isMobile ? 24 : 28,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.4,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _loading || _indexing ? null : _refresh,
-                      child: const Text('刷新'),
-                    ),
-                  ],
+                FilmlyPageHeader(
+                  onBack: () =>
+                      context.canPop() ? context.pop() : context.go('/'),
+                  title: '媒体智能引擎',
+                  trailing: FilmlyButton(
+                    label: '刷新',
+                    variant: FilmlyButtonVariant.ghost,
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onTap: _loading || _indexing ? null : _refresh,
+                  ),
                 ),
                 const SizedBox(height: 10),
-                const Text(
+                Text(
                   '把本地影视库升级成可搜索的私人媒体图谱：导入字幕旁车、建立场景分段和离线语义索引。不需要云端，也不会改动你的媒体文件。',
                   style: TextStyle(
-                    color: FilmlyPalette.textSecondary,
+                    color: t.textSecondary,
                     height: 1.5,
                     fontSize: 14,
                   ),
@@ -161,21 +149,25 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                         runSpacing: gap,
                         children: [
                           _statCard(
+                            t,
                             '媒体库条目',
                             '${counts?['libraryItems'] ?? 0}',
                             width: cardWidth,
                           ),
                           _statCard(
+                            t,
                             '智能资产',
                             '${counts?['intelligenceAssets'] ?? 0}',
                             width: cardWidth,
                           ),
                           _statCard(
+                            t,
                             '已有字幕',
                             '${counts?['assetsWithTranscripts'] ?? 0}',
                             width: cardWidth,
                           ),
                           _statCard(
+                            t,
                             '已关联媒体',
                             '${counts?['linkedAssets'] ?? 0}',
                             width: cardWidth,
@@ -185,28 +177,28 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                     },
                   ),
                   const SizedBox(height: 20),
-                  FilmlyGlassPanel(
-                    borderRadius: BorderRadius.circular(16),
+                  FilmlyCard(
+                    radius: 16,
                     padding: const EdgeInsets.all(18),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           '构建本地语义理解层',
                           style: TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                            color: t.textPrimary,
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 8),
-                        const Text(
+                        Text(
                           '1. 扫描本地媒体并注册稳定资产身份\n'
                           '2. 自动导入同目录 .srt / .vtt 字幕旁车\n'
                           '3. 生成场景分段（含片头/片尾启发式）\n'
                           '4. 写入离线语义向量，供「问 Filmly」与观影伴侣使用',
                           style: TextStyle(
-                            color: FilmlyPalette.textSecondary,
+                            color: t.textSecondary,
                             height: 1.55,
                             fontSize: 13,
                           ),
@@ -217,24 +209,31 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                           runSpacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            FilmlyGlassButton(
+                            FilmlyButton(
                               key: const Key('intelligence_index_library'),
                               label: _indexing ? '正在索引…' : '开始索引',
                               icon: Icons.auto_awesome_motion_rounded,
-                              accent: true,
+                              variant: FilmlyButtonVariant.accent,
+                              loading: _indexing,
                               onTap: _indexing ? null : _indexLibrary,
                             ),
-                            TextButton(
-                              onPressed: () => context.push('/ask'),
-                              child: const Text('问 Filmly'),
+                            FilmlyButton(
+                              label: '问 Filmly',
+                              variant: FilmlyButtonVariant.ghost,
+                              height: 36,
+                              onTap: () => context.push('/ask'),
                             ),
-                            TextButton(
-                              onPressed: () => context.push('/agent'),
-                              child: const Text('影音助手'),
+                            FilmlyButton(
+                              label: '影音助手',
+                              variant: FilmlyButtonVariant.ghost,
+                              height: 36,
+                              onTap: () => context.push('/agent'),
                             ),
-                            TextButton(
-                              onPressed: () => context.push('/collections'),
-                              child: const Text('智能合集'),
+                            FilmlyButton(
+                              label: '智能合集',
+                              variant: FilmlyButtonVariant.ghost,
+                              height: 36,
+                              onTap: () => context.push('/collections'),
                             ),
                           ],
                         ),
@@ -242,8 +241,8 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                           const SizedBox(height: 12),
                           Text(
                             _progressLabel,
-                            style: const TextStyle(
-                              color: FilmlyPalette.textMuted,
+                            style: TextStyle(
+                              color: t.textMuted,
                               fontSize: 12,
                             ),
                           ),
@@ -256,8 +255,8 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                             '含字幕 ${_lastRun!.withTranscripts}，'
                             '跳过 ${_lastRun!.skipped}'
                             '${_lastRun!.errors.isEmpty ? '' : '，错误 ${_lastRun!.errors.length}'}',
-                            style: const TextStyle(
-                              color: FilmlyPalette.textSecondary,
+                            style: TextStyle(
+                              color: t.textSecondary,
                               fontSize: 12,
                             ),
                           ),
@@ -266,8 +265,8 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                               padding: const EdgeInsets.only(top: 6),
                               child: Text(
                                 _lastRun!.errors.take(3).join('\n'),
-                                style: const TextStyle(
-                                  color: Color(0xFF9A3D21),
+                                style: TextStyle(
+                                  color: t.danger,
                                   fontSize: 11,
                                 ),
                               ),
@@ -280,7 +279,7 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
                     const SizedBox(height: 16),
                     Text(
                       _error!,
-                      style: const TextStyle(color: Color(0xFF9A3D21)),
+                      style: TextStyle(color: t.danger),
                     ),
                   ],
                 ],
@@ -292,29 +291,35 @@ class _MediaIntelligencePageState extends ConsumerState<MediaIntelligencePage> {
     );
   }
 
-  Widget _statCard(String label, String value, {required double width}) {
+  Widget _statCard(
+    FilmlyThemeTokens t,
+    String label,
+    String value, {
+    required double width,
+  }) {
     return SizedBox(
       width: width,
-      child: FilmlyGlassPanel(
-        borderRadius: BorderRadius.circular(14),
+      child: FilmlyCard(
+        radius: 14,
         padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               value,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
+              style: TextStyle(
+                color: t.textPrimary,
                 fontSize: 24,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.4,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
             const SizedBox(height: 4),
             Text(
               label,
-              style: const TextStyle(
-                color: FilmlyPalette.textMuted,
+              style: TextStyle(
+                color: t.textMuted,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),

@@ -74,7 +74,7 @@ class AgentPosterStrip extends ConsumerWidget {
             key: Key('agent_result_expand_$messageId'),
             onPressed: onToggleExpand,
             style: TextButton.styleFrom(
-              foregroundColor: FilmlyPalette.accent,
+              foregroundColor: context.filmly.accent,
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -201,8 +201,8 @@ class _AgentPosterCard extends ConsumerWidget {
                 item.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: context.filmly.textPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                   height: 1.25,
@@ -215,8 +215,8 @@ class _AgentPosterCard extends ConsumerWidget {
                   error!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF9A3D21),
+                  style: TextStyle(
+                    color: context.filmly.danger,
                     fontSize: 10.5,
                   ),
                 )
@@ -227,8 +227,8 @@ class _AgentPosterCard extends ConsumerWidget {
                       : (playable ? '点击续播' : '查看'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
+                  style: TextStyle(
+                    color: context.filmly.textMuted,
                     fontSize: 10.5,
                   ),
                 ),
@@ -268,8 +268,8 @@ class _PosterArtwork extends StatelessWidget {
         height: 136,
         memCacheWidth: FilmlyImageCache.posterSharedCacheWidth,
         fit: BoxFit.cover,
-        placeholder: (_, _) => _placeholder(),
-        errorWidget: (_, _, _) => _placeholder(),
+        placeholder: (_, _) => _placeholder(context),
+        errorWidget: (_, _, _) => _placeholder(context),
       );
     }
     final localPath = posterPath?.trim() ?? '';
@@ -281,24 +281,25 @@ class _PosterArtwork extends StatelessWidget {
           width: 104,
           height: 136,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _placeholder(),
+          errorBuilder: (_, _, _) => _placeholder(context),
         );
       }
     }
-    return _placeholder();
+    return _placeholder(context);
   }
 
-  Widget _placeholder() {
+  Widget _placeholder(BuildContext context) {
+    final t = context.filmly;
     final trimmed = title.trim();
     final initial = trimmed.isEmpty ? '片' : trimmed.substring(0, 1);
     return Container(
-      color: FilmlyPalette.surface,
+      color: t.surface2,
       alignment: Alignment.center,
       padding: const EdgeInsets.all(8),
       child: Text(
         initial,
-        style: const TextStyle(
-          color: FilmlyPalette.textMuted,
+        style: TextStyle(
+          color: t.textMuted,
           fontSize: 22,
           fontWeight: FontWeight.w700,
         ),
@@ -314,28 +315,17 @@ class _EvidenceTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (bg, fg) = switch (evidence) {
-      AgentResultEvidence.confirmed => (
-        const Color(0xE6FFFFFF),
-        const Color(0xFF9B4517),
-      ),
-      AgentResultEvidence.candidate => (
-        const Color(0xE6FFFFFF),
-        const Color(0xFF866016),
-      ),
-      AgentResultEvidence.unavailable => (
-        const Color(0xE6FFFFFF),
-        FilmlyPalette.textSecondary,
-      ),
-      AgentResultEvidence.info => (
-        const Color(0xE6FFFFFF),
-        FilmlyPalette.accent,
-      ),
+    final t = context.filmly;
+    final fg = switch (evidence) {
+      AgentResultEvidence.confirmed => t.ratingGold,
+      AgentResultEvidence.candidate => const Color(0xFFF3EFE8),
+      AgentResultEvidence.unavailable => const Color(0xFFA09C94),
+      AgentResultEvidence.info => t.accent,
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
-        color: bg,
+        color: Colors.black.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(5),
       ),
       child: Text(

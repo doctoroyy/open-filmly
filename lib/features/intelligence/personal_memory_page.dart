@@ -71,11 +71,12 @@ class PersonalMemoryPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final t = context.filmly;
     final summary = ref.watch(personalMemorySummaryProvider);
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: summary.when(
           loading: () => const Center(child: FilmlyLoadingIndicator()),
@@ -84,72 +85,66 @@ class PersonalMemoryPage extends ConsumerWidget {
             physics: const BouncingScrollPhysics(),
             padding: EdgeInsets.fromLTRB(hPad, isMobile ? 14 : 22, hPad, 36),
             children: [
-              Row(
-                children: [
-                  FilmlyIconButton(
-                    icon: Icons.chevron_left_rounded,
-                    onTap: () =>
-                        context.canPop() ? context.pop() : context.go('/me'),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(
-                      '观看记忆',
-                      style: TextStyle(
-                        color: FilmlyPalette.textPrimary,
-                        fontSize: isMobile ? 24 : 26,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.4,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '导出',
-                    onPressed: () => _export(context, ref),
-                    icon: const Icon(Icons.ios_share_rounded),
-                  ),
-                ],
+              FilmlyPageHeader(
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/me'),
+                title: '观看记忆',
+                trailing: FilmlyCircleButton(
+                  icon: Icons.ios_share_rounded,
+                  onTap: () => _export(context, ref),
+                ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '你的观看记忆默认只保存在本机，用来理解你看过什么、反复看过什么以及偏好的主题。',
-                style: TextStyle(color: FilmlyPalette.textMuted, height: 1.45),
+                style: TextStyle(color: t.textMuted, height: 1.45),
               ),
               const SizedBox(height: 18),
-              FilmlyGlassPanel(
-                borderRadius: BorderRadius.circular(16),
+              FilmlyCard(
+                radius: 16,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 16,
                 ),
                 child: Row(
                   children: [
-                    _stat('观看媒体', value.watchedAssets.toString()),
-                    _stat('看完', value.completedAssets.toString()),
-                    _stat('重复观看', value.repeatAssets.toString()),
-                    _stat('事件', value.totalEvents.toString()),
+                    _stat(t, '观看媒体', value.watchedAssets.toString()),
+                    _stat(t, '看完', value.completedAssets.toString()),
+                    _stat(t, '重复观看', value.repeatAssets.toString()),
+                    _stat(t, '事件', value.totalEvents.toString()),
                   ],
                 ),
               ),
               const SizedBox(height: 20),
               _section(
+                t: t,
                 title: '偏好主题',
                 child: value.topicCounts.isEmpty
-                    ? const Text('积累一些观看记录后，这里会出现你的主题偏好。')
+                    ? Text(
+                        '积累一些观看记录后，这里会出现你的主题偏好。',
+                        style: TextStyle(color: t.textSecondary),
+                      )
                     : Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
                           for (final entry in value.topicCounts.entries)
-                            Chip(label: Text('${entry.key}  ${entry.value}')),
+                            FilmlyChip(
+                              label: entry.key,
+                              count: entry.value,
+                            ),
                         ],
                       ),
               ),
               const SizedBox(height: 16),
               _section(
+                t: t,
                 title: '最近事件',
                 child: value.recent.isEmpty
-                    ? const Text('还没有观看记忆。')
+                    ? Text(
+                        '还没有观看记忆。',
+                        style: TextStyle(color: t.textSecondary),
+                      )
                     : Column(
                         children: [
                           for (final item in value.recent)
@@ -157,11 +152,15 @@ class PersonalMemoryPage extends ConsumerWidget {
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(
                                 _iconFor(item.kind),
-                                color: FilmlyPalette.accent,
+                                color: t.accent,
                               ),
-                              title: Text(item.title),
+                              title: Text(
+                                item.title,
+                                style: TextStyle(color: t.textPrimary),
+                              ),
                               subtitle: Text(
                                 '${_labelFor(item.kind)} · ${_clock(item.positionMs)}',
+                                style: TextStyle(color: t.textMuted),
                               ),
                               dense: true,
                             ),
@@ -169,9 +168,10 @@ class PersonalMemoryPage extends ConsumerWidget {
                       ),
               ),
               const SizedBox(height: 18),
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: '清空观看记忆',
                 icon: Icons.delete_outline_rounded,
+                variant: FilmlyButtonVariant.danger,
                 onTap: () => _clear(context, ref),
               ),
             ],
@@ -181,37 +181,42 @@ class PersonalMemoryPage extends ConsumerWidget {
     );
   }
 
-  Widget _stat(String label, String value) => Expanded(
+  Widget _stat(FilmlyThemeTokens t, String label, String value) => Expanded(
     child: Column(
       children: [
         Text(
           value,
-          style: const TextStyle(
-            color: FilmlyPalette.textPrimary,
+          style: TextStyle(
+            color: t.textPrimary,
             fontSize: 22,
             fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
         const SizedBox(height: 4),
         Text(
           label,
-          style: const TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+          style: TextStyle(color: t.textMuted, fontSize: 12),
         ),
       ],
     ),
   );
 
-  Widget _section({required String title, required Widget child}) =>
-      FilmlyGlassPanel(
-        borderRadius: BorderRadius.circular(16),
+  Widget _section({
+    required FilmlyThemeTokens t,
+    required String title,
+    required Widget child,
+  }) =>
+      FilmlyCard(
+        radius: 16,
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               title,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
+              style: TextStyle(
+                color: t.textPrimary,
                 fontSize: 15.5,
                 fontWeight: FontWeight.w700,
               ),

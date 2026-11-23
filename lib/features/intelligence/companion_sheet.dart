@@ -132,12 +132,19 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
   Widget build(BuildContext context) {
     final entitlement = ref.watch(proEntitlementProvider);
     final aiAccess = ref.watch(aiAccessProvider);
+    final t = context.filmly;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     return Container(
-      decoration: const BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      decoration: BoxDecoration(
+        color: t.surface1,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border(
+          top: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
       ),
       child: SafeArea(
         top: false,
@@ -153,7 +160,7 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                   height: 4,
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: FilmlyPalette.surfaceStrong,
+                    color: t.surface3,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -162,8 +169,8 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                 'AI Companion · ${widget.title}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                 ),
@@ -171,55 +178,46 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
               const SizedBox(height: 4),
               Text(
                 '仅基于当前播放进度之前的内容回答，严防剧透 · ${_format(widget.positionMs)}',
-                style: const TextStyle(
-                  color: FilmlyPalette.textMuted,
+                style: TextStyle(
+                  color: t.textMuted,
                   fontSize: 12,
                 ),
               ),
               const SizedBox(height: 14),
               if (!entitlement.isUnlocked)
-                _buildProGateCard(context)
+                _buildProGateCard(context, t)
               else ...[
                 if (aiAccess == AiAccess.notConfigured)
-                  _buildNotConfiguredBanner(),
+                  _buildNotConfiguredBanner(t),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     for (final starter in _starters)
-                      ActionChip(
-                        label: Text(starter),
-                        backgroundColor: FilmlyPalette.background,
-                        side: const BorderSide(color: FilmlyPalette.divider),
-                        labelStyle: const TextStyle(
-                          color: FilmlyPalette.textPrimary,
-                          fontSize: 12.5,
-                        ),
-                        onPressed: _loading ? null : () => _ask(starter),
+                      FilmlyChip(
+                        label: starter,
+                        onTap: _loading ? null : () => _ask(starter),
                       ),
                   ],
                 ),
                 const SizedBox(height: 12),
                 Container(
-                  decoration: BoxDecoration(
-                    color: FilmlyPalette.background,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: FilmlyPalette.divider),
-                  ),
+                  decoration: t.insetDecoration(radius: 14),
                   padding: const EdgeInsets.only(left: 12, right: 4),
                   child: TextField(
                     key: const Key('companion_question_input'),
                     controller: _controller,
                     autofocus: true,
                     onSubmitted: (_) => _ask(),
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
+                    cursorColor: t.accent,
+                    style: TextStyle(
+                      color: t.textPrimary,
                       fontSize: 14.5,
                     ),
                     decoration: InputDecoration(
                       hintText: '他是谁？前面发生了什么？',
-                      hintStyle: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      hintStyle: TextStyle(
+                        color: t.textMuted,
                         fontSize: 13.5,
                       ),
                       border: InputBorder.none,
@@ -228,9 +226,9 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                         onPressed: _loading ? null : _ask,
                         icon: _loading
                             ? const FilmlyLoadingIndicator(radius: 8)
-                            : const Icon(
+                            : Icon(
                                 Icons.arrow_upward_rounded,
-                                color: FilmlyPalette.accent,
+                                color: t.accent,
                               ),
                       ),
                     ),
@@ -238,15 +236,15 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                 ),
                 if (_loading) ...[
                   const SizedBox(height: 12),
-                  const Row(
-                    key: Key('companion_loading_indicator'),
+                  Row(
+                    key: const Key('companion_loading_indicator'),
                     children: [
-                      FilmlyLoadingIndicator(radius: 7),
-                      SizedBox(width: 8),
+                      const FilmlyLoadingIndicator(radius: 7),
+                      const SizedBox(width: 8),
                       Text(
                         '正在结合已看过的情节与字幕思考…',
                         style: TextStyle(
-                          color: FilmlyPalette.textMuted,
+                          color: t.textMuted,
                           fontSize: 12.5,
                         ),
                       ),
@@ -255,17 +253,13 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                 ],
                 if (_errorMessage != null) ...[
                   const SizedBox(height: 12),
-                  _buildErrorBanner(),
+                  _buildErrorBanner(t),
                 ],
                 if (_response != null) ...[
                   const SizedBox(height: 14),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: FilmlyPalette.background,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: FilmlyPalette.divider),
-                    ),
+                    decoration: t.insetDecoration(radius: 14),
                     child: AgentMarkdownView(
                       data: _response!.text,
                       selectable: true,
@@ -273,10 +267,10 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                   ),
                   if (_response!.citations.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       '可回看依据',
                       style: TextStyle(
-                        color: FilmlyPalette.textMuted,
+                        color: t.textMuted,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -286,23 +280,23 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        leading: const Icon(
+                        leading: Icon(
                           Icons.play_circle_outline_rounded,
-                          color: FilmlyPalette.accent,
+                          color: t.accent,
                         ),
                         title: Text(
                           citation.text,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                          style: TextStyle(
+                            color: t.textPrimary,
                             fontSize: 13,
                           ),
                         ),
                         subtitle: Text(
                           _format(citation.startMs),
-                          style: const TextStyle(
-                            color: FilmlyPalette.textMuted,
+                          style: TextStyle(
+                            color: t.textMuted,
                             fontSize: 11.5,
                           ),
                         ),
@@ -323,31 +317,28 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
     );
   }
 
-  Widget _buildProGateCard(BuildContext context) {
-    return Container(
+  Widget _buildProGateCard(BuildContext context, FilmlyThemeTokens t) {
+    return FilmlyCard(
       key: const Key('companion_pro_gate'),
+      radius: 16,
+      glowAccent: true,
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.background,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: FilmlyPalette.divider),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(
                 Icons.auto_awesome_outlined,
-                color: FilmlyPalette.accent,
+                color: t.accent,
                 size: 18,
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   '解锁 Filmly AI Pro 伴看',
                   style: TextStyle(
-                    color: FilmlyPalette.textPrimary,
+                    color: t.textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                   ),
@@ -356,19 +347,20 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
             ],
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '一次性买断即可在播放中随时提问剧情脉络与人物关系，严格屏蔽未观看片段，不剧透。',
             style: TextStyle(
-              color: FilmlyPalette.textSecondary,
+              color: t.textSecondary,
               fontSize: 13,
               height: 1.45,
             ),
           ),
           const SizedBox(height: 14),
-          FilmlyGlassButton(
+          FilmlyButton(
             key: const Key('companion_unlock_pro_button'),
             label: '解锁 AI Pro',
-            accent: true,
+            variant: FilmlyButtonVariant.accent,
+            expanded: true,
             onTap: () => AiProPaywallSheet.show(context),
           ),
         ],
@@ -376,23 +368,19 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
     );
   }
 
-  Widget _buildNotConfiguredBanner() {
+  Widget _buildNotConfiguredBanner(FilmlyThemeTokens t) {
     return Container(
       key: const Key('companion_not_configured_banner'),
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.background,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: FilmlyPalette.divider),
-      ),
+      decoration: t.insetDecoration(radius: 11),
       child: Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Text(
               '尚未配置模型服务，当前使用本地字幕摘录回答',
               style: TextStyle(
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 fontSize: 12,
               ),
             ),
@@ -402,7 +390,7 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
             key: const Key('companion_open_ai_settings'),
             onPressed: _openAiSettings,
             style: TextButton.styleFrom(
-              foregroundColor: FilmlyPalette.accent,
+              foregroundColor: t.accent,
               padding: const EdgeInsets.symmetric(horizontal: 8),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -417,7 +405,7 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
     );
   }
 
-  Widget _buildErrorBanner() {
+  Widget _buildErrorBanner(FilmlyThemeTokens t) {
     final needsSettings =
         _errorKind == LlmErrorKind.auth ||
         _errorKind == LlmErrorKind.notConfigured;
@@ -426,23 +414,26 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
       key: const Key('companion_error_card'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF0EE),
+        color: t.dangerSoft,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFF6CFCB)),
+        border: Border.all(
+          color: t.danger.withValues(alpha: 0.35),
+          width: FilmlyThemeTokens.borderWidth,
+        ),
       ),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.error_outline_rounded,
             size: 16,
-            color: Color(0xFF9A3D21),
+            color: t.danger,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               _errorMessage!,
-              style: const TextStyle(
-                color: Color(0xFF9A3D21),
+              style: TextStyle(
+                color: t.danger,
                 fontSize: 12.5,
                 height: 1.35,
               ),
@@ -454,7 +445,7 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
               key: const Key('companion_error_settings_button'),
               onPressed: _openAiSettings,
               style: TextButton.styleFrom(
-                foregroundColor: FilmlyPalette.accent,
+                foregroundColor: t.accent,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -469,7 +460,7 @@ class _CompanionSheetState extends ConsumerState<CompanionSheet> {
               key: const Key('companion_error_retry_button'),
               onPressed: () => _ask(_lastQuestion),
               style: TextButton.styleFrom(
-                foregroundColor: FilmlyPalette.accent,
+                foregroundColor: t.accent,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,

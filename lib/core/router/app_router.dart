@@ -1,4 +1,3 @@
-import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -91,7 +90,6 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
   final shellNavigatorKey = GlobalKey<NavigatorState>();
   return GoRouter(
     navigatorKey: rootNavigatorKey,
-    observers: [CNTabBarRouteObserver()],
     initialLocation: initialLocation,
     routes: [
       GoRoute(
@@ -327,9 +325,9 @@ class _AiProRouteGuard extends ConsumerWidget {
       return child;
     }
     if (entitlement.status == ProEntitlementStatus.loading) {
-      return const Scaffold(
-        backgroundColor: FilmlyPalette.background,
-        body: Center(child: FilmlyLoadingIndicator()),
+      return Scaffold(
+        backgroundColor: context.filmly.canvas,
+        body: const Center(child: FilmlyLoadingIndicator()),
       );
     }
     return const AiProGateView();

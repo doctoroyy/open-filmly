@@ -8,6 +8,7 @@ import 'package:open_filmly/data/database/database.dart';
 import 'package:open_filmly/data/models/media.dart';
 import 'package:open_filmly/data/repositories/media_repository.dart';
 import 'package:open_filmly/providers/data_providers.dart';
+import 'package:open_filmly/widgets/filmly_design.dart';
 
 void main() {
   late AppDatabase db;
@@ -126,7 +127,7 @@ void main() {
   testWidgets('compact layouts use mobile bottom navigation', (tester) async {
     await pumpApp(tester, size: const Size(390, 844));
 
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(FilmlyFloatingDock), findsOneWidget);
     expect(find.byKey(const Key('sidebar_/')), findsNothing);
     // Baomihua-style 4 tabs — no「更多」ActionSheet.
     expect(find.text('媒体库'), findsWidgets);

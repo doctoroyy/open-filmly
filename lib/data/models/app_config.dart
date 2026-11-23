@@ -37,6 +37,7 @@ class AppConfig {
     this.embyUsername = '',
     this.embyPassword = '',
     this.resourceSources = const [],
+    this.themeMode = 'dark',
   });
 
   final String smbHost;
@@ -69,6 +70,9 @@ class AppConfig {
   final String embyUsername;
   final String embyPassword;
   final List<ResourceSource> resourceSources;
+
+  /// 外观主题偏好：'dark'（默认暗夜影院）、'light'（暖纸浅色）或 'system'（跟随系统）。
+  final String themeMode;
 
   /// 获取生效的多模型配置；若 [llm] 尚未写入任何服务商且旧 [geminiApiKey] 非空，则自动兼容迁移。
   LlmSettings get effectiveLlmSettings {
@@ -204,6 +208,7 @@ class AppConfig {
       embyUsername: pick(['embyUsername']),
       embyPassword: pick(['embyPassword']),
       resourceSources: migratedSources,
+      themeMode: pick(['themeMode']).isEmpty ? 'dark' : pick(['themeMode']),
     );
   }
 
@@ -239,6 +244,7 @@ class AppConfig {
     'resourceSources': resourceSources
         .map((source) => source.toJson())
         .toList(),
+    'themeMode': themeMode,
   };
 
   AppConfig copyWith({
@@ -271,6 +277,7 @@ class AppConfig {
     String? embyUsername,
     String? embyPassword,
     List<ResourceSource>? resourceSources,
+    String? themeMode,
   }) {
     return AppConfig(
       smbHost: smbHost ?? this.smbHost,
@@ -302,6 +309,7 @@ class AppConfig {
       embyUsername: embyUsername ?? this.embyUsername,
       embyPassword: embyPassword ?? this.embyPassword,
       resourceSources: resourceSources ?? this.resourceSources,
+      themeMode: themeMode ?? this.themeMode,
     );
   }
 }

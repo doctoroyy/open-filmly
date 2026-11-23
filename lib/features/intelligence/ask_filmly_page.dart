@@ -98,6 +98,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final entitlement = ref.watch(proEntitlementProvider);
     final aiAccess = ref.watch(aiAccessProvider);
     final query = _query.trim();
@@ -108,7 +109,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
         : ref.watch(askFilmlyProvider(query));
 
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -118,64 +119,48 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      FilmlyIconButton(
-                        icon: Icons.chevron_left_rounded,
-                        onTap: _goHomeOrPop,
-                      ),
-                      const SizedBox(width: 14),
-                      Text(
-                        '问 Filmly',
-                        style: TextStyle(
-                          color: FilmlyPalette.textPrimary,
-                          fontSize: isMobile ? 24 : 28,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+                  FilmlyPageHeader(
+                    onBack: _goHomeOrPop,
+                    title: '问 Filmly',
                   ),
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     '描述一个场景、对白、人物或主题，直接跳到影片中的对应时刻。',
                     style: TextStyle(
-                      color: FilmlyPalette.textMuted,
+                      color: t.textMuted,
                       fontSize: 14,
                     ),
                   ),
                   const SizedBox(height: 18),
                   if (!entitlement.isUnlocked)
-                    Expanded(child: _proGateView(context))
+                    Expanded(child: _proGateView(context, t))
                   else ...[
                     if (aiAccess == AiAccess.notConfigured) ...[
-                      _notConfiguredHint(),
+                      _notConfiguredHint(t),
                       const SizedBox(height: 12),
                     ],
                     Container(
-                      decoration: BoxDecoration(
-                        color: FilmlyPalette.card,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: FilmlyPalette.divider),
-                        boxShadow: FilmlyPalette.cardShadow,
-                      ),
+                      decoration: t.cardDecoration(radius: 16),
                       child: TextField(
                         key: const Key('ask_filmly_search_input'),
                         controller: _controller,
                         focusNode: _focusNode,
                         onChanged: (value) => setState(() => _query = value),
                         onSubmitted: (_) => setState(() {}),
-                        style: const TextStyle(
-                          color: FilmlyPalette.textPrimary,
+                        cursorColor: t.accent,
+                        style: TextStyle(
+                          color: t.textPrimary,
                           fontSize: 16,
                         ),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           hintText: '例如：找所有雨夜等待、纽约夜景或关于时间的对白',
+                          hintStyle: TextStyle(color: t.textMuted, fontSize: 15),
                           prefixIcon: Icon(
                             Icons.auto_awesome_rounded,
-                            color: FilmlyPalette.accent,
+                            color: t.accent,
                           ),
                           border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
+                          contentPadding: const EdgeInsets.symmetric(
                             horizontal: 14,
                             vertical: 14,
                           ),
@@ -183,7 +168,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                       ),
                     ),
                     const SizedBox(height: 18),
-                    Expanded(child: _results(results, query)),
+                    Expanded(child: _results(t, results, query)),
                   ],
                 ],
               ),
@@ -194,30 +179,31 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
     );
   }
 
-  Widget _proGateView(BuildContext context) {
+  Widget _proGateView(BuildContext context, FilmlyThemeTokens t) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
-        child: FilmlyGlassPanel(
+        child: FilmlyCard(
           key: const Key('ask_filmly_pro_gate'),
-          borderRadius: BorderRadius.circular(20),
+          radius: 20,
+          glowAccent: true,
           padding: const EdgeInsets.all(22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Row(
+              Row(
                 children: [
                   Icon(
                     Icons.auto_awesome_outlined,
                     size: 20,
-                    color: FilmlyPalette.accent,
+                    color: t.accent,
                   ),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Text(
                     '解锁 Filmly AI Pro',
                     style: TextStyle(
-                      color: FilmlyPalette.textPrimary,
+                      color: t.textPrimary,
                       fontSize: 17,
                       fontWeight: FontWeight.w700,
                     ),
@@ -225,19 +211,20 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                 ],
               ),
               const SizedBox(height: 10),
-              const Text(
+              Text(
                 '一次性买断即可启用自然语言场景检索、跨库对白精准定位与全套 Filmly Agent 工具。',
                 style: TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                   fontSize: 13.5,
                   height: 1.5,
                 ),
               ),
               const SizedBox(height: 18),
-              FilmlyGlassButton(
+              FilmlyButton(
                 key: const Key('ask_filmly_unlock_pro_button'),
                 label: '解锁 AI Pro',
-                accent: true,
+                variant: FilmlyButtonVariant.accent,
+                expanded: true,
                 onTap: () => AiProPaywallSheet.show(context),
               ),
             ],
@@ -247,22 +234,18 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
     );
   }
 
-  Widget _notConfiguredHint() {
+  Widget _notConfiguredHint(FilmlyThemeTokens t) {
     return Container(
       key: const Key('ask_filmly_not_configured_banner'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: FilmlyPalette.divider),
-      ),
+      decoration: t.cardDecoration(radius: 12, withShadow: false),
       child: Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Text(
               '尚未配置 AI 模型，当前使用本地语义索引检索；配置模型可启用更深入的自然语言理解。',
               style: TextStyle(
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 fontSize: 12.5,
                 height: 1.4,
               ),
@@ -273,7 +256,7 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
             key: const Key('ask_filmly_open_ai_settings'),
             onPressed: () => _pushLocation('/config/ai'),
             style: TextButton.styleFrom(
-              foregroundColor: FilmlyPalette.accent,
+              foregroundColor: t.accent,
               padding: const EdgeInsets.symmetric(horizontal: 8),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -288,31 +271,35 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
     );
   }
 
-  Widget _results(AsyncValue<List<AskFilmlyResult>> results, String query) {
+  Widget _results(
+    FilmlyThemeTokens t,
+    AsyncValue<List<AskFilmlyResult>> results,
+    String query,
+  ) {
     return results.when(
-      loading: () => const Center(
+      loading: () => Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            FilmlyLoadingIndicator(),
-            SizedBox(height: 12),
+            const FilmlyLoadingIndicator(),
+            const SizedBox(height: 12),
             Text(
               '正在检索影视库与字幕索引…',
-              style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 13),
+              style: TextStyle(color: t.textMuted, fontSize: 13),
             ),
           ],
         ),
       ),
-      error: (error, _) => _errorStateView(error, query),
+      error: (error, _) => _errorStateView(t, error, query),
       data: (items) {
         if (query.isEmpty) {
           return ListView(
             children: [
               const SizedBox(height: 28),
-              const Text(
+              Text(
                 '输入自然语言开始搜索你的影视库',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: FilmlyPalette.textMuted),
+                style: TextStyle(color: t.textMuted),
               ),
               const SizedBox(height: 18),
               Wrap(
@@ -326,11 +313,9 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                     '关于时间的对白',
                     '赛博朋克但不沉重',
                   ])
-                    ActionChip(
-                      label: Text(example),
-                      backgroundColor: FilmlyPalette.card,
-                      side: const BorderSide(color: FilmlyPalette.divider),
-                      onPressed: () => setState(() {
+                    FilmlyChip(
+                      label: example,
+                      onTap: () => setState(() {
                         _controller.text = example;
                         _query = example;
                       }),
@@ -339,10 +324,12 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
               ),
               const SizedBox(height: 22),
               Center(
-                child: TextButton.icon(
-                  onPressed: () => _pushLocation('/intelligence'),
-                  icon: const Icon(Icons.hub_outlined, size: 16),
-                  label: const Text('还没有字幕结果？先建立媒体智能引擎索引'),
+                child: FilmlyButton(
+                  label: '还没有字幕结果？先建立媒体智能引擎索引',
+                  icon: Icons.hub_outlined,
+                  variant: FilmlyButtonVariant.ghost,
+                  height: 36,
+                  onTap: () => _pushLocation('/intelligence'),
                 ),
               ),
             ],
@@ -353,14 +340,16 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
+                Text(
                   '暂时没有找到匹配内容',
-                  style: TextStyle(color: FilmlyPalette.textSecondary),
+                  style: TextStyle(color: t.textSecondary),
                 ),
                 const SizedBox(height: 10),
-                TextButton(
-                  onPressed: () => _pushLocation('/intelligence'),
-                  child: const Text('去索引本地字幕旁车'),
+                FilmlyButton(
+                  label: '去索引本地字幕旁车',
+                  variant: FilmlyButtonVariant.ghost,
+                  height: 36,
+                  onTap: () => _pushLocation('/intelligence'),
                 ),
               ],
             ),
@@ -369,13 +358,13 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
         return ListView.separated(
           itemCount: items.length,
           separatorBuilder: (_, _) => const SizedBox(height: 10),
-          itemBuilder: (context, index) => _resultTile(items[index]),
+          itemBuilder: (context, index) => _resultTile(t, items[index]),
         );
       },
     );
   }
 
-  Widget _errorStateView(Object error, String query) {
+  Widget _errorStateView(FilmlyThemeTokens t, Object error, String query) {
     var title = '搜索失败';
     var message = LlmHttpSupport.sanitizeErrorText('$error');
     var needsConfig = false;
@@ -408,23 +397,23 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
-        child: FilmlyGlassPanel(
+        child: FilmlyCard(
           key: const Key('ask_filmly_error_card'),
-          borderRadius: BorderRadius.circular(18),
+          radius: 18,
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
+              Icon(
                 Icons.error_outline_rounded,
                 size: 28,
-                color: Color(0xFF9A3D21),
+                color: t.danger,
               ),
               const SizedBox(height: 10),
               Text(
                 title,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                 ),
@@ -433,8 +422,8 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
               Text(
                 message,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                style: TextStyle(
+                  color: t.textSecondary,
                   fontSize: 13,
                   height: 1.45,
                 ),
@@ -446,16 +435,18 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
                 alignment: WrapAlignment.center,
                 children: [
                   if (needsConfig)
-                    FilmlyGlassButton(
+                    FilmlyButton(
                       key: const Key('ask_filmly_error_settings_button'),
                       label: '前往 AI 设置',
-                      accent: true,
+                      variant: FilmlyButtonVariant.accent,
                       onTap: () => _pushLocation('/config/ai'),
                     ),
-                  FilmlyGlassButton(
+                  FilmlyButton(
                     key: const Key('ask_filmly_error_retry_button'),
                     label: '重试',
-                    accent: !needsConfig,
+                    variant: needsConfig
+                        ? FilmlyButtonVariant.secondary
+                        : FilmlyButtonVariant.accent,
                     onTap: () => ref.invalidate(askFilmlyProvider(query)),
                   ),
                 ],
@@ -467,62 +458,64 @@ class _AskFilmlyPageState extends ConsumerState<AskFilmlyPage> {
     );
   }
 
-  Widget _resultTile(AskFilmlyResult result) {
+  Widget _resultTile(FilmlyThemeTokens t, AskFilmlyResult result) {
     final timestamp = result.startMs == null
         ? ''
         : _formatTimestamp(Duration(milliseconds: result.startMs!));
-    return InkWell(
+    return FilmlyCard(
       onTap: () => _openResult(result),
-      borderRadius: BorderRadius.circular(16),
-      child: FilmlyGlassPanel(
-        borderRadius: BorderRadius.circular(16),
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Icon(
-              result.isScene
-                  ? Icons.play_circle_outline_rounded
-                  : Icons.movie_outlined,
-              color: FilmlyPalette.accent,
-              size: 30,
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    result.title,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+      radius: 16,
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          Icon(
+            result.isScene
+                ? Icons.play_circle_outline_rounded
+                : Icons.movie_outlined,
+            color: t.accent,
+            size: 30,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  result.title,
+                  style: TextStyle(
+                    color: t.textPrimary,
+                    fontWeight: FontWeight.w700,
                   ),
-                  if (result.snippet.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 5),
-                      child: Text(
-                        result.snippet,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                ),
+                if (result.snippet.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.only(top: 5),
                     child: Text(
-                      [
-                        result.reason,
-                        if (timestamp.isNotEmpty) timestamp,
-                      ].join(' · '),
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
-                        fontSize: 12,
-                      ),
+                      result.snippet,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: t.textSecondary),
                     ),
                   ),
-                ],
-              ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    [
+                      result.reason,
+                      if (timestamp.isNotEmpty) timestamp,
+                    ].join(' · '),
+                    style: TextStyle(
+                      color: t.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            if (result.isScene) const Icon(Icons.chevron_right_rounded),
-          ],
-        ),
+          ),
+          if (result.isScene)
+            Icon(Icons.chevron_right_rounded, color: t.textMuted),
+        ],
       ),
     );
   }

@@ -285,23 +285,42 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     final path = stagedPath ?? selected?.path;
     if (path == null || path.isEmpty || !mounted) return;
 
+    final t = context.filmly;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('导入媒体库数据？'),
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: t.surface1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        title: Text(
+          '导入媒体库数据？',
+          style: TextStyle(color: t.textPrimary, fontWeight: FontWeight.w700),
+        ),
         content: Text(
           stagedPath == null
               ? '将把 ${p.basename(path)} 合并到当前设备。当前数据不会被删除，同一媒体的收藏会保留，播放进度取较新的记录。'
               : '检测到从电脑放入的 Open Filmly 数据库，将合并导入当前设备。当前数据不会被删除。',
+          style: TextStyle(color: t.textSecondary, fontSize: 13.5),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
+          FilmlyButton(
+            label: '取消',
+            variant: FilmlyButtonVariant.ghost,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            onTap: () => Navigator.of(dialogContext).pop(false),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('开始导入'),
+          FilmlyButton(
+            label: '开始导入',
+            variant: FilmlyButtonVariant.primary,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            onTap: () => Navigator.of(dialogContext).pop(true),
           ),
         ],
       ),
@@ -351,9 +370,10 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final async = ref.watch(configProvider);
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         bottom: !PlatformCapabilities.isIOS,
         child: async.when(
@@ -361,7 +381,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           error: (e, _) => Center(
             child: Text(
               '加载配置失败：$e',
-              style: const TextStyle(color: FilmlyPalette.textSecondary),
+              style: TextStyle(color: t.textSecondary),
             ),
           ),
           data: (config) {
@@ -374,8 +394,10 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   }
 
   Widget _body(BuildContext context, AppConfig config) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
+    final themePref = ref.watch(filmlyThemePreferenceProvider);
 
     return Center(
       child: ConstrainedBox(
@@ -389,18 +411,45 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             FilmlyMetrics.bottomScrollClearance(isMobile),
           ),
           children: [
-            FilmlyInlineHeader(
-              leading: FilmlyIconButton(
-                icon: Icons.chevron_left_rounded,
-                size: isMobile ? 38 : 40,
-                radius: isMobile ? 19 : 12,
-                onTap: () => context.canPop() ? context.pop() : context.go('/'),
-              ),
+            FilmlyPageHeader(
               title: '设置',
-              subtitle: '管理媒体库、元数据来源与缓存。',
+              subtitle: '管理外观主题、媒体库、元数据来源与缓存。',
+              onBack: () => context.canPop() ? context.pop() : context.go('/'),
             ),
             SizedBox(height: isMobile ? 20 : 28),
             _section(
+              context,
+              title: '外观主题',
+              children: [
+                FilmlySegmentedControl<FilmlyThemePreference>(
+                  value: themePref,
+                  options: const [
+                    FilmlySegmentOption(
+                      value: FilmlyThemePreference.dark,
+                      label: '暗夜影院',
+                      icon: Icons.dark_mode_outlined,
+                      itemKey: Key('config_theme_dark'),
+                    ),
+                    FilmlySegmentOption(
+                      value: FilmlyThemePreference.light,
+                      label: '暖纸浅色',
+                      icon: Icons.light_mode_outlined,
+                      itemKey: Key('config_theme_light'),
+                    ),
+                    FilmlySegmentOption(
+                      value: FilmlyThemePreference.system,
+                      label: '跟随系统',
+                      icon: Icons.brightness_auto_outlined,
+                      itemKey: Key('config_theme_system'),
+                    ),
+                  ],
+                  onChanged: (mode) => setFilmlyThemePreference(ref, mode),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            _section(
+              context,
               title: '媒体库',
               children: [
                 if (!isMobile)
@@ -411,6 +460,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                     maxLines: 4,
                   ),
                 _toggleRow(
+                  context,
                   title: '启动时自动扫描',
                   subtitle: '打开应用时增量扫描已配置来源并补全元数据',
                   value: _autoScan,
@@ -418,11 +468,11 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                 ),
                 if (!isMobile) ...[
                   const SizedBox(height: 4),
-                  FilmlyGlassButton(
+                  FilmlyButton(
                     label: _scanning ? '扫描中…' : '保存并扫描目录',
                     icon: _scanning ? null : Icons.manage_search_rounded,
-                    accent: true,
-                    leading: _scanning ? _spinner() : null,
+                    variant: FilmlyButtonVariant.primary,
+                    loading: _scanning,
                     onTap: _scanning ? null : _scanLibrary,
                   ),
                 ],
@@ -432,6 +482,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             _aiServiceSection(context, config),
             const SizedBox(height: 20),
             _section(
+              context,
               title: '元数据 API',
               children: [
                 _field(
@@ -460,23 +511,24 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                     PlatformCapabilities.isMobile
                         ? '配置完成后点击保存即可立即生效。'
                         : 'API 设置可以单独保存，不需要先填写扫描目录。',
-                    style: const TextStyle(
-                      color: FilmlyPalette.textMuted,
+                    style: TextStyle(
+                      color: t.textMuted,
                       fontSize: 12,
                       height: 1.45,
                     ),
                   ),
                 ),
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: _saving ? '保存中…' : '保存元数据设置',
                   icon: _saving ? null : Icons.save_outlined,
-                  leading: _saving ? _spinner() : null,
+                  loading: _saving,
                   onTap: _saving ? null : _save,
                 ),
               ],
             ),
             const SizedBox(height: 20),
             _section(
+              context,
               title: 'NAS / SMB 默认连接',
               children: [
                 _field(_host, '主机地址', hint: '192.168.1.100'),
@@ -494,6 +546,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             ),
             const SizedBox(height: 20),
             _section(
+              context,
               title: 'AI 媒体理解',
               children: [
                 if (!isMobile) ...[
@@ -512,6 +565,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   _field(_aiIndexDirectory, 'AI 索引目录（可选）', hint: '留空使用应用支持目录'),
                 ],
                 _toggleRow(
+                  context,
                   title: '允许云端处理文本片段',
                   subtitle: '默认关闭；不会自动上传视频文件',
                   value: _aiAllowRemoteText,
@@ -519,35 +573,36 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                       setState(() => _aiAllowRemoteText = value),
                 ),
                 _toggleRow(
+                  context,
                   title: '记录本地观看记忆',
                   subtitle: '用于观看回顾和本地推荐；关闭后不再写入观看事件',
                   value: _aiMemoryEnabled,
                   onChanged: (value) =>
                       setState(() => _aiMemoryEnabled = value),
                 ),
-                const Padding(
-                  padding: EdgeInsets.only(top: 4, bottom: 10),
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 10),
                   child: Text(
                     'AI 索引与媒体库数据库分开保存，删除或重建 AI 索引不会影响媒体、收藏和播放进度。',
                     style: TextStyle(
-                      color: FilmlyPalette.textMuted,
+                      color: t.textMuted,
                       fontSize: 12,
                       height: 1.45,
                     ),
                   ),
                 ),
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: _saving ? '保存中…' : '保存 AI 设置',
                   icon: _saving ? null : Icons.auto_awesome_outlined,
-                  leading: _saving ? _spinner() : null,
+                  loading: _saving,
                   onTap: _saving ? null : _save,
                 ),
                 if (!isMobile) ...[
                   const SizedBox(height: 10),
-                  FilmlyGlassButton(
+                  FilmlyButton(
                     label: _aiWorking ? 'AI 转录中…' : '选择视频生成 AI 字幕',
                     icon: _aiWorking ? null : Icons.subtitles_outlined,
-                    leading: _aiWorking ? _spinner() : null,
+                    loading: _aiWorking,
                     onTap: _aiWorking ? null : _generateAiSubtitle,
                   ),
                 ],
@@ -555,9 +610,11 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             ),
             const SizedBox(height: 24),
             _section(
+              context,
               title: '缓存管理',
               children: [
                 _actionRow(
+                  context,
                   title: '清除海报缓存',
                   subtitle: '删除本地缓存的海报图片，下次将重新下载',
                   busy: _clearingCache,
@@ -568,40 +625,42 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             ),
             const SizedBox(height: 24),
             _section(
+              context,
               title: '数据迁移',
               children: [
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 14),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
                   child: Text(
                     '覆盖安装不会自动复制其他设备的数据。导出数据库后，可通过 AirDrop、文件共享或“文件”App 放到另一台设备再导入。导入前会自动备份当前设备数据。',
                     style: TextStyle(
-                      color: FilmlyPalette.textMuted,
+                      color: t.textMuted,
                       fontSize: 12,
                       height: 1.5,
                     ),
                   ),
                 ),
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: _transferring ? '处理中…' : '导入数据库',
                   icon: _transferring ? null : Icons.file_download_outlined,
-                  leading: _transferring ? _spinner() : null,
+                  loading: _transferring,
                   onTap: _transferring ? null : _importDatabase,
                 ),
                 const SizedBox(height: 10),
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: _transferring ? '处理中…' : '导出数据库',
                   icon: _transferring ? null : Icons.file_upload_outlined,
-                  leading: _transferring ? _spinner() : null,
+                  loading: _transferring,
                   onTap: _transferring ? null : _exportDatabase,
                 ),
               ],
             ),
             const SizedBox(height: 28),
-            FilmlyGlassButton(
+            FilmlyButton(
               label: _saving ? '保存中…' : '保存设置',
               icon: _saving ? null : Icons.check_rounded,
-              accent: true,
-              leading: _saving ? _spinner() : null,
+              variant: FilmlyButtonVariant.primary,
+              expanded: true,
+              loading: _saving,
               onTap: _saving ? null : _save,
             ),
             if (kDevUnlockBuild) ...[
@@ -615,6 +674,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
   }
 
   Widget _aiServiceSection(BuildContext context, AppConfig config) {
+    final t = context.filmly;
     final llm = config.effectiveLlmSettings;
     final activeId = llm.activeProviderId;
     final isConfigured = llm.isProviderConfigured(activeId);
@@ -628,6 +688,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
         : '未配置，点击设置';
 
     return _section(
+      context,
       title: 'AI 服务',
       children: [
         InkWell(
@@ -642,12 +703,12 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   width: 36,
                   height: 36,
                   decoration: BoxDecoration(
-                    color: FilmlyPalette.accentSoft,
+                    color: t.iconPlateAccentBg,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.auto_awesome_outlined,
-                    color: FilmlyPalette.accent,
+                    color: t.iconPlateAccentFg,
                     size: 19,
                   ),
                 ),
@@ -656,10 +717,10 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         'AI 服务与模型',
                         style: TextStyle(
-                          color: FilmlyPalette.textPrimary,
+                          color: t.textPrimary,
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                         ),
@@ -672,9 +733,7 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                             height: 6,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: isConfigured
-                                  ? const Color(0xFF34C759)
-                                  : FilmlyPalette.textMuted,
+                              color: isConfigured ? t.success : t.textMuted,
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -683,8 +742,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                               statusText,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: FilmlyPalette.textSecondary,
+                              style: TextStyle(
+                                color: t.textSecondary,
                                 fontSize: 12.5,
                               ),
                             ),
@@ -695,9 +754,9 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                const Icon(
+                Icon(
                   Icons.chevron_right_rounded,
-                  color: FilmlyPalette.textMuted,
+                  color: t.textMuted,
                   size: 20,
                 ),
               ],
@@ -708,25 +767,17 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     );
   }
 
-  Widget _section({required String title, required List<Widget> children}) {
+  Widget _section(
+    BuildContext context, {
+    required String title,
+    required List<Widget> children,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 12),
-          child: Text(
-            title,
-            style: const TextStyle(
-              color: FilmlyPalette.textMuted,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.2,
-            ),
-          ),
-        ),
-        FilmlyGlassPanel(
-          borderRadius: BorderRadius.circular(18),
-          color: FilmlyPalette.card,
+        FilmlySectionHeader(title: title),
+        FilmlyCard(
+          radius: 18,
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -746,116 +797,57 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
     VoidCallback? onToggleObscure,
     int maxLines = 1,
   }) {
+    final t = context.filmly;
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(
-              color: FilmlyPalette.textSecondary,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: FilmlyPalette.background,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
-            child: TextField(
-              key: fieldKey,
-              controller: controller,
-              obscureText: obscure,
-              minLines: maxLines > 1 ? maxLines : null,
-              maxLines: maxLines,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
-                fontSize: 15,
-              ),
-              cursorColor: FilmlyPalette.accent,
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: const TextStyle(
-                  color: FilmlyPalette.textMuted,
-                  fontSize: 14,
+      child: FilmlyTextField(
+        fieldKey: fieldKey,
+        label: label,
+        controller: controller,
+        hintText: hint,
+        obscureText: obscure,
+        maxLines: maxLines,
+        trailing: onToggleObscure == null
+            ? null
+            : IconButton(
+                icon: Icon(
+                  obscure
+                      ? Icons.visibility_rounded
+                      : Icons.visibility_off_rounded,
+                  color: t.textMuted,
+                  size: 19,
                 ),
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                suffixIcon: onToggleObscure == null
-                    ? null
-                    : IconButton(
-                        icon: Icon(
-                          obscure
-                              ? Icons.visibility_rounded
-                              : Icons.visibility_off_rounded,
-                          color: FilmlyPalette.textMuted,
-                          size: 20,
-                        ),
-                        onPressed: onToggleObscure,
-                      ),
+                onPressed: onToggleObscure,
               ),
-            ),
-          ),
-        ],
       ),
     );
   }
 
-  Widget _toggleRow({
+  Widget _toggleRow(
+    BuildContext context, {
     required String title,
     required String subtitle,
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
-    return Padding(
+    return FilmlySwitchTile(
+      title: title,
+      subtitle: subtitle,
+      value: value,
+      onChanged: onChanged,
       padding: const EdgeInsets.only(bottom: 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Switch.adaptive(
-            value: value,
-            onChanged: onChanged,
-            activeTrackColor: FilmlyPalette.accent,
-          ),
-        ],
-      ),
     );
   }
 
-  Widget _actionRow({
+  Widget _actionRow(
+    BuildContext context, {
     required String title,
     required String subtitle,
     required bool busy,
     required String buttonLabel,
     required VoidCallback onTap,
   }) {
+    final t = context.filmly;
     return Row(
       children: [
         Expanded(
@@ -864,8 +856,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
             children: [
               Text(
                 title,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 15,
                   fontWeight: FontWeight.w500,
                 ),
@@ -873,8 +865,8 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
               const SizedBox(height: 3),
               Text(
                 subtitle,
-                style: const TextStyle(
-                  color: FilmlyPalette.textMuted,
+                style: TextStyle(
+                  color: t.textMuted,
                   fontSize: 12,
                 ),
               ),
@@ -882,14 +874,12 @@ class _ConfigPageState extends ConsumerState<ConfigPage> {
           ),
         ),
         const SizedBox(width: 12),
-        FilmlyGlassButton(
+        FilmlyButton(
           label: busy ? '清除中…' : buttonLabel,
-          leading: busy ? _spinner() : null,
+          loading: busy,
           onTap: busy ? null : onTap,
         ),
       ],
     );
   }
-
-  Widget _spinner() => const FilmlyLoadingIndicator(radius: 8);
 }

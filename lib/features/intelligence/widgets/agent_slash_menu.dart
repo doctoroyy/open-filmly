@@ -14,7 +14,7 @@ bool shouldSendSlashImmediately(AgentSlashCommandType type) {
   };
 }
 
-/// 轻量斜杠命令提示浮层（参考 opencode / pi agent 的克制纯文字排版）。
+/// 轻量斜杠命令提示浮层（采用双主题语义 Floating Surface）。
 class AgentSlashMenu extends StatelessWidget {
   const AgentSlashMenu({
     super.key,
@@ -28,10 +28,11 @@ class AgentSlashMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (commands.isEmpty) return const SizedBox.shrink();
+    final t = context.filmly;
     return Container(
       key: const Key('agent_slash_menu'),
       margin: const EdgeInsets.only(bottom: 8),
-      decoration: FilmlyPalette.floatingSurfaceDecoration(radius: 14),
+      decoration: t.floatingDecoration(radius: 14),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Column(
@@ -39,12 +40,12 @@ class AgentSlashMenu extends StatelessWidget {
           children: [
             for (var i = 0; i < commands.length; i++) ...[
               if (i > 0)
-                const Divider(
+                Divider(
                   height: 1,
                   thickness: 0.5,
                   indent: 14,
                   endIndent: 14,
-                  color: FilmlyPalette.divider,
+                  color: t.divider,
                 ),
               _SlashCommandRow(
                 spec: commands[i],
@@ -66,6 +67,7 @@ class _SlashCommandRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -77,8 +79,8 @@ class _SlashCommandRow extends StatelessWidget {
             children: [
               Text(
                 spec.command,
-                style: const TextStyle(
-                  color: FilmlyPalette.accent,
+                style: TextStyle(
+                  color: t.accent,
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
                   fontFamily: 'Menlo',
@@ -87,8 +89,8 @@ class _SlashCommandRow extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 spec.title,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -100,8 +102,8 @@ class _SlashCommandRow extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
+                  style: TextStyle(
+                    color: t.textMuted,
                     fontSize: 11.5,
                   ),
                 ),

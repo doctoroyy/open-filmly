@@ -39,46 +39,49 @@ class _SelectionImportPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
+        Text(
           '导入后可在 App 内展示和播放，但不会下载这些资源',
-          style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 12),
+          style: TextStyle(color: t.textSecondary, fontSize: 12),
         ),
         const SizedBox(height: 10),
         Row(
           children: [
-            const Text(
+            Text(
               '导入至：',
               style: TextStyle(
-                color: FilmlyPalette.textPrimary,
+                color: t.textPrimary,
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const Text(
+            Text(
               '媒体库 & 资源库',
               style: TextStyle(
-                color: FilmlyPalette.accent,
+                color: t.accent,
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
               ),
             ),
             const Spacer(),
-            FilmlyGlassButton(
+            FilmlyButton(
               label: importing ? '导入中…' : '导入 $count 项',
-              icon: importing ? null : Icons.download_rounded,
-              accent: true,
+              icon: Icons.download_rounded,
+              variant: FilmlyButtonVariant.accent,
+              loading: importing,
+              height: 36,
               onTap: importing ? null : onImport,
             ),
           ],
         ),
       ],
     );
-    return FilmlyGlassPanel(
-      color: Colors.white.withValues(alpha: 0.82),
-      borderRadius: BorderRadius.circular(18),
+    return FilmlyCard(
+      color: t.surface2,
+      radius: 16,
       padding: const EdgeInsets.fromLTRB(16, 13, 12, 12),
       child: content,
     );
@@ -405,9 +408,10 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     _prefillFromConfig();
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Padding(
           padding: EdgeInsets.fromLTRB(
@@ -419,24 +423,21 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FilmlyInlineHeader(
-                leading: FilmlyIconButton(
-                  icon: Icons.chevron_left_rounded,
-                  onTap: _goBack,
-                ),
+              FilmlyPageHeader(
+                onBack: _goBack,
                 title: 'WebDAV',
                 subtitle: _connected
                     ? '已连接 · ${_currentPath == '/' ? '根目录' : _currentPath}'
                     : '连接到 WebDAV 兼容的云存储或 NAS',
                 trailing: _connected
-                    ? FilmlyIconButton(
+                    ? FilmlyCircleButton(
                         icon: Icons.link_off_rounded,
                         onTap: _disconnect,
                       )
                     : null,
               ),
               const SizedBox(height: 24),
-              if (!_connected) _connectForm() else _browser(),
+              if (!_connected) _connectForm(t) else _browser(t),
             ],
           ),
         ),
@@ -444,26 +445,25 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
     );
   }
 
-  Widget _connectForm() {
+  Widget _connectForm(FilmlyThemeTokens t) {
     return Expanded(
       child: SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            FilmlyGlassPanel(
-              borderRadius: BorderRadius.circular(18),
-              color: FilmlyPalette.card,
-              boxShadow: FilmlyPalette.cardShadow,
+            FilmlyCard(
+              radius: 18,
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _field(_urlCtrl, 'WebDAV 地址', 'https://dav.example.com/dav'),
+                  _field(t, _urlCtrl, 'WebDAV 地址', 'https://dav.example.com/dav'),
                   const SizedBox(height: 14),
-                  _field(_userCtrl, '用户名（可选）', 'username'),
+                  _field(t, _userCtrl, '用户名（可选）', 'username'),
                   const SizedBox(height: 14),
                   _field(
+                    t,
                     _passCtrl,
                     '密码（可选）',
                     '••••••',
@@ -478,17 +478,15 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
               const SizedBox(height: 16),
               Text(
                 _error!,
-                style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
+                style: TextStyle(color: t.danger, fontSize: 13),
               ),
             ],
             const SizedBox(height: 22),
-            FilmlyGlassButton(
+            FilmlyButton(
               label: _connecting ? '连接中…' : '连接',
-              icon: _connecting ? null : Icons.link_rounded,
-              accent: true,
-              leading: _connecting
-                  ? const FilmlyLoadingIndicator(radius: 8)
-                  : null,
+              icon: Icons.link_rounded,
+              variant: FilmlyButtonVariant.accent,
+              loading: _connecting,
               onTap: _connecting ? null : _connect,
             ),
           ],
@@ -497,7 +495,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
     );
   }
 
-  Widget _browser() {
+  Widget _browser(FilmlyThemeTokens t) {
     return Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -507,21 +505,19 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
             runSpacing: 12,
             children: [
               if (_stack.isNotEmpty)
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: '上级目录',
                   icon: Icons.arrow_upward_rounded,
                   onTap: _loading ? null : _goUp,
                 ),
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: _importing ? '导入中…' : '导入此文件夹',
-                icon: _importing ? null : Icons.download_rounded,
-                accent: true,
-                leading: _importing
-                    ? const FilmlyLoadingIndicator(radius: 8)
-                    : null,
+                icon: Icons.download_rounded,
+                variant: FilmlyButtonVariant.accent,
+                loading: _importing,
                 onTap: _importing ? null : _importCurrentFolder,
               ),
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: _allDirectoriesSelected ? '取消全选' : '全选',
                 icon: _allDirectoriesSelected
                     ? Icons.deselect_rounded
@@ -534,7 +530,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
           if (_error != null)
             Text(
               _error!,
-              style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
+              style: TextStyle(color: t.danger, fontSize: 13),
             ),
           if (_selectedPaths.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -549,10 +545,10 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
             child: _loading
                 ? const Center(child: FilmlyLoadingIndicator())
                 : _entries.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
                       '此目录为空',
-                      style: TextStyle(color: FilmlyPalette.textMuted),
+                      style: TextStyle(color: t.textMuted),
                     ),
                   )
                 : ListView.separated(
@@ -560,7 +556,7 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                     itemCount: _entries.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) =>
-                        _entryTile(_entries[index]),
+                        _entryTile(t, _entries[index]),
                   ),
           ),
         ],
@@ -568,23 +564,21 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
     );
   }
 
-  Widget _entryTile(WebDavEntry entry) {
+  Widget _entryTile(FilmlyThemeTokens t, WebDavEntry entry) {
     final isVideo = !entry.isDir && _isVideo(entry.name);
     final tappable = entry.isDir || isVideo;
     final icon = entry.isDir
         ? Icons.folder_rounded
         : (isVideo ? Icons.movie_rounded : Icons.insert_drive_file_rounded);
     final color = entry.isDir
-        ? const Color(0xFF9D8CFF)
-        : (isVideo ? const Color(0xFF66A3FF) : FilmlyPalette.textMuted);
+        ? t.accent
+        : (isVideo ? t.iconPlateFg : t.textMuted);
 
     final tile = FilmlyTapScale(
       onTap: tappable ? () => _onTapEntry(entry) : null,
       pressedScale: 0.98,
-      child: FilmlyGlassPanel(
-        borderRadius: BorderRadius.circular(14),
-        color: FilmlyPalette.card,
-        boxShadow: FilmlyPalette.cardShadow,
+      child: FilmlyCard(
+        radius: 14,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
@@ -595,29 +589,31 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
                 entry.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.w400,
                 ),
               ),
             ),
             if (entry.isDir)
-              Checkbox.adaptive(
+              Checkbox(
                 value: _selectedPaths.contains(entry.path),
                 onChanged: (value) => _toggleSelection(entry, value == true),
-                activeColor: FilmlyPalette.accent,
+                activeColor: t.accent,
+                checkColor: t.onAccent,
+                side: BorderSide(color: t.textMuted),
               )
             else if (isVideo)
-              const Icon(
+              Icon(
                 Icons.play_circle_outline_rounded,
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 size: 20,
               ),
             if (entry.isDir)
-              const Icon(
+              Icon(
                 Icons.chevron_right_rounded,
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 size: 20,
               ),
           ],
@@ -629,70 +625,31 @@ class _WebDavBrowserPageState extends ConsumerState<WebDavBrowserPage> {
   }
 
   Widget _field(
+    FilmlyThemeTokens t,
     TextEditingController controller,
     String label,
     String hint, {
     bool obscure = false,
     VoidCallback? onToggleObscure,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: FilmlyPalette.textSecondary,
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: FilmlyPalette.background,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: FilmlyPalette.divider),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  obscureText: obscure,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
-                    fontSize: 15,
-                  ),
-                  cursorColor: FilmlyPalette.accent,
-                  decoration: InputDecoration(
-                    hintText: hint,
-                    hintStyle: const TextStyle(
-                      color: FilmlyPalette.textMuted,
-                      fontSize: 15,
-                    ),
-                    border: InputBorder.none,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
-                  ),
-                ),
+    return FilmlyTextField(
+      label: label,
+      controller: controller,
+      hintText: hint,
+      obscureText: obscure,
+      trailing: onToggleObscure == null
+          ? null
+          : IconButton(
+              onPressed: onToggleObscure,
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                obscure
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 19,
+                color: t.textMuted,
               ),
-              if (onToggleObscure != null)
-                IconButton(
-                  onPressed: onToggleObscure,
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                    size: 19,
-                    color: FilmlyPalette.textMuted,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
+            ),
     );
   }
 }

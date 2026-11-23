@@ -97,28 +97,25 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
             constraints: const BoxConstraints(maxWidth: 640, maxHeight: 560),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(20),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: FilmlyPalette.background,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: FilmlyPalette.divider),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x33000000),
-                      blurRadius: 40,
-                      offset: Offset(0, 20),
+              child: Builder(
+                builder: (context) {
+                  final t = context.filmly;
+                  return Container(
+                    decoration: t.floatingDecoration(
+                      radius: 20,
+                      color: t.surface1,
                     ),
-                  ],
-                ),
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _searchField(),
-                    const SizedBox(height: 12),
-                    Flexible(child: _results(trimmed, resultsAsync)),
-                  ],
-                ),
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _searchField(t),
+                        const SizedBox(height: 12),
+                        Flexible(child: _results(t, trimmed, resultsAsync)),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -127,12 +124,12 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
     );
   }
 
-  Widget _searchField() {
+  Widget _searchField(FilmlyThemeTokens t) {
     return Row(
       children: [
-        const Icon(
+        Icon(
           Icons.search_rounded,
-          color: FilmlyPalette.textSecondary,
+          color: t.textSecondary,
           size: 22,
         ),
         const SizedBox(width: 12),
@@ -144,16 +141,16 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
             autofocus: true,
             onChanged: (value) => setState(() => _query = value),
             onSubmitted: (_) => _maybeOpenFirstResult(),
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
+            style: TextStyle(
+              color: t.textPrimary,
               fontSize: 18,
               fontWeight: FontWeight.w500,
             ),
-            cursorColor: FilmlyPalette.accent,
-            decoration: const InputDecoration(
+            cursorColor: t.accent,
+            decoration: InputDecoration(
               hintText: '搜索全部影片、剧集…',
               hintStyle: TextStyle(
-                color: FilmlyPalette.textMuted,
+                color: t.textMuted,
                 fontSize: 18,
                 fontWeight: FontWeight.w400,
               ),
@@ -163,9 +160,9 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
           ),
         ),
         IconButton(
-          icon: const Icon(
+          icon: Icon(
             Icons.close_rounded,
-            color: FilmlyPalette.textSecondary,
+            color: t.textSecondary,
           ),
           tooltip: '关闭 (Esc)',
           onPressed: () => Navigator.of(context).pop(),
@@ -183,34 +180,41 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
     }
   }
 
-  Widget _results(String trimmed, AsyncValue<List<Media>> resultsAsync) {
+  Widget _results(
+    FilmlyThemeTokens t,
+    String trimmed,
+    AsyncValue<List<Media>> resultsAsync,
+  ) {
     if (trimmed.isEmpty) {
-      return _hint('输入关键词以搜索整个媒体库');
+      return _hint(t, '输入关键词以搜索整个媒体库');
     }
     return resultsAsync.when(
-      loading: () => const Center(
+      loading: () => Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
-          child: CircularProgressIndicator(strokeWidth: 2),
+          padding: const EdgeInsets.all(24),
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: t.accent,
+          ),
         ),
       ),
-      error: (e, _) => _hint('搜索失败：$e'),
+      error: (e, _) => _hint(t, '搜索失败：$e'),
       data: (items) {
         if (items.isEmpty) {
-          return _hint('没有找到与 “$trimmed” 相关的内容');
+          return _hint(t, '没有找到与 “$trimmed” 相关的内容');
         }
         return ListView.separated(
           shrinkWrap: true,
           physics: const BouncingScrollPhysics(),
           itemCount: items.length,
           separatorBuilder: (_, _) => const SizedBox(height: 6),
-          itemBuilder: (context, index) => _resultTile(items[index]),
+          itemBuilder: (context, index) => _resultTile(t, items[index]),
         );
       },
     );
   }
 
-  Widget _resultTile(Media media) {
+  Widget _resultTile(FilmlyThemeTokens t, Media media) {
     return InkWell(
       onTap: () => _openMedia(media),
       borderRadius: BorderRadius.circular(14),
@@ -222,14 +226,18 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: const Color(0xFF66A3FF).withValues(alpha: 0.14),
+                color: t.iconPlateBg,
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: t.borderSubtle,
+                  width: FilmlyThemeTokens.borderWidth,
+                ),
               ),
               child: Icon(
                 media.type == MediaType.tv
                     ? Icons.live_tv_rounded
                     : Icons.movie_rounded,
-                color: const Color(0xFF66A3FF),
+                color: t.iconPlateFg,
                 size: 18,
               ),
             ),
@@ -242,8 +250,8 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
                     media.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
+                    style: TextStyle(
+                      color: t.textPrimary,
                       fontSize: 15,
                       fontWeight: FontWeight.w500,
                     ),
@@ -251,8 +259,8 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
                   if (media.year.isNotEmpty)
                     Text(
                       media.year,
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      style: TextStyle(
+                        color: t.textMuted,
                         fontSize: 12,
                       ),
                     ),
@@ -262,10 +270,11 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
             if (media.rating != null && media.rating!.isNotEmpty)
               Text(
                 '★ ${formatRating(media.rating)}',
-                style: const TextStyle(
-                  color: Color(0xFFFFC857),
+                style: TextStyle(
+                  color: t.ratingGold,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
           ],
@@ -274,14 +283,14 @@ class _GlobalSearchSheetState extends ConsumerState<_GlobalSearchSheet> {
     );
   }
 
-  Widget _hint(String message) {
+  Widget _hint(FilmlyThemeTokens t, String message) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 16),
       child: Center(
         child: Text(
           message,
           textAlign: TextAlign.center,
-          style: const TextStyle(color: FilmlyPalette.textMuted, fontSize: 14),
+          style: TextStyle(color: t.textMuted, fontSize: 14),
         ),
       ),
     );

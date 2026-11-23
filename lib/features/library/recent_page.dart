@@ -58,22 +58,18 @@ class RecentPage extends ConsumerWidget {
     final async = ref.watch(continueWatchingProvider);
     final count = async.asData?.value.length;
 
+    final t = context.filmly;
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Padding(
           padding: EdgeInsets.fromLTRB(hPad, isMobile ? 12 : 26, hPad, 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FilmlyInlineHeader(
-                leading: FilmlyIconButton(
-                  icon: Icons.chevron_left_rounded,
-                  size: isMobile ? 38 : 40,
-                  radius: isMobile ? 19 : 12,
-                  onTap: () =>
-                      context.canPop() ? context.pop() : context.go('/'),
-                ),
+              FilmlyPageHeader(
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/'),
                 title: '最近播放',
                 subtitle: count == null
                     ? '正在加载观看记录'
@@ -90,7 +86,7 @@ class RecentPage extends ConsumerWidget {
                   ),
                   data: (items) {
                     if (items.isEmpty) {
-                      return _emptyState();
+                      return _emptyState(t);
                     }
                     return LayoutBuilder(
                       builder: (context, constraints) {
@@ -145,7 +141,7 @@ class RecentPage extends ConsumerWidget {
     );
   }
 
-  Widget _emptyState() {
+  Widget _emptyState(FilmlyThemeTokens t) {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -154,31 +150,34 @@ class RecentPage extends ConsumerWidget {
             width: 76,
             height: 76,
             decoration: BoxDecoration(
-              color: FilmlyPalette.card,
+              color: t.surface2,
               borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: FilmlyPalette.divider),
-              boxShadow: FilmlyPalette.cardShadow,
+              border: Border.all(
+                color: t.borderSubtle,
+                width: FilmlyThemeTokens.borderWidth,
+              ),
+              boxShadow: t.cardShadow,
             ),
-            child: const Icon(
+            child: Icon(
               Icons.history_rounded,
               size: 32,
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
             ),
           ),
           const SizedBox(height: 18),
-          const Text(
+          Text(
             '还没有观看记录',
             style: TextStyle(
-              color: FilmlyPalette.textPrimary,
+              color: t.textPrimary,
               fontSize: 19,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.4,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '开始播放任意影片后，这里会自动保存你的续播进度。',
-            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 13.5),
+            style: TextStyle(color: t.textSecondary, fontSize: 13.5),
           ),
         ],
       ),
@@ -199,18 +198,14 @@ class _RecentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final media = item.media;
     final fraction = item.progress.fractionWatched.clamp(0.0, 1.0);
     return FilmlyTapScale(
       onTap: onPlay,
       pressedScale: 0.98,
       child: Container(
-        decoration: BoxDecoration(
-          color: FilmlyPalette.card,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: FilmlyPalette.divider),
-          boxShadow: FilmlyPalette.cardShadow,
-        ),
+        decoration: t.cardDecoration(radius: 16),
         clipBehavior: Clip.antiAlias,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,7 +215,7 @@ class _RecentCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _thumb(media),
+                  _thumb(t, media),
                   Positioned.fill(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -243,12 +238,19 @@ class _RecentCard extends StatelessWidget {
                       width: 34,
                       height: 34,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.94),
+                        color: t.accent,
                         shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.32),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.play_arrow_rounded,
-                        color: FilmlyPalette.primary,
+                        color: t.onAccent,
                         size: 22,
                       ),
                     ),
@@ -285,7 +287,7 @@ class _RecentCard extends StatelessWidget {
                       child: FractionallySizedBox(
                         widthFactor: fraction,
                         alignment: Alignment.centerLeft,
-                        child: Container(color: FilmlyPalette.accent),
+                        child: Container(color: t.accent),
                       ),
                     ),
                   ),
@@ -304,8 +306,8 @@ class _RecentCard extends StatelessWidget {
                           media.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                          style: TextStyle(
+                            color: t.textPrimary,
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                             letterSpacing: -0.2,
@@ -315,8 +317,8 @@ class _RecentCard extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             '${media.type == MediaType.tv ? '电视剧' : '电影'} · ${media.year}',
-                            style: const TextStyle(
-                              color: FilmlyPalette.textMuted,
+                            style: TextStyle(
+                              color: t.textMuted,
                               fontSize: 12,
                             ),
                           ),
@@ -327,9 +329,9 @@ class _RecentCard extends StatelessWidget {
                   IconButton(
                     tooltip: '查看详情',
                     onPressed: onDetail,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.info_outline_rounded,
-                      color: FilmlyPalette.textSecondary,
+                      color: t.textSecondary,
                       size: 20,
                     ),
                   ),
@@ -342,7 +344,7 @@ class _RecentCard extends StatelessWidget {
     );
   }
 
-  Widget _thumb(Media media) {
+  Widget _thumb(FilmlyThemeTokens t, Media media) {
     final path = (media.backdropPath?.trim().isNotEmpty == true)
         ? media.backdropPath!.trim()
         : (media.posterPath?.trim() ?? '');
@@ -353,8 +355,8 @@ class _RecentCard extends StatelessWidget {
           imageUrl: url,
           fit: BoxFit.cover,
           memCacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
-          placeholder: (_, _) => _placeholder(media),
-          errorWidget: (_, _, _) => _placeholder(media),
+          placeholder: (_, _) => _placeholder(t, media),
+          errorWidget: (_, _, _) => _placeholder(t, media),
         );
       }
       final file = File(path);
@@ -364,26 +366,26 @@ class _RecentCard extends StatelessWidget {
           fit: BoxFit.cover,
           cacheWidth: FilmlyImageCache.backdropThumbCacheWidth,
           gaplessPlayback: true,
-          errorBuilder: (_, _, _) => _placeholder(media),
+          errorBuilder: (_, _, _) => _placeholder(t, media),
         );
       }
     }
-    return _placeholder(media);
+    return _placeholder(t, media);
   }
 
-  Widget _placeholder(Media media) {
+  Widget _placeholder(FilmlyThemeTokens t, Media media) {
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF23283A), Color(0xFF151926)],
+          colors: [t.surface2, t.surface3],
         ),
       ),
       alignment: Alignment.center,
       child: Icon(
         media.type == MediaType.tv ? Icons.tv_rounded : Icons.movie_rounded,
-        color: Colors.white.withValues(alpha: 0.4),
+        color: t.textMuted.withValues(alpha: 0.65),
         size: 36,
       ),
     );

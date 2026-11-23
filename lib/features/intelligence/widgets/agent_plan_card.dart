@@ -3,9 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../data/intelligence/agent_models.dart';
 import '../../../widgets/filmly_design.dart';
 
-/// 结构化 Action Plan 审批卡片（参考 opencode 权限与变更审批交互）。
-///
-/// 写操作统一通过此卡片展示变更预览列表，并提供「批准执行」「取消」及执行后状态回执。
+/// 结构化 Action Plan 审批卡片（双主题语义适配）。
 class AgentPlanCard extends StatelessWidget {
   const AgentPlanCard({
     super.key,
@@ -26,23 +24,16 @@ class AgentPlanCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final plan = run.plan;
     final preview = plan.preview.isNotEmpty ? plan.preview : run.preview;
     final hasMatches = preview.isNotEmpty;
-    final statusStyle = _statusVisual(run.status);
+    final statusStyle = _statusVisual(t, run.status);
 
     return Container(
       key: const Key('agent_plan_panel'),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: FilmlyPalette.borderSubtle,
-          width: FilmlyPalette.cardBorderWidth,
-        ),
-        boxShadow: FilmlyPalette.cardShadow,
-      ),
+      decoration: t.cardDecoration(radius: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -62,8 +53,8 @@ class AgentPlanCard extends StatelessWidget {
                   plan.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
+                  style: TextStyle(
+                    color: t.textPrimary,
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -76,6 +67,7 @@ class AgentPlanCard extends StatelessWidget {
                   color: statusStyle.textColor,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
@@ -84,8 +76,8 @@ class AgentPlanCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               plan.description,
-              style: const TextStyle(
-                color: FilmlyPalette.textSecondary,
+              style: TextStyle(
+                color: t.textSecondary,
                 fontSize: 12,
                 height: 1.45,
               ),
@@ -95,21 +87,18 @@ class AgentPlanCard extends StatelessWidget {
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
-              decoration: BoxDecoration(
-                color: FilmlyPalette.background,
-                borderRadius: BorderRadius.circular(10),
-              ),
+              decoration: t.insetDecoration(radius: 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (var i = 0; i < preview.take(4).length; i++) ...[
                     if (i > 0)
-                      const Divider(
+                      Divider(
                         height: 1,
                         thickness: 0.5,
                         indent: 10,
                         endIndent: 10,
-                        color: FilmlyPalette.divider,
+                        color: t.divider,
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(
@@ -123,8 +112,8 @@ class AgentPlanCard extends StatelessWidget {
                               preview[i].title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: FilmlyPalette.textPrimary,
+                              style: TextStyle(
+                                color: t.textPrimary,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -138,8 +127,8 @@ class AgentPlanCard extends StatelessWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  color: FilmlyPalette.textMuted,
+                                style: TextStyle(
+                                  color: t.textMuted,
                                   fontSize: 11,
                                 ),
                               ),
@@ -158,7 +147,7 @@ class AgentPlanCard extends StatelessWidget {
                 key: Key('agent_open_plan_detail_${run.id}'),
                 onPressed: onOpenDetail,
                 style: TextButton.styleFrom(
-                  foregroundColor: FilmlyPalette.accent,
+                  foregroundColor: t.accent,
                   padding: const EdgeInsets.only(top: 6, bottom: 2),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -215,14 +204,15 @@ class AgentPlanDetailPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final plan = run.plan;
     final preview = plan.preview.isNotEmpty ? plan.preview : run.preview;
     final hasMatches = preview.isNotEmpty;
-    final statusStyle = _statusVisual(run.status);
+    final statusStyle = _statusVisual(t, run.status);
 
     return DecoratedBox(
       key: const Key('agent_plan_detail_drawer'),
-      decoration: const BoxDecoration(color: FilmlyPalette.card),
+      decoration: BoxDecoration(color: t.surface1),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -230,11 +220,11 @@ class AgentPlanDetailPanel extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
             child: Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
                     '变更详情',
                     style: TextStyle(
-                      color: FilmlyPalette.textMuted,
+                      color: t.textMuted,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -244,7 +234,11 @@ class AgentPlanDetailPanel extends StatelessWidget {
                   key: const Key('agent_close_plan_detail'),
                   tooltip: '关闭',
                   onPressed: onClose,
-                  icon: const Icon(Icons.close_rounded, size: 18),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: t.textSecondary,
+                  ),
                 ),
               ],
             ),
@@ -253,8 +247,8 @@ class AgentPlanDetailPanel extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
             child: Text(
               plan.title,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
+              style: TextStyle(
+                color: t.textPrimary,
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
               ),
@@ -276,23 +270,23 @@ class AgentPlanDetailPanel extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Text(
                 plan.description,
-                style: const TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                style: TextStyle(
+                  color: t.textSecondary,
                   fontSize: 12,
                   height: 1.45,
                 ),
               ),
             ),
-          const Divider(height: 1, color: FilmlyPalette.divider),
+          Divider(height: 1, thickness: 0.5, color: t.divider),
           Expanded(
             child: preview.isEmpty
-                ? const Center(
+                ? Center(
                     child: Padding(
-                      padding: EdgeInsets.all(18),
+                      padding: const EdgeInsets.all(18),
                       child: Text(
                         '该计划暂无受影响的影片条目。',
                         style: TextStyle(
-                          color: FilmlyPalette.textMuted,
+                          color: t.textMuted,
                           fontSize: 12,
                         ),
                       ),
@@ -331,8 +325,8 @@ class AgentPlanDetailPanel extends StatelessWidget {
                                       item.title,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: FilmlyPalette.textPrimary,
+                                      style: TextStyle(
+                                        color: t.textPrimary,
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -343,8 +337,8 @@ class AgentPlanDetailPanel extends StatelessWidget {
                                         item.detail,
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: FilmlyPalette.textMuted,
+                                        style: TextStyle(
+                                          color: t.textMuted,
                                           fontSize: 11,
                                         ),
                                       ),
@@ -360,7 +354,7 @@ class AgentPlanDetailPanel extends StatelessWidget {
                                   ),
                                   onPressed: () => onExcludeItem(item.mediaId!),
                                   style: TextButton.styleFrom(
-                                    foregroundColor: const Color(0xFF9A3D21),
+                                    foregroundColor: t.danger,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
                                       vertical: 4,
@@ -385,7 +379,7 @@ class AgentPlanDetailPanel extends StatelessWidget {
                     },
                   ),
           ),
-          const Divider(height: 1, color: FilmlyPalette.divider),
+          Divider(height: 1, thickness: 0.5, color: t.divider),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
             child: _PlanActionBar(
@@ -422,10 +416,11 @@ class _PlanActionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     if (!hasMatches && run.status == MediaAgentRunStatus.planned) {
-      return const Text(
+      return Text(
         '暂未匹配到本地条目，因此不会执行任何改动。',
-        style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+        style: TextStyle(color: t.textMuted, fontSize: 12),
       );
     }
 
@@ -470,37 +465,38 @@ class _PlanActionBar extends StatelessWidget {
           ),
         ],
       ),
-      MediaAgentRunStatus.running => const Row(
+      MediaAgentRunStatus.running => Row(
         children: [
-          FilmlyLoadingIndicator(radius: 7),
-          SizedBox(width: 8),
+          const FilmlyLoadingIndicator(radius: 7),
+          const SizedBox(width: 8),
           Text(
             '正在执行…',
             style: TextStyle(
-              color: FilmlyPalette.textSecondary,
+              color: t.textSecondary,
               fontSize: 12,
             ),
           ),
         ],
       ),
-      MediaAgentRunStatus.succeeded => _receipt(partial: false),
-      MediaAgentRunStatus.partial => _receipt(partial: true),
+      MediaAgentRunStatus.succeeded => _receipt(context, partial: false),
+      MediaAgentRunStatus.partial => _receipt(context, partial: true),
       MediaAgentRunStatus.cancelled => Text(
         run.result['summary']?.toString() ?? '已取消，未做任何改动。',
-        style: const TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+        style: TextStyle(color: t.textMuted, fontSize: 12),
       ),
-      MediaAgentRunStatus.undone => const Text(
+      MediaAgentRunStatus.undone => Text(
         '已撤销',
-        style: TextStyle(color: FilmlyPalette.textMuted, fontSize: 12),
+        style: TextStyle(color: t.textMuted, fontSize: 12),
       ),
       MediaAgentRunStatus.failed => Text(
         run.error?.isNotEmpty == true ? run.error! : '计划未能完成。',
-        style: const TextStyle(color: Color(0xFF9A3D21), fontSize: 12),
+        style: TextStyle(color: t.danger, fontSize: 12),
       ),
     };
   }
 
-  Widget _receipt({required bool partial}) {
+  Widget _receipt(BuildContext context, {required bool partial}) {
+    final t = context.filmly;
     final summary = run.result['summary']?.toString().trim() ?? '';
     return Row(
       key: const Key('agent_plan_receipt'),
@@ -513,9 +509,7 @@ class _PlanActionBar extends StatelessWidget {
               Text(
                 partial ? '部分完成（含异常）' : '已验证',
                 style: TextStyle(
-                  color: partial
-                      ? const Color(0xFFA85C16)
-                      : const Color(0xFF26733F),
+                  color: partial ? t.accent : t.success,
                   fontWeight: FontWeight.w700,
                   fontSize: 12,
                 ),
@@ -524,8 +518,8 @@ class _PlanActionBar extends StatelessWidget {
                 const SizedBox(height: 3),
                 Text(
                   summary,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
+                  style: TextStyle(
+                    color: t.textMuted,
                     fontSize: 11.5,
                     height: 1.35,
                   ),
@@ -562,70 +556,62 @@ class _PlanButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: primary ? FilmlyPalette.primary : FilmlyPalette.background,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: primary ? Colors.white : FilmlyPalette.textPrimary,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
+    return FilmlyButton(
+      label: label,
+      variant: primary
+          ? FilmlyButtonVariant.primary
+          : FilmlyButtonVariant.secondary,
+      height: 34,
+      radius: 10,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      onTap: onTap,
     );
   }
 }
 
 ({Color dotColor, Color textColor, String label}) _statusVisual(
+  FilmlyThemeTokens t,
   MediaAgentRunStatus status,
 ) {
   return switch (status) {
     MediaAgentRunStatus.planned => (
-      dotColor: const Color(0xFFFF9500),
-      textColor: const Color(0xFFA85C16),
+      dotColor: t.accent,
+      textColor: t.accent,
       label: '待审批',
     ),
     MediaAgentRunStatus.confirmed => (
-      dotColor: FilmlyPalette.accent,
-      textColor: FilmlyPalette.accent,
+      dotColor: t.accent,
+      textColor: t.accent,
       label: '已确认',
     ),
     MediaAgentRunStatus.running => (
-      dotColor: FilmlyPalette.accent,
-      textColor: FilmlyPalette.accent,
+      dotColor: t.accent,
+      textColor: t.accent,
       label: '执行中',
     ),
     MediaAgentRunStatus.succeeded => (
-      dotColor: const Color(0xFF34C759),
-      textColor: const Color(0xFF26733F),
+      dotColor: t.success,
+      textColor: t.success,
       label: '已完成',
     ),
     MediaAgentRunStatus.partial => (
-      dotColor: const Color(0xFFFF9500),
-      textColor: const Color(0xFFA85C16),
+      dotColor: t.accent,
+      textColor: t.accent,
       label: '部分完成',
     ),
     MediaAgentRunStatus.failed => (
-      dotColor: const Color(0xFFFF3B30),
-      textColor: const Color(0xFF9A3D21),
+      dotColor: t.danger,
+      textColor: t.danger,
       label: '执行失败',
     ),
     MediaAgentRunStatus.cancelled => (
-      dotColor: FilmlyPalette.textMuted,
-      textColor: FilmlyPalette.textMuted,
+      dotColor: t.textMuted,
+      textColor: t.textMuted,
       label: '已取消',
     ),
     MediaAgentRunStatus.undone => (
-      dotColor: FilmlyPalette.textMuted,
-      textColor: FilmlyPalette.textMuted,
+      dotColor: t.textMuted,
+      textColor: t.textMuted,
       label: '已撤销',
     ),
   };

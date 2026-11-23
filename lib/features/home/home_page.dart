@@ -285,7 +285,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.14),
+                    color: Colors.black.withValues(alpha: 0.22),
                     blurRadius: 24,
                     offset: const Offset(0, 10),
                   ),
@@ -294,30 +294,30 @@ class _HomePageState extends ConsumerState<HomePage> {
               child: const FilmlyBrandIcon(size: 76, borderRadius: 20),
             ),
             const SizedBox(height: 22),
-            const Text(
+            Text(
               '开始构建你的影视库',
               style: TextStyle(
-                color: FilmlyPalette.textPrimary,
+                color: context.filmly.textPrimary,
                 fontSize: 21,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.4,
               ),
             ),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               '添加 NAS、WebDAV 或本地目录后，系统将自动整理并生成高清海报墙。',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: FilmlyPalette.textSecondary,
+                color: context.filmly.textSecondary,
                 fontSize: 14,
                 height: 1.45,
               ),
             ),
             const SizedBox(height: 24),
-            FilmlyGlassButton(
+            FilmlyButton(
               label: '添加来源',
               icon: Icons.add_rounded,
-              accent: true,
+              variant: FilmlyButtonVariant.primary,
               height: 46,
               radius: 14,
               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -350,6 +350,7 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMac = Theme.of(context).platform == TargetPlatform.macOS;
     final isMobile = Platform.isIOS || Platform.isAndroid;
     return Padding(
@@ -368,7 +369,7 @@ class _TopBar extends StatelessWidget {
               Text(
                 isMobile ? '媒体库' : '首页',
                 style: TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                  color: t.textPrimary,
                   fontSize: isMobile ? 30 : 22,
                   fontWeight: FontWeight.w800,
                   letterSpacing: isMobile ? -0.9 : -0.4,
@@ -379,10 +380,11 @@ class _TopBar extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   '已整理 $totalCount 部影音',
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
+                  style: TextStyle(
+                    color: t.textMuted,
                     fontSize: 12,
                     fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ],
@@ -428,6 +430,7 @@ class _TopBar extends StatelessWidget {
     bool spinning = false,
     Key? key,
   }) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     if (spinning) {
       return Tooltip(
@@ -437,15 +440,14 @@ class _TopBar extends StatelessWidget {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            color: FilmlyPalette.card,
-            shape: BoxShape.circle,
-            border: isMobile
-                ? null
-                : Border.all(
-                    color: FilmlyPalette.borderSubtle,
-                    width: FilmlyPalette.cardBorderWidth,
-                  ),
-            boxShadow: isMobile ? FilmlyPalette.cardShadow : null,
+            color: t.surface1,
+            shape: isMobile ? BoxShape.circle : BoxShape.rectangle,
+            borderRadius: isMobile ? null : BorderRadius.circular(11),
+            border: Border.all(
+              color: t.borderSubtle,
+              width: FilmlyThemeTokens.borderWidth,
+            ),
+            boxShadow: t.cardShadow,
           ),
           child: const Center(child: FilmlyLoadingIndicator(radius: 8.5)),
         ),
@@ -453,46 +455,18 @@ class _TopBar extends StatelessWidget {
     }
     return Tooltip(
       message: tooltip,
-      child: FilmlyTapScale(
+      child: FilmlyCircleButton(
+        key: key,
+        icon: icon,
+        size: 38,
+        circle: isMobile,
         onTap: onTap,
-        pressedScale: 0.92,
-        child: Container(
-          key: key,
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: FilmlyPalette.card,
-            shape: BoxShape.circle,
-            border: isMobile
-                ? null
-                : Border.all(
-                    color: FilmlyPalette.borderSubtle,
-                    width: FilmlyPalette.cardBorderWidth,
-                  ),
-            boxShadow: isMobile
-                ? const [
-                    BoxShadow(
-                      color: Color(0x0B000000),
-                      blurRadius: 8,
-                      offset: Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Icon(
-            icon,
-            color: onTap != null
-                ? FilmlyPalette.textPrimary
-                : FilmlyPalette.textMuted,
-            size: 19,
-          ),
-        ),
       ),
     );
   }
 }
 
-/// 移动端快捷分类胶囊栏（参考 iOS 网易爆米花顶部分类直达）。
+/// 移动端快捷分类胶囊栏：采用自研单色胶囊与等宽计数。
 class _QuickCategoryStrip extends StatelessWidget {
   const _QuickCategoryStrip({
     required this.hPad,
@@ -511,49 +485,42 @@ class _QuickCategoryStrip extends StatelessWidget {
       IconData icon,
       String path,
       int count,
-      Color tint,
     })>[
       (
         label: '电影',
-        icon: Icons.movie_rounded,
+        icon: Icons.movie_outlined,
         path: '/movies',
         count: shelfCounts[LibraryShelf.movie] ?? 0,
-        tint: const Color(0xFF007AFF),
       ),
       (
         label: '电视剧',
-        icon: Icons.tv_rounded,
+        icon: Icons.tv_outlined,
         path: '/tv',
         count: shelfCounts[LibraryShelf.tv] ?? 0,
-        tint: const Color(0xFF5856D6),
       ),
       (
         label: '动漫',
         icon: Icons.animation_rounded,
         path: '/anime',
         count: shelfCounts[LibraryShelf.anime] ?? 0,
-        tint: const Color(0xFFFF6B35),
       ),
       (
         label: '纪录片',
-        icon: Icons.menu_book_rounded,
+        icon: Icons.menu_book_outlined,
         path: '/documentary',
         count: shelfCounts[LibraryShelf.documentary] ?? 0,
-        tint: const Color(0xFF34C759),
       ),
       (
         label: '综艺',
-        icon: Icons.live_tv_rounded,
+        icon: Icons.live_tv_outlined,
         path: '/variety',
         count: shelfCounts[LibraryShelf.variety] ?? 0,
-        tint: const Color(0xFFAF52DE),
       ),
       (
         label: '收藏',
-        icon: Icons.favorite_rounded,
+        icon: Icons.favorite_outline_rounded,
         path: '/favorites',
         count: favoriteCount,
-        tint: const Color(0xFFFF3B30),
       ),
     ];
 
@@ -562,57 +529,20 @@ class _QuickCategoryStrip extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 4),
+        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 3),
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
           final item = items[index];
-          return FilmlyTapScale(
-            pressedScale: 0.95,
+          return FilmlyChip(
+            label: item.label,
+            icon: item.icon,
+            count: item.count,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             onTap: () {
               HapticFeedback.selectionClick();
               context.push(item.path);
             },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: FilmlyPalette.card,
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x05000000),
-                    blurRadius: 6,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(item.icon, size: 15, color: item.tint),
-                  const SizedBox(width: 6),
-                  Text(
-                    item.label,
-                    style: const TextStyle(
-                      color: FilmlyPalette.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (item.count > 0) ...[
-                    const SizedBox(width: 4),
-                    Text(
-                      '${item.count}',
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
           );
         },
       ),
@@ -636,14 +566,15 @@ class _ShelfHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     return Padding(
       padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 11),
       child: Row(
         children: [
           Text(
             title,
-            style: const TextStyle(
-              color: FilmlyPalette.textPrimary,
+            style: TextStyle(
+              color: t.textPrimary,
               fontSize: 19,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.35,
@@ -661,16 +592,17 @@ class _ShelfHeader extends StatelessWidget {
                   children: [
                     Text(
                       moreLabel ?? '全部',
-                      style: const TextStyle(
-                        color: FilmlyPalette.textSecondary,
+                      style: TextStyle(
+                        color: t.textSecondary,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                     const SizedBox(width: 2),
-                    const Icon(
+                    Icon(
                       Icons.chevron_right_rounded,
-                      color: FilmlyPalette.textMuted,
+                      color: t.textMuted,
                       size: 18,
                     ),
                   ],
@@ -783,6 +715,7 @@ class _ContinueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final media = item.media;
     final fraction = item.progress.fractionWatched.clamp(0.0, 1.0);
 
@@ -800,7 +733,9 @@ class _ContinueCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(13),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.14),
+                    color: Colors.black.withValues(
+                      alpha: t.isDark ? 0.36 : 0.14,
+                    ),
                     blurRadius: 14,
                     offset: const Offset(0, 6),
                   ),
@@ -823,10 +758,24 @@ class _ContinueCard extends StatelessWidget {
                               end: Alignment.bottomCenter,
                               colors: [
                                 Colors.transparent,
-                                Colors.black.withValues(alpha: 0.05),
-                                Colors.black.withValues(alpha: 0.58),
+                                Colors.black.withValues(alpha: 0.06),
+                                Colors.black.withValues(alpha: 0.64),
                               ],
-                              stops: const [0.0, 0.52, 1.0],
+                              stops: const [0.0, 0.50, 1.0],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 极细内描边，防止暗背景剧照融入暗夜画布。
+                      IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: t.isDark
+                                  ? Colors.white.withValues(alpha: 0.10)
+                                  : Colors.black.withValues(alpha: 0.06),
+                              width: 0.6,
                             ),
                           ),
                         ),
@@ -836,20 +785,24 @@ class _ContinueCard extends StatelessWidget {
                         left: 10,
                         bottom: 12,
                         child: Container(
-                          width: 30,
-                          height: 30,
+                          width: 32,
+                          height: 32,
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.92),
+                            color: Colors.black.withValues(alpha: 0.62),
                             shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.24),
+                              width: 0.7,
+                            ),
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.play_arrow_rounded,
-                            color: FilmlyPalette.primary,
+                            color: t.accent,
                             size: 20,
                           ),
                         ),
                       ),
-                      // 右下角进度标签
+                      // 右下角等宽进度标签
                       Positioned(
                         right: 10,
                         bottom: 14,
@@ -859,7 +812,7 @@ class _ContinueCard extends StatelessWidget {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.55),
+                            color: Colors.black.withValues(alpha: 0.64),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
@@ -868,22 +821,23 @@ class _ContinueCard extends StatelessWidget {
                               color: Colors.white,
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
                         ),
                       ),
-                      // 底部播放进度条
+                      // 底部品牌强调进度条
                       Positioned(
                         left: 0,
                         right: 0,
                         bottom: 0,
                         child: Container(
                           height: 3.5,
-                          color: Colors.white.withValues(alpha: 0.25),
+                          color: Colors.white.withValues(alpha: 0.22),
                           child: FractionallySizedBox(
                             widthFactor: fraction,
                             alignment: Alignment.centerLeft,
-                            child: Container(color: FilmlyPalette.accent),
+                            child: Container(color: t.accent),
                           ),
                         ),
                       ),
@@ -897,8 +851,8 @@ class _ContinueCard extends StatelessWidget {
               media.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
+              style: TextStyle(
+                color: t.textPrimary,
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: -0.2,

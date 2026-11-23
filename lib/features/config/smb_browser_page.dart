@@ -514,8 +514,9 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
         ? '共享列表'
         : _stack.map((e) => e.name).join(' / ');
 
+    final t = context.filmly;
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Padding(
           padding: EdgeInsets.fromLTRB(
@@ -527,17 +528,14 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FilmlyInlineHeader(
-                leading: FilmlyIconButton(
-                  key: const Key('smb_back_button'),
-                  icon: Icons.chevron_left_rounded,
-                  onTap: () =>
-                      context.canPop() ? context.pop() : context.go('/sources'),
-                ),
+              FilmlyPageHeader(
+                backKey: const Key('smb_back_button'),
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/sources'),
                 title: 'SMB / NAS',
                 subtitle: _connected ? '已连接 · $crumb' : '连接局域网内的 NAS 存储',
                 trailing: _connected
-                    ? FilmlyIconButton(
+                    ? FilmlyCircleButton(
                         key: const Key('smb_disconnect_button'),
                         icon: Icons.link_off_rounded,
                         onTap: _disconnect,
@@ -546,7 +544,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
               ),
               const SizedBox(height: 24),
               Expanded(
-                child: _connected ? _buildBrowser() : _buildConnectForm(),
+                child: _connected ? _buildBrowser(t) : _buildConnectForm(t),
               ),
             ],
           ),
@@ -555,21 +553,20 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
     );
   }
 
-  Widget _buildConnectForm() {
+  Widget _buildConnectForm(FilmlyThemeTokens t) {
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          FilmlyGlassPanel(
-            borderRadius: BorderRadius.circular(18),
-            color: FilmlyPalette.card,
-            boxShadow: FilmlyPalette.cardShadow,
+          FilmlyCard(
+            radius: 18,
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _field(
+                  t,
                   _hostCtrl,
                   '主机地址',
                   '192.168.1.100',
@@ -578,6 +575,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 ),
                 const SizedBox(height: 14),
                 _field(
+                  t,
                   _shareCtrl,
                   '共享名（选填，留空自动发现）',
                   'Media',
@@ -586,6 +584,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 ),
                 const SizedBox(height: 14),
                 _field(
+                  t,
                   _userCtrl,
                   '用户名',
                   'guest',
@@ -594,6 +593,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 ),
                 const SizedBox(height: 14),
                 _field(
+                  t,
                   _passCtrl,
                   '密码',
                   '••••••',
@@ -605,6 +605,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 ),
                 const SizedBox(height: 14),
                 _field(
+                  t,
                   _domainCtrl,
                   '域 / 工作组（可选）',
                   'WORKGROUP',
@@ -619,16 +620,16 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
             Text(
               key: const Key('smb_error_text'),
               _error!,
-              style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
+              style: TextStyle(color: t.danger, fontSize: 13),
             ),
           ],
           const SizedBox(height: 22),
-          FilmlyGlassButton(
+          FilmlyButton(
             key: const Key('smb_connect_button'),
             label: _connecting ? '连接中…' : '连接',
-            icon: _connecting ? null : Icons.link_rounded,
-            accent: true,
-            leading: _connecting ? _spinner() : null,
+            icon: Icons.link_rounded,
+            variant: FilmlyButtonVariant.accent,
+            loading: _connecting,
             onTap: _connecting ? null : _connect,
           ),
         ],
@@ -636,7 +637,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
     );
   }
 
-  Widget _buildBrowser() {
+  Widget _buildBrowser(FilmlyThemeTokens t) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -645,20 +646,20 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
           runSpacing: 12,
           children: [
             if (_stack.isNotEmpty)
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: '上级目录',
                 icon: Icons.arrow_upward_rounded,
                 onTap: _loading ? null : _up,
               ),
             if (_currentFolder != null)
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: _importing ? '导入中…' : '导入此文件夹',
-                icon: _importing ? null : Icons.download_rounded,
-                accent: true,
-                leading: _importing ? _spinner() : null,
+                icon: Icons.download_rounded,
+                variant: FilmlyButtonVariant.accent,
+                loading: _importing,
                 onTap: _loading || _importing ? null : _importCurrentFolder,
               ),
-            FilmlyGlassButton(
+            FilmlyButton(
               label: _allDirectoriesSelected ? '取消全选' : '全选',
               icon: _allDirectoriesSelected
                   ? Icons.deselect_rounded
@@ -679,35 +680,35 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
         if (_error != null && _stack.isNotEmpty) ...[
           Text(
             _error!,
-            style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
+            style: TextStyle(color: t.danger, fontSize: 13),
           ),
           const SizedBox(height: 12),
         ],
-        Expanded(child: _buildEntries()),
+        Expanded(child: _buildEntries(t)),
       ],
     );
   }
 
-  Widget _buildEntries() {
+  Widget _buildEntries(FilmlyThemeTokens t) {
     if (_loading) {
       return const Center(child: FilmlyLoadingIndicator());
     }
     if (_entries.isEmpty) {
       // Discovery found nothing (or empty folder) — offer direct share entry.
-      if (_stack.isEmpty) return _manualShareEntry();
-      return const Center(
-        child: Text('空目录', style: TextStyle(color: FilmlyPalette.textMuted)),
+      if (_stack.isEmpty) return _manualShareEntry(t);
+      return Center(
+        child: Text('空目录', style: TextStyle(color: t.textMuted)),
       );
     }
     return ListView.separated(
       physics: const BouncingScrollPhysics(),
       itemCount: _entries.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) => _entryTile(_entries[index]),
+      itemBuilder: (context, index) => _entryTile(t, _entries[index]),
     );
   }
 
-  Widget _entryTile(SmbFile entry) {
+  Widget _entryTile(FilmlyThemeTokens t, SmbFile entry) {
     // At the share-list level treat entries as shares (folders).
     // For unknown attributes, if it's not a video, allow tapping it as a potential directory.
     final isVideo = _isVideo(entry.name) && entry.size > 0;
@@ -717,17 +718,15 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
         ? Icons.folder_rounded
         : (isVideo ? Icons.movie_rounded : Icons.insert_drive_file_rounded);
     final color = isDir
-        ? const Color(0xFF62D6B4)
-        : (isVideo ? const Color(0xFF66A3FF) : FilmlyPalette.textMuted);
+        ? t.accent
+        : (isVideo ? t.iconPlateFg : t.textMuted);
 
     final tile = FilmlyTapScale(
       key: Key('entry_${entry.name}'),
       onTap: tappable ? () => _onTap(entry) : null,
       pressedScale: 0.98,
-      child: FilmlyGlassPanel(
-        borderRadius: BorderRadius.circular(14),
-        color: FilmlyPalette.card,
-        boxShadow: FilmlyPalette.cardShadow,
+      child: FilmlyCard(
+        radius: 14,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
@@ -738,8 +737,8 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 entry.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontSize: 14,
                 ),
               ),
@@ -749,28 +748,30 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                 padding: const EdgeInsets.only(right: 8),
                 child: Text(
                   _fmtSize(entry.size),
-                  style: const TextStyle(
-                    color: FilmlyPalette.textMuted,
+                  style: TextStyle(
+                    color: t.textMuted,
                     fontSize: 12,
                   ),
                 ),
               ),
             if (isDir)
-              Checkbox.adaptive(
+              Checkbox(
                 value: _selectedPaths.contains(entry.path),
                 onChanged: (value) => _toggleSelection(entry, value == true),
-                activeColor: FilmlyPalette.accent,
+                activeColor: t.accent,
+                checkColor: t.onAccent,
+                side: BorderSide(color: t.textMuted),
               )
             else if (isVideo)
-              const Icon(
+              Icon(
                 Icons.play_circle_outline_rounded,
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 size: 20,
               ),
             if (isDir)
-              const Icon(
+              Icon(
                 Icons.chevron_right_rounded,
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 size: 20,
               ),
           ],
@@ -783,33 +784,33 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
 
   /// Last-resort manual share entry, shown only when auto-discovery turns up
   /// nothing (e.g. a custom share name on a server without enumeration).
-  Widget _manualShareEntry() {
+  Widget _manualShareEntry(FilmlyThemeTokens t) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.dns_rounded,
               size: 40,
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               '未自动发现共享',
               style: TextStyle(
-                color: FilmlyPalette.textPrimary,
+                color: t.textPrimary,
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               '输入共享名直接打开（在 NAS 设置里可查到，如 Media）。',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 fontSize: 13,
               ),
             ),
@@ -818,6 +819,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
               children: [
                 Expanded(
                   child: _field(
+                    t,
                     _shareCtrl,
                     '',
                     '共享名 / 路径，如 Media',
@@ -825,9 +827,9 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                FilmlyGlassButton(
+                FilmlyButton(
                   label: '打开',
-                  accent: true,
+                  variant: FilmlyButtonVariant.accent,
                   onTap: _loading
                       ? null
                       : () => _openShareByName(_shareCtrl.text),
@@ -838,7 +840,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
               const SizedBox(height: 16),
               Text(
                 _error!,
-                style: const TextStyle(color: Color(0xFFFF6B7D), fontSize: 13),
+                style: TextStyle(color: t.danger, fontSize: 13),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -849,6 +851,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
   }
 
   Widget _field(
+    FilmlyThemeTokens t,
     TextEditingController controller,
     String label,
     String hint, {
@@ -863,8 +866,8 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
         if (label.isNotEmpty) ...[
           Text(
             label,
-            style: const TextStyle(
-              color: FilmlyPalette.textSecondary,
+            style: TextStyle(
+              color: t.textSecondary,
               fontSize: 13,
               fontWeight: FontWeight.w500,
             ),
@@ -872,11 +875,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
           const SizedBox(height: 8),
         ],
         Container(
-          decoration: BoxDecoration(
-            color: FilmlyPalette.background,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: FilmlyPalette.divider),
-          ),
+          decoration: t.insetDecoration(radius: 13),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           child: Row(
             children: [
@@ -885,16 +884,16 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                   key: key,
                   controller: controller,
                   obscureText: obscure,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textPrimary,
+                  style: TextStyle(
+                    color: t.textPrimary,
                     fontSize: 15,
                   ),
-                  cursorColor: FilmlyPalette.accent,
+                  cursorColor: t.accent,
                   onSubmitted: onSubmit == null ? null : (_) => onSubmit(),
                   decoration: InputDecoration(
                     hintText: hint,
-                    hintStyle: const TextStyle(
-                      color: FilmlyPalette.textMuted,
+                    hintStyle: TextStyle(
+                      color: t.textMuted,
                       fontSize: 15,
                     ),
                     border: InputBorder.none,
@@ -912,7 +911,7 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
                         ? Icons.visibility_off_outlined
                         : Icons.visibility_outlined,
                     size: 19,
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                   ),
                 ),
             ],
@@ -921,8 +920,6 @@ class _SmbBrowserPageState extends ConsumerState<SmbBrowserPage> {
       ],
     );
   }
-
-  Widget _spinner() => const FilmlyLoadingIndicator(radius: 8);
 }
 
 class _SmbSelectionImportPanel extends StatelessWidget {
@@ -938,41 +935,44 @@ class _SmbSelectionImportPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FilmlyGlassPanel(
-      color: Colors.white.withValues(alpha: 0.82),
-      borderRadius: BorderRadius.circular(18),
+    final t = context.filmly;
+    return FilmlyCard(
+      color: t.surface2,
+      radius: 16,
       padding: const EdgeInsets.fromLTRB(16, 13, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             '导入后可在 App 内展示和播放，但不会下载这些资源',
-            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 12),
+            style: TextStyle(color: t.textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 10),
           Row(
             children: [
-              const Text(
+              Text(
                 '导入至：',
                 style: TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                  color: t.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              const Text(
+              Text(
                 '媒体库 & 资源库',
                 style: TextStyle(
-                  color: FilmlyPalette.accent,
+                  color: t.accent,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const Spacer(),
-              FilmlyGlassButton(
+              FilmlyButton(
                 label: importing ? '导入中…' : '导入 $count 项',
-                icon: importing ? null : Icons.download_rounded,
-                accent: true,
+                icon: Icons.download_rounded,
+                variant: FilmlyButtonVariant.accent,
+                loading: importing,
+                height: 36,
                 onTap: importing ? null : onImport,
               ),
             ],

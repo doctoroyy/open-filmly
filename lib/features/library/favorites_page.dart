@@ -11,18 +11,19 @@ import '../../widgets/filmly_error_state.dart';
 import '../../widgets/media_poster_card.dart';
 import '../../widgets/responsive_media_grid.dart';
 
-/// 我的收藏海报墙。
+/// 我的收藏海报墙（双主题适配）。
 class FavoritesPage extends ConsumerWidget {
   const FavoritesPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     final async = ref.watch(favoritesProvider);
 
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         bottom: !PlatformCapabilities.isIOS,
         child: Padding(
@@ -30,14 +31,9 @@ class FavoritesPage extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FilmlyInlineHeader(
-                leading: FilmlyIconButton(
-                  icon: Icons.chevron_left_rounded,
-                  size: isMobile ? 38 : 40,
-                  radius: isMobile ? 19 : 12,
-                  onTap: () =>
-                      context.canPop() ? context.pop() : context.go('/'),
-                ),
+              FilmlyPageHeader(
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/'),
                 title: '我的收藏',
                 subtitle: async.asData?.value.isEmpty ?? true
                     ? '收藏喜欢的影片，方便随时回看。'
@@ -94,39 +90,34 @@ class FavoritesPage extends ConsumerWidget {
   }
 
   Widget _empty(BuildContext context) {
+    final t = context.filmly;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 76,
-            height: 76,
-            decoration: BoxDecoration(
-              color: FilmlyPalette.card,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: FilmlyPalette.divider),
-              boxShadow: FilmlyPalette.cardShadow,
-            ),
-            child: const Icon(
+          FilmlyCard(
+            radius: 24,
+            padding: const EdgeInsets.all(22),
+            child: Icon(
               Icons.favorite_border_rounded,
               size: 32,
-              color: Color(0xFFFF3B30),
+              color: t.accent,
             ),
           ),
           const SizedBox(height: 18),
-          const Text(
+          Text(
             '还没有收藏',
             style: TextStyle(
-              color: FilmlyPalette.textPrimary,
+              color: t.textPrimary,
               fontSize: 19,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.4,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '在影片详情页点击 ♥ 即可收藏。',
-            style: TextStyle(color: FilmlyPalette.textSecondary, fontSize: 13.5),
+            style: TextStyle(color: t.textSecondary, fontSize: 13.5),
           ),
         ],
       ),

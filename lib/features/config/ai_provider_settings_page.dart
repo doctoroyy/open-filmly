@@ -327,10 +327,11 @@ class _AiProviderSettingsPageState
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final configAsync = ref.watch(configProvider);
 
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         bottom: true,
@@ -341,7 +342,7 @@ class _AiProviderSettingsPageState
               padding: const EdgeInsets.all(24),
               child: Text(
                 '加载 AI 配置失败：$error',
-                style: const TextStyle(color: FilmlyPalette.textSecondary),
+                style: TextStyle(color: t.textSecondary),
               ),
             ),
           ),
@@ -380,7 +381,7 @@ class _AiProviderSettingsPageState
                         children: [
                           SizedBox(
                             width: 268,
-                            child: _wideProviderList(persistedLlm),
+                            child: _wideProviderList(context, persistedLlm),
                           ),
                           const SizedBox(width: 20),
                           Expanded(
@@ -388,7 +389,7 @@ class _AiProviderSettingsPageState
                               keyboardDismissBehavior:
                                   ScrollViewKeyboardDismissBehavior.onDrag,
                               physics: const BouncingScrollPhysics(),
-                              child: _formPanel(config, persistedLlm),
+                              child: _formPanel(context, config, persistedLlm),
                             ),
                           ),
                         ],
@@ -414,9 +415,9 @@ class _AiProviderSettingsPageState
                 children: [
                   _header(context, isMobile: isMobile),
                   const SizedBox(height: 18),
-                  _narrowProviderSelector(persistedLlm),
+                  _narrowProviderSelector(context, persistedLlm),
                   const SizedBox(height: 16),
-                  _formPanel(config, persistedLlm),
+                  _formPanel(context, config, persistedLlm),
                 ],
               ),
             ),
@@ -427,23 +428,18 @@ class _AiProviderSettingsPageState
   }
 
   Widget _header(BuildContext context, {required bool isMobile}) {
-    return FilmlyInlineHeader(
-      leading: FilmlyIconButton(
-        icon: Icons.chevron_left_rounded,
-        size: isMobile ? 38 : 40,
-        radius: isMobile ? 19 : 12,
-        onTap: () => context.canPop() ? context.pop() : context.go('/config'),
-      ),
+    return FilmlyPageHeader(
       title: 'AI 服务',
       subtitle: '配置模型服务商凭证、端点与默认模型，支持即测即用。',
+      onBack: () => context.canPop() ? context.pop() : context.go('/config'),
     );
   }
 
-  Widget _wideProviderList(LlmSettings persistedLlm) {
-    return FilmlyGlassPanel(
+  Widget _wideProviderList(BuildContext context, LlmSettings persistedLlm) {
+    final t = context.filmly;
+    return FilmlyCard(
       key: const Key('ai_provider_list'),
-      borderRadius: BorderRadius.circular(18),
-      color: FilmlyPalette.card,
+      radius: 18,
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       child: ListView.separated(
         shrinkWrap: true,
@@ -459,7 +455,7 @@ class _AiProviderSettingsPageState
           final isConfigured = persistedLlm.isProviderConfigured(preset.id);
 
           return Material(
-            color: selected ? FilmlyPalette.accentSoft : Colors.transparent,
+            color: selected ? t.accentSoft : Colors.transparent,
             borderRadius: BorderRadius.circular(11),
             child: InkWell(
               key: Key('ai_provider_item_${preset.id}'),
@@ -478,10 +474,10 @@ class _AiProviderSettingsPageState
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: isActive
-                            ? FilmlyPalette.accent
+                            ? t.accent
                             : isConfigured
-                            ? const Color(0xFF34C759)
-                            : FilmlyPalette.surfaceStrong,
+                            ? t.success
+                            : t.surface3,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -494,9 +490,7 @@ class _AiProviderSettingsPageState
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: selected
-                                  ? FilmlyPalette.accent
-                                  : FilmlyPalette.textPrimary,
+                              color: selected ? t.accent : t.textPrimary,
                               fontSize: 13.5,
                               fontWeight: selected
                                   ? FontWeight.w700
@@ -508,8 +502,8 @@ class _AiProviderSettingsPageState
                             _protocolLabel(preset.kind),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: FilmlyPalette.textMuted,
+                            style: TextStyle(
+                              color: t.textMuted,
                               fontSize: 10.5,
                             ),
                           ),
@@ -517,11 +511,11 @@ class _AiProviderSettingsPageState
                       ),
                     ),
                     if (isActive)
-                      _statusPill('当前', active: true)
+                      _statusPill(context, '当前', active: true)
                     else if (isConfigured)
-                      _statusPill('已配置', active: false)
+                      _statusPill(context, '已配置', active: false)
                     else if (!preset.requiresApiKey)
-                      _statusPill('本地', active: false, muted: true),
+                      _statusPill(context, '本地', active: false, muted: true),
                   ],
                 ),
               ),
@@ -532,32 +526,24 @@ class _AiProviderSettingsPageState
     );
   }
 
-  Widget _narrowProviderSelector(LlmSettings persistedLlm) {
+  Widget _narrowProviderSelector(
+    BuildContext context,
+    LlmSettings persistedLlm,
+  ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
-          padding: EdgeInsets.only(left: 4, bottom: 10),
-          child: Text(
-            '选择模型服务商',
-            style: TextStyle(
-              color: FilmlyPalette.textMuted,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        FilmlyGlassPanel(
+        const FilmlySectionHeader(title: '选择模型服务商'),
+        FilmlyCard(
           key: const Key('ai_provider_list'),
-          borderRadius: BorderRadius.circular(18),
-          color: FilmlyPalette.card,
+          radius: 18,
           padding: const EdgeInsets.all(12),
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
               for (final preset in LlmProviderPresets.all)
-                _buildNarrowProviderChip(preset, persistedLlm),
+                _buildNarrowProviderChip(context, preset, persistedLlm),
             ],
           ),
         ),
@@ -566,80 +552,89 @@ class _AiProviderSettingsPageState
   }
 
   Widget _buildNarrowProviderChip(
+    BuildContext context,
     LlmProviderPreset preset,
     LlmSettings persistedLlm,
   ) {
+    final t = context.filmly;
     final selected = preset.id == _selectedProviderId;
     final isActive =
         persistedLlm.activeProviderId == preset.id &&
         persistedLlm.isProviderConfigured(preset.id);
     final isConfigured = persistedLlm.isProviderConfigured(preset.id);
 
-    return Material(
-      color: selected ? FilmlyPalette.primary : FilmlyPalette.background,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        key: Key('ai_provider_item_${preset.id}'),
-        borderRadius: BorderRadius.circular(10),
-        onTap: () => _selectProvider(preset.id),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (isActive || isConfigured) ...[
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: selected
-                        ? (isActive ? Colors.white : const Color(0xFF34C759))
-                        : (isActive
-                              ? FilmlyPalette.accent
-                              : const Color(0xFF34C759)),
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                preset.displayName,
-                style: TextStyle(
-                  color: selected ? Colors.white : FilmlyPalette.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+    return GestureDetector(
+      key: Key('ai_provider_item_${preset.id}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _selectProvider(preset.id),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? t.primary : t.surface2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? t.primary : t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isActive || isConfigured) ...[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected
+                      ? (isActive ? t.onPrimary : t.success)
+                      : (isActive ? t.accent : t.success),
                 ),
               ),
-              if (isActive) ...[
-                const SizedBox(width: 5),
-                Text(
-                  '当前',
-                  style: TextStyle(
-                    color: selected
-                        ? Colors.white.withValues(alpha: 0.85)
-                        : FilmlyPalette.accent,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+              const SizedBox(width: 6),
             ],
-          ),
+            Text(
+              preset.displayName,
+              style: TextStyle(
+                color: selected ? t.onPrimary : t.textPrimary,
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+            if (isActive) ...[
+              const SizedBox(width: 5),
+              Text(
+                '当前',
+                style: TextStyle(
+                  color: selected
+                      ? t.onPrimary.withValues(alpha: 0.85)
+                      : t.accent,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );
   }
 
-  Widget _formPanel(AppConfig baseConfig, LlmSettings persistedLlm) {
+  Widget _formPanel(
+    BuildContext context,
+    AppConfig baseConfig,
+    LlmSettings persistedLlm,
+  ) {
+    final t = context.filmly;
     final preset = _selectedPreset;
     final isSaved = persistedLlm.providers.containsKey(preset.id);
     final isConfigured = persistedLlm.isProviderConfigured(preset.id);
     final isActive = persistedLlm.activeProviderId == preset.id && isConfigured;
     final currentModelText = _modelController.text.trim();
 
-    return FilmlyGlassPanel(
-      borderRadius: BorderRadius.circular(18),
-      color: FilmlyPalette.card,
+    return FilmlyCard(
+      radius: 18,
       padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -657,8 +652,8 @@ class _AiProviderSettingsPageState
                             preset.displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: FilmlyPalette.textPrimary,
+                            style: TextStyle(
+                              color: t.textPrimary,
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -0.3,
@@ -667,16 +662,16 @@ class _AiProviderSettingsPageState
                         ),
                         const SizedBox(width: 8),
                         if (isActive)
-                          _statusPill('当前激活', active: true)
+                          _statusPill(context, '当前激活', active: true)
                         else if (isConfigured)
-                          _statusPill('已配置', active: false),
+                          _statusPill(context, '已配置', active: false),
                       ],
                     ),
                     const SizedBox(height: 3),
                     Text(
                       _protocolSubtitle(preset),
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      style: TextStyle(
+                        color: t.textMuted,
                         fontSize: 12,
                       ),
                     ),
@@ -684,19 +679,13 @@ class _AiProviderSettingsPageState
                 ),
               ),
               if (isSaved)
-                TextButton(
+                FilmlyButton(
                   key: const Key('ai_provider_clear_button'),
-                  onPressed: _saving ? null : () => _clearProvider(baseConfig),
-                  style: TextButton.styleFrom(
-                    foregroundColor: FilmlyPalette.textMuted,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('清除配置', style: TextStyle(fontSize: 12)),
+                  label: '清除配置',
+                  variant: FilmlyButtonVariant.ghost,
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  onTap: _saving ? null : () => _clearProvider(baseConfig),
                 ),
             ],
           ),
@@ -706,23 +695,20 @@ class _AiProviderSettingsPageState
               key: const Key('ai_provider_no_key_notice'),
               margin: const EdgeInsets.only(bottom: 14),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: FilmlyPalette.background,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Row(
+              decoration: t.insetDecoration(radius: 12),
+              child: Row(
                 children: [
                   Icon(
                     Icons.dns_outlined,
                     size: 16,
-                    color: FilmlyPalette.textSecondary,
+                    color: t.textSecondary,
                   ),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '本地服务无需 API Key，确保本机或局域网服务已启动即可直接测试连接与保存。',
                       style: TextStyle(
-                        color: FilmlyPalette.textSecondary,
+                        color: t.textSecondary,
                         fontSize: 12.5,
                         height: 1.4,
                       ),
@@ -733,6 +719,7 @@ class _AiProviderSettingsPageState
             ),
           ],
           _formField(
+            context,
             controller: _apiKeyController,
             focusNode: _apiKeyFocusNode,
             fieldKey: const Key('ai_provider_api_key_input'),
@@ -750,13 +737,14 @@ class _AiProviderSettingsPageState
                 _obscureApiKey
                     ? Icons.visibility_rounded
                     : Icons.visibility_off_rounded,
-                color: FilmlyPalette.textMuted,
+                color: t.textMuted,
                 size: 20,
               ),
               onPressed: () => setState(() => _obscureApiKey = !_obscureApiKey),
             ),
           ),
           _formField(
+            context,
             controller: _baseUrlController,
             focusNode: _baseUrlFocusNode,
             fieldKey: const Key('ai_provider_base_url_input'),
@@ -775,10 +763,10 @@ class _AiProviderSettingsPageState
                       _commitCurrentDraft();
                       _resetTestFeedback();
                     },
-                    child: const Text(
+                    child: Text(
                       '恢复默认地址',
                       style: TextStyle(
-                        color: FilmlyPalette.accent,
+                        color: t.accent,
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                       ),
@@ -793,10 +781,10 @@ class _AiProviderSettingsPageState
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '模型名称',
                 style: TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                  color: t.textSecondary,
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -825,6 +813,7 @@ class _AiProviderSettingsPageState
               ],
               const SizedBox(height: 8),
               _formInputBox(
+                context,
                 controller: _modelController,
                 focusNode: _modelFocusNode,
                 fieldKey: const Key('ai_provider_model_input'),
@@ -841,7 +830,7 @@ class _AiProviderSettingsPageState
           ),
           if (_testPhase != _ConnectionTestPhase.idle) ...[
             const SizedBox(height: 14),
-            _testStatusBanner(),
+            _testStatusBanner(context),
           ],
           const SizedBox(height: 18),
           Wrap(
@@ -849,41 +838,35 @@ class _AiProviderSettingsPageState
             runSpacing: 10,
             alignment: WrapAlignment.end,
             children: [
-              FilmlyGlassButton(
+              FilmlyButton(
                 key: const Key('ai_provider_test_button'),
                 label: _testPhase == _ConnectionTestPhase.testing
                     ? '测试中…'
                     : '测试连接',
+                variant: FilmlyButtonVariant.secondary,
                 icon: _testPhase == _ConnectionTestPhase.testing
                     ? null
                     : Icons.network_check_rounded,
-                leading: _testPhase == _ConnectionTestPhase.testing
-                    ? const FilmlyLoadingIndicator(radius: 8)
-                    : null,
+                loading: _testPhase == _ConnectionTestPhase.testing,
                 onTap: _testPhase == _ConnectionTestPhase.testing || _saving
                     ? null
                     : _testConnection,
               ),
-              FilmlyGlassButton(
+              FilmlyButton(
                 key: const Key('ai_provider_save_button'),
                 label: _saving ? '保存中…' : '保存并设为当前模型',
+                variant: FilmlyButtonVariant.primary,
                 icon: _saving ? null : Icons.check_rounded,
-                accent: true,
-                leading: _saving
-                    ? const FilmlyLoadingIndicator(
-                        radius: 8,
-                        color: Colors.white,
-                      )
-                    : null,
+                loading: _saving,
                 onTap: _saving ? null : () => _saveAndActivate(baseConfig),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'API Key 仅保存在本地应用配置中，请求直连所选服务商，不经过任何第三方中转服务器。',
             style: TextStyle(
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
               fontSize: 11.5,
               height: 1.45,
             ),
@@ -893,30 +876,31 @@ class _AiProviderSettingsPageState
     );
   }
 
-  Widget _testStatusBanner() {
+  Widget _testStatusBanner(BuildContext context) {
+    final t = context.filmly;
     final (bg, border, fg, icon) = switch (_testPhase) {
       _ConnectionTestPhase.testing => (
-        FilmlyPalette.background,
-        FilmlyPalette.borderSubtle,
-        FilmlyPalette.textSecondary,
+        t.surface2,
+        t.borderSubtle,
+        t.textSecondary,
         null,
       ),
       _ConnectionTestPhase.success => (
-        const Color(0xFFF0FAF2),
-        const Color(0xFFC8EBD0),
-        const Color(0xFF1E7E3E),
+        t.successSoft,
+        t.success.withValues(alpha: 0.35),
+        t.success,
         Icons.check_circle_outline_rounded,
       ),
       _ConnectionTestPhase.failure => (
-        const Color(0xFFFFF0EE),
-        const Color(0xFFF6CFCB),
-        const Color(0xFF9A3D21),
+        t.dangerSoft,
+        t.danger.withValues(alpha: 0.35),
+        t.danger,
         Icons.error_outline_rounded,
       ),
       _ConnectionTestPhase.idle => (
-        FilmlyPalette.background,
-        FilmlyPalette.borderSubtle,
-        FilmlyPalette.textSecondary,
+        t.surface2,
+        t.borderSubtle,
+        t.textSecondary,
         null,
       ),
     };
@@ -927,10 +911,7 @@ class _AiProviderSettingsPageState
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(
-          color: border,
-          width: FilmlyPalette.cardBorderWidth,
-        ),
+        border: Border.all(color: border, width: FilmlyThemeTokens.borderWidth),
       ),
       child: Row(
         children: [
@@ -958,7 +939,8 @@ class _AiProviderSettingsPageState
     );
   }
 
-  Widget _formField({
+  Widget _formField(
+    BuildContext context, {
     required TextEditingController controller,
     required FocusNode focusNode,
     required Key fieldKey,
@@ -969,6 +951,7 @@ class _AiProviderSettingsPageState
     Widget? labelTrailing,
     ValueChanged<String>? onChanged,
   }) {
+    final t = context.filmly;
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Column(
@@ -979,8 +962,8 @@ class _AiProviderSettingsPageState
               Expanded(
                 child: Text(
                   label,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textSecondary,
+                  style: TextStyle(
+                    color: t.textSecondary,
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -991,6 +974,7 @@ class _AiProviderSettingsPageState
           ),
           const SizedBox(height: 8),
           _formInputBox(
+            context,
             controller: controller,
             focusNode: focusNode,
             fieldKey: fieldKey,
@@ -1004,7 +988,8 @@ class _AiProviderSettingsPageState
     );
   }
 
-  Widget _formInputBox({
+  Widget _formInputBox(
+    BuildContext context, {
     required TextEditingController controller,
     required FocusNode focusNode,
     required Key fieldKey,
@@ -1013,11 +998,9 @@ class _AiProviderSettingsPageState
     Widget? suffixIcon,
     ValueChanged<String>? onChanged,
   }) {
+    final t = context.filmly;
     return Container(
-      decoration: BoxDecoration(
-        color: FilmlyPalette.background,
-        borderRadius: BorderRadius.circular(12),
-      ),
+      decoration: t.insetDecoration(radius: 12),
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 2),
       child: TextField(
         key: fieldKey,
@@ -1027,15 +1010,15 @@ class _AiProviderSettingsPageState
         autocorrect: false,
         enableSuggestions: false,
         onChanged: onChanged,
-        style: const TextStyle(
-          color: FilmlyPalette.textPrimary,
+        style: TextStyle(
+          color: t.textPrimary,
           fontSize: 14.5,
         ),
-        cursorColor: FilmlyPalette.accent,
+        cursorColor: t.accent,
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(
-            color: FilmlyPalette.textMuted,
+          hintStyle: TextStyle(
+            color: t.textMuted,
             fontSize: 13.5,
           ),
           border: InputBorder.none,
@@ -1047,17 +1030,23 @@ class _AiProviderSettingsPageState
     );
   }
 
-  Widget _statusPill(String text, {required bool active, bool muted = false}) {
+  Widget _statusPill(
+    BuildContext context,
+    String text, {
+    required bool active,
+    bool muted = false,
+  }) {
+    final t = context.filmly;
     final bg = active
-        ? FilmlyPalette.accentSoft
+        ? t.accentSoft
         : muted
-        ? FilmlyPalette.surface
-        : const Color(0x1834C759);
+        ? t.surface2
+        : t.successSoft;
     final fg = active
-        ? FilmlyPalette.accent
+        ? t.accent
         : muted
-        ? FilmlyPalette.textMuted
-        : const Color(0xFF1E7E3E);
+        ? t.textMuted
+        : t.success;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -1102,23 +1091,29 @@ class _ModelQuickChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected ? FilmlyPalette.accentSoft : FilmlyPalette.background,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected
-                  ? FilmlyPalette.accent
-                  : FilmlyPalette.textSecondary,
-              fontSize: 12,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            ),
+    final t = context.filmly;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? t.accentSoft : t.surface2,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? t.accent.withValues(alpha: 0.45)
+                : t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? t.accent : t.textSecondary,
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
       ),

@@ -73,12 +73,6 @@ class _MediaCommandPaletteSheet extends ConsumerStatefulWidget {
 
 class _MediaCommandPaletteSheetState
     extends ConsumerState<_MediaCommandPaletteSheet> {
-  static const _canvas = Color(0xFFF6F5F2);
-  static const _elevated = Color(0xFFFFFDFC);
-  static const _rule = Color(0xFFE5E2DC);
-  static const _warmFocus = Color(0xFFEAF1FF);
-  static const _filmlyBlue = Color(0xFF246BDE);
-
   final _controller = TextEditingController();
   late final _focusNode = FocusNode(onKeyEvent: _handleFieldKeyEvent);
   String _query = '';
@@ -314,25 +308,17 @@ class _MediaCommandPaletteSheetState
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720, maxHeight: 640),
               child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: _elevated,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: _rule),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x33000000),
-                      blurRadius: 40,
-                      offset: Offset(0, 18),
-                    ),
-                  ],
+                decoration: context.filmly.floatingDecoration(
+                  radius: 16,
+                  color: context.filmly.surface1,
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _inputBar(),
-                    const Divider(height: 1, color: _rule),
+                    Divider(height: 1, color: context.filmly.divider),
                     Flexible(child: _body(query, results)),
-                    const Divider(height: 1, color: _rule),
+                    Divider(height: 1, color: context.filmly.divider),
                     _footer(),
                   ],
                 ),
@@ -345,11 +331,12 @@ class _MediaCommandPaletteSheetState
   }
 
   Widget _inputBar() {
+    final t = context.filmly;
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 16, 14, 15),
       child: Row(
         children: [
-          const Icon(Icons.search_rounded, size: 20, color: FilmlyPalette.textMuted),
+          Icon(Icons.search_rounded, size: 20, color: t.textMuted),
           const SizedBox(width: 12),
           Expanded(
             child: TextField(
@@ -359,18 +346,19 @@ class _MediaCommandPaletteSheetState
               autofocus: true,
               onChanged: _updateQuery,
               onSubmitted: (_) => _activateSelectedEntry(),
-              style: const TextStyle(
-                color: FilmlyPalette.textPrimary,
+              cursorColor: t.accent,
+              style: TextStyle(
+                color: t.textPrimary,
                 fontSize: 17,
                 fontWeight: FontWeight.w500,
                 letterSpacing: -0.2,
               ),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 isCollapsed: true,
                 border: InputBorder.none,
                 hintText: 'Search your library',
                 hintStyle: TextStyle(
-                  color: FilmlyPalette.textMuted,
+                  color: t.textMuted,
                   fontSize: 17,
                   fontWeight: FontWeight.w400,
                 ),
@@ -426,14 +414,15 @@ class _MediaCommandPaletteSheetState
   }
 
   Widget _emptyState(List<AskFilmlyResult> recent) {
+    final t = context.filmly;
     final selectedIndex = _effectiveSelectedIndex(_entries);
     final children = <Widget>[
       const _SectionLabel('SEARCH YOUR LIBRARY'),
       const SizedBox(height: 9),
-      const Text(
+      Text(
         'Type a title, a person, a line, or the moment you remember.',
         style: TextStyle(
-          color: FilmlyPalette.textSecondary,
+          color: t.textSecondary,
           fontSize: 13,
           height: 1.45,
         ),
@@ -442,7 +431,7 @@ class _MediaCommandPaletteSheetState
       Text(
         'e.g. 唐朝诡事录 · 雨夜 长安 · 宫崎骏',
         style: TextStyle(
-          color: FilmlyPalette.textMuted.withValues(alpha: 0.9),
+          color: t.textMuted.withValues(alpha: 0.9),
           fontSize: 12,
         ),
       ),
@@ -487,6 +476,7 @@ class _MediaCommandPaletteSheetState
   }
 
   Widget _results(List<AskFilmlyResult> items) {
+    final t = context.filmly;
     final entries = _buildEntries(items);
     _entries = entries;
     final selectedIndex = _effectiveSelectedIndex(entries);
@@ -497,10 +487,10 @@ class _MediaCommandPaletteSheetState
         children: [
           const _SectionLabel('NO LOCAL MATCHES'),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'Try a title, a person, or describe a moment you remember.',
             style: TextStyle(
-              color: FilmlyPalette.textSecondary,
+              color: t.textSecondary,
               fontSize: 13,
               height: 1.4,
             ),
@@ -620,113 +610,113 @@ class _MediaCommandPaletteSheetState
         key: Key('media_command_result_$resultIndex'),
         onTap: () => _openResult(result),
         borderRadius: BorderRadius.circular(10),
-        child: AnimatedContainer(
-          key: selected
-              ? Key('media_command_result_${resultIndex}_selected')
-              : null,
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOut,
-          decoration: BoxDecoration(
-            color: selected ? _warmFocus : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border: Border(
-              left: BorderSide(
-                color: selected ? _filmlyBlue : Colors.transparent,
-                width: 2,
+          child: AnimatedContainer(
+            key: selected
+                ? Key('media_command_result_${resultIndex}_selected')
+                : null,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            decoration: BoxDecoration(
+              color: selected ? context.filmly.accentSoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              border: Border(
+                left: BorderSide(
+                  color: selected ? context.filmly.accent : Colors.transparent,
+                  width: 2,
+                ),
               ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
-            child: Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: result.isScene
-                        ? _filmlyBlue.withValues(alpha: 0.11)
-                        : _canvas,
-                    borderRadius: BorderRadius.circular(11),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: result.isScene
+                          ? context.filmly.accentSoft
+                          : context.filmly.surface2,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      result.isScene
+                          ? Icons.play_arrow_rounded
+                          : Icons.movie_outlined,
+                      color: result.isScene
+                          ? context.filmly.accent
+                          : context.filmly.textSecondary,
+                    ),
                   ),
-                  child: Icon(
-                    result.isScene
-                        ? Icons.play_arrow_rounded
-                        : Icons.movie_outlined,
-                    color: result.isScene
-                        ? _filmlyBlue
-                        : FilmlyPalette.textSecondary,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              result.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                color: FilmlyPalette.textPrimary,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                result.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: context.filmly.textPrimary,
+                                ),
                               ),
                             ),
-                          ),
-                          if (result.year?.isNotEmpty == true) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              result.year!,
-                              style: const TextStyle(
-                                color: FilmlyPalette.textMuted,
+                            if (result.year?.isNotEmpty == true) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                result.year!,
+                                style: TextStyle(
+                                  color: context.filmly.textMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (result.snippet.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(
+                              result.snippet,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: context.filmly.textSecondary,
                                 fontSize: 12,
                               ),
                             ),
-                          ],
-                        ],
-                      ),
-                      if (result.snippet.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: Text(
-                            result.snippet,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: FilmlyPalette.textSecondary,
-                              fontSize: 12,
-                            ),
+                          ),
+                        const SizedBox(height: 5),
+                        Text(
+                          result.reason,
+                          style: TextStyle(
+                            color: context.filmly.textMuted,
+                            fontSize: 11,
                           ),
                         ),
-                      const SizedBox(height: 5),
-                      Text(
-                        result.reason,
-                        style: const TextStyle(
-                          color: FilmlyPalette.textMuted,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  outcome,
-                  style: TextStyle(
-                    color: result.isScene
-                        ? _filmlyBlue
-                        : FilmlyPalette.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
+                  const SizedBox(width: 10),
+                  Text(
+                    outcome,
+                    style: TextStyle(
+                      color: result.isScene
+                          ? context.filmly.accent
+                          : context.filmly.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
       ),
     );
   }
@@ -748,11 +738,11 @@ class _MediaCommandPaletteSheetState
         duration: const Duration(milliseconds: 120),
         curve: Curves.easeOut,
         decoration: BoxDecoration(
-          color: selected ? _warmFocus : Colors.transparent,
+          color: selected ? context.filmly.accentSoft : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           border: Border(
             left: BorderSide(
-              color: selected ? _filmlyBlue : Colors.transparent,
+              color: selected ? context.filmly.accent : Colors.transparent,
               width: 2,
             ),
           ),
@@ -761,7 +751,7 @@ class _MediaCommandPaletteSheetState
           padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
           child: Row(
             children: [
-              Icon(icon, size: 20, color: FilmlyPalette.textSecondary),
+              Icon(icon, size: 20, color: context.filmly.textSecondary),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -769,16 +759,16 @@ class _MediaCommandPaletteSheetState
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
-                        color: FilmlyPalette.textPrimary,
+                      style: TextStyle(
+                        color: context.filmly.textPrimary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      style: TextStyle(
+                        color: context.filmly.textMuted,
                         fontSize: 12,
                       ),
                     ),
@@ -787,8 +777,8 @@ class _MediaCommandPaletteSheetState
               ),
               Text(
                 outcome,
-                style: const TextStyle(
-                  color: FilmlyPalette.textSecondary,
+                style: TextStyle(
+                  color: context.filmly.textSecondary,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                 ),
@@ -805,6 +795,7 @@ class _MediaCommandPaletteSheetState
     required String title,
     required String detail,
   }) {
+    final t = context.filmly;
     return SizedBox(
       height: 220,
       child: Center(
@@ -813,13 +804,13 @@ class _MediaCommandPaletteSheetState
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 28, color: FilmlyPalette.textMuted),
+              Icon(icon, size: 28, color: t.textMuted),
               const SizedBox(height: 12),
               Text(
                 title,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: FilmlyPalette.textPrimary,
+                style: TextStyle(
+                  color: t.textPrimary,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -827,8 +818,8 @@ class _MediaCommandPaletteSheetState
               Text(
                 detail,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: FilmlyPalette.textMuted,
+                style: TextStyle(
+                  color: t.textMuted,
                   fontSize: 12,
                 ),
               ),
@@ -873,8 +864,8 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     label,
-    style: const TextStyle(
-      color: FilmlyPalette.textMuted,
+    style: TextStyle(
+      color: context.filmly.textMuted,
       fontSize: 10,
       fontWeight: FontWeight.w800,
       letterSpacing: 1.05,
@@ -888,19 +879,26 @@ class _KeyHint extends StatelessWidget {
   final String label;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-    decoration: BoxDecoration(
-      color: const Color(0xFFEAEAF0),
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      label,
-      style: const TextStyle(
-        color: FilmlyPalette.textSecondary,
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
+  Widget build(BuildContext context) {
+    final t = context.filmly;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: t.surface2,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: t.borderSubtle,
+          width: FilmlyThemeTokens.borderWidth,
+        ),
       ),
-    ),
-  );
+      child: Text(
+        label,
+        style: TextStyle(
+          color: t.textSecondary,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
 }

@@ -192,6 +192,7 @@ class _AgentComposerState extends State<AgentComposer> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     final compactHeight = MediaQuery.sizeOf(context).height < 480;
@@ -232,9 +233,7 @@ class _AgentComposerState extends State<AgentComposer> {
                       10,
                       compactHeight ? 6 : 8,
                     ),
-                    decoration: FilmlyPalette.floatingSurfaceDecoration(
-                      radius: 18,
-                    ),
+                    decoration: t.floatingDecoration(radius: 18),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -248,20 +247,21 @@ class _AgentComposerState extends State<AgentComposer> {
                               ? TextInputAction.send
                               : TextInputAction.newline,
                           onSubmitted: (_) => _handleSubmit(),
-                          style: const TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                          cursorColor: t.accent,
+                          style: TextStyle(
+                            color: t.textPrimary,
                             fontSize: 14.5,
                             height: 1.45,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             border: InputBorder.none,
                             isDense: true,
                             hintText: '输入问题，或键入 / 使用快捷指令…',
                             hintStyle: TextStyle(
-                              color: FilmlyPalette.textMuted,
+                              color: t.textMuted,
                               fontSize: 14,
                             ),
-                            contentPadding: EdgeInsets.symmetric(
+                            contentPadding: const EdgeInsets.symmetric(
                               horizontal: 2,
                               vertical: 4,
                             ),
@@ -282,12 +282,12 @@ class _AgentComposerState extends State<AgentComposer> {
                             ),
                             const SizedBox(width: 8),
                             if (!isMobile && !widget.isRunning)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 10),
+                              Padding(
+                                padding: const EdgeInsets.only(right: 10),
                                 child: Text(
                                   'Enter 发送 · Shift+Enter 换行',
                                   style: TextStyle(
-                                    color: FilmlyPalette.textMuted,
+                                    color: t.textMuted,
                                     fontSize: 11,
                                   ),
                                 ),
@@ -296,8 +296,8 @@ class _AgentComposerState extends State<AgentComposer> {
                               _ActionCircleButton(
                                 key: const Key('agent_stop_button'),
                                 tooltip: '停止生成 (Esc)',
-                                background: FilmlyPalette.primary,
-                                foreground: Colors.white,
+                                background: t.primary,
+                                foreground: t.onPrimary,
                                 icon: Icons.stop_rounded,
                                 onTap: widget.onStop,
                               )
@@ -305,12 +305,9 @@ class _AgentComposerState extends State<AgentComposer> {
                               _ActionCircleButton(
                                 key: const Key('agent_gemini_plan_button'),
                                 tooltip: '发送',
-                                background: _hasText
-                                    ? FilmlyPalette.accent
-                                    : FilmlyPalette.surface,
-                                foreground: _hasText
-                                    ? Colors.white
-                                    : FilmlyPalette.textMuted,
+                                background: _hasText ? t.accent : t.surface2,
+                                foreground:
+                                    _hasText ? t.onAccent : t.textMuted,
                                 icon: Icons.arrow_upward_rounded,
                                 onTap: _hasText ? _handleSubmit : null,
                               ),
@@ -342,6 +339,7 @@ class _ModeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final label = hasApiKey ? '模型已就绪' : '离线规则 · 配置 AI';
     return Material(
       color: Colors.transparent,
@@ -352,7 +350,7 @@ class _ModeBadge extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
-            color: FilmlyPalette.background,
+            color: t.surface2,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Row(
@@ -362,9 +360,7 @@ class _ModeBadge extends StatelessWidget {
                 width: 6,
                 height: 6,
                 decoration: BoxDecoration(
-                  color: hasApiKey
-                      ? const Color(0xFF34C759)
-                      : FilmlyPalette.textMuted,
+                  color: hasApiKey ? t.success : t.textMuted,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -374,8 +370,8 @@ class _ModeBadge extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: FilmlyPalette.textSecondary,
+                  style: TextStyle(
+                    color: t.textSecondary,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w500,
                   ),

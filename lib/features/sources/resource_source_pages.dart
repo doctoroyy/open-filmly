@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,10 +34,11 @@ class AddResourceSourcePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     final hPad = FilmlyMetrics.pageHorizontalPadding(isMobile);
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -354,8 +354,9 @@ class _ResourceSourceEditorPageState
     final title = isEditing
         ? '编辑 ${widget.type.label}'
         : '添加 ${widget.type.label}';
+    final t = context.filmly;
     return Scaffold(
-      backgroundColor: FilmlyPalette.background,
+      backgroundColor: t.canvas,
       body: SafeArea(
         child: configAsync.when(
           loading: () => const Center(child: FilmlyLoadingIndicator()),
@@ -374,26 +375,22 @@ class _ResourceSourceEditorPageState
                 children: [
                   _PageHeader(title: title, onBack: _back),
                   const SizedBox(height: 24),
-                  _editorCard(),
+                  _editorCard(t),
                   if (_error != null) ...[
                     const SizedBox(height: 14),
                     Text(
                       _error!,
-                      style: const TextStyle(color: Colors.red, fontSize: 13),
+                      style: TextStyle(color: t.danger, fontSize: 13),
                     ),
                   ],
                   const SizedBox(height: 24),
-                  FilmlyGlassButton(
+                  FilmlyButton(
                     key: const Key('resource_source_save_button'),
                     label: _saving ? '保存中…' : (isEditing ? '保存修改' : '确认添加'),
-                    icon: _saving ? null : Icons.check_rounded,
-                    accent: true,
-                    leading: _saving
-                        ? const FilmlyLoadingIndicator(
-                            radius: 8,
-                            color: Colors.white,
-                          )
-                        : null,
+                    icon: Icons.check_rounded,
+                    variant: FilmlyButtonVariant.accent,
+                    loading: _saving,
+                    expanded: true,
                     onTap: _saving ? null : _save,
                   ),
                 ],
@@ -405,34 +402,28 @@ class _ResourceSourceEditorPageState
     );
   }
 
-  Widget _editorCard() {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: FilmlyPalette.card,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: FilmlyPalette.divider),
-        boxShadow: FilmlyPalette.cardShadow,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
-        child: Column(
-          children: [
-            _ResourceField(
-              key: const Key('resource_source_name_input'),
-              label: '名称',
-              controller: _nameCtrl,
-              hint: '例如：我的 NAS',
+  Widget _editorCard(FilmlyThemeTokens t) {
+    return FilmlyCard(
+      radius: 18,
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+      child: Column(
+        children: [
+          _ResourceField(
+            key: const Key('resource_source_name_input'),
+            label: '名称',
+            controller: _nameCtrl,
+            hint: '例如：我的 NAS',
+          ),
+          if (_isWebDav) ...[const SizedBox(height: 14), _protocolField(t)],
+          const SizedBox(height: 14),
+          _ResourceField(
+            key: ValueKey(
+              _isWebDav ? 'webdav_address_input' : 'smb_host_input',
             ),
-            if (_isWebDav) ...[const SizedBox(height: 14), _protocolField()],
-            const SizedBox(height: 14),
-            _ResourceField(
-              key: ValueKey(
-                _isWebDav ? 'webdav_address_input' : 'smb_host_input',
-              ),
-              label: '地址',
-              controller: _endpointCtrl,
-              hint: _isWebDav ? '请输入 IP 或域名' : '请输入 NAS IP 或域名',
-            ),
+            label: '地址',
+            controller: _endpointCtrl,
+            hint: _isWebDav ? '请输入 IP 或域名' : '请输入 NAS IP 或域名',
+          ),
             if (_isWebDav || _isNetwork) ...[
               const SizedBox(height: 14),
               _ResourceField(
@@ -461,7 +452,7 @@ class _ResourceSourceEditorPageState
                         ? Icons.visibility_off_outlined
                         : Icons.visibility_outlined,
                     size: 19,
-                    color: FilmlyPalette.textMuted,
+                    color: t.textMuted,
                   ),
                 ),
               ),
@@ -477,62 +468,54 @@ class _ResourceSourceEditorPageState
             ],
             if (_isNetwork) ...[
               const SizedBox(height: 16),
-              TextButton.icon(
-                onPressed: _smartPaste,
-                icon: const Icon(Icons.content_paste_rounded, size: 18),
-                label: const Text('智能粘贴'),
+              FilmlyButton(
+                label: '智能粘贴',
+                icon: Icons.content_paste_rounded,
+                variant: FilmlyButtonVariant.ghost,
+                height: 36,
+                onTap: _smartPaste,
               ),
             ],
           ],
         ),
-      ),
-    );
+      );
   }
 
-  Widget _protocolField() {
+  Widget _protocolField(FilmlyThemeTokens t) {
     if (PlatformCapabilities.isIOS) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 2, bottom: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 8),
             child: Text(
               '协议',
               style: TextStyle(
-                color: FilmlyPalette.textSecondary,
+                color: t.textSecondary,
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
               ),
             ),
           ),
-          SizedBox(
-            width: double.infinity,
-            child: CupertinoSlidingSegmentedControl<String>(
-              groupValue: _protocol,
-              children: const {
-                'http': Padding(
-                  padding: EdgeInsets.symmetric(vertical: 7),
-                  child: Text('HTTP', style: TextStyle(fontSize: 13.5)),
-                ),
-                'https': Padding(
-                  padding: EdgeInsets.symmetric(vertical: 7),
-                  child: Text('HTTPS', style: TextStyle(fontSize: 13.5)),
-                ),
-              },
-              onValueChanged: (value) {
-                if (value != null) setState(() => _protocol = value);
-              },
-            ),
+          FilmlySegmentedControl<String>(
+            options: const [
+              FilmlySegmentOption(value: 'http', label: 'HTTP'),
+              FilmlySegmentOption(value: 'https', label: 'HTTPS'),
+            ],
+            value: _protocol,
+            onChanged: (value) => setState(() => _protocol = value),
           ),
         ],
       );
     }
     return InputDecorator(
-      decoration: _inputDecoration('协议'),
+      decoration: _inputDecoration(t, '协议'),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _protocol,
           isExpanded: true,
+          dropdownColor: t.surface2,
+          style: TextStyle(color: t.textPrimary, fontSize: 15),
           items: const [
             DropdownMenuItem(value: 'http', child: Text('HTTP')),
             DropdownMenuItem(value: 'https', child: Text('HTTPS')),
@@ -545,21 +528,36 @@ class _ResourceSourceEditorPageState
     );
   }
 
-  InputDecoration _inputDecoration(String label) => InputDecoration(
-    labelText: label,
-    floatingLabelBehavior: FloatingLabelBehavior.always,
-    labelStyle: const TextStyle(
-      color: FilmlyPalette.textSecondary,
-      fontSize: 13,
-    ),
-    filled: true,
-    fillColor: FilmlyPalette.background,
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(13),
-      borderSide: BorderSide.none,
-    ),
-    contentPadding: const EdgeInsets.fromLTRB(14, 19, 14, 12),
-  );
+  InputDecoration _inputDecoration(FilmlyThemeTokens t, String label) =>
+      InputDecoration(
+        labelText: label,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        labelStyle: TextStyle(
+          color: t.textSecondary,
+          fontSize: 13,
+        ),
+        filled: true,
+        fillColor: t.surface2,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(color: t.accent, width: 1.2),
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(14, 19, 14, 12),
+      );
 }
 
 class _PageHeader extends StatelessWidget {
@@ -570,14 +568,14 @@ class _PageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final isMobile = PlatformCapabilities.isMobile;
     return Row(
       children: [
-        FilmlyIconButton(
+        FilmlyCircleButton(
           key: const Key('resource_page_back_button'),
           icon: Icons.chevron_left_rounded,
-          size: isMobile ? 44 : 40,
-          radius: isMobile ? 22 : 13,
+          size: isMobile ? 42 : 40,
           onTap: onBack,
         ),
         Expanded(
@@ -585,14 +583,14 @@ class _PageHeader extends StatelessWidget {
             title,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: FilmlyPalette.textPrimary,
+              color: t.textPrimary,
               fontSize: isMobile ? 22 : 20,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.5,
             ),
           ),
         ),
-        SizedBox(width: isMobile ? 44 : 40),
+        SizedBox(width: isMobile ? 42 : 40),
       ],
     );
   }
@@ -606,33 +604,14 @@ class _SourceSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final result = <Widget>[];
-    for (var index = 0; index < children.length; index++) {
-      if (index > 0) result.add(const Divider(height: 1, indent: 72));
-      result.add(children[index]);
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 9),
-          child: Text(
-            title,
-            style: const TextStyle(
-              color: FilmlyPalette.textMuted,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: FilmlyPalette.card,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: FilmlyPalette.divider),
-            boxShadow: FilmlyPalette.cardShadow,
-          ),
-          child: Column(children: result),
+        FilmlySectionHeader(title: title),
+        FilmlySection(
+          radius: 18,
+          dividerIndent: 72,
+          children: children,
         ),
       ],
     );
@@ -659,6 +638,7 @@ class _SourceOptionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     final active = enabled && onTap != null;
     final tile = InkWell(
       onTap: active ? onTap : null,
@@ -671,10 +651,14 @@ class _SourceOptionTile extends StatelessWidget {
               width: 42,
               height: 42,
               decoration: BoxDecoration(
-                color: const Color(0xFFDCEBFF),
+                color: t.iconPlateBg,
                 borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: t.borderSubtle,
+                  width: FilmlyThemeTokens.borderWidth,
+                ),
               ),
-              child: Icon(icon, color: FilmlyPalette.accent, size: 23),
+              child: Icon(icon, color: t.iconPlateFg, size: 22),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -688,8 +672,8 @@ class _SourceOptionTile extends StatelessWidget {
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: FilmlyPalette.textPrimary,
+                          style: TextStyle(
+                            color: t.textPrimary,
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
                           ),
@@ -697,7 +681,7 @@ class _SourceOptionTile extends StatelessWidget {
                       ),
                       if (badge != null) ...[
                         const SizedBox(width: 8),
-                        _Badge(text: badge!),
+                        FilmlyBadge(label: badge!, accent: true),
                       ],
                     ],
                   ),
@@ -705,8 +689,8 @@ class _SourceOptionTile extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       subtitle!,
-                      style: const TextStyle(
-                        color: FilmlyPalette.textMuted,
+                      style: TextStyle(
+                        color: t.textMuted,
                         fontSize: 12,
                       ),
                     ),
@@ -718,7 +702,7 @@ class _SourceOptionTile extends StatelessWidget {
               active
                   ? Icons.chevron_right_rounded
                   : Icons.lock_outline_rounded,
-              color: FilmlyPalette.textMuted,
+              color: t.textMuted,
               size: 21,
             ),
           ],
@@ -750,56 +734,47 @@ class _ResourceField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.filmly;
     return TextField(
       controller: controller,
       obscureText: obscureText,
       keyboardType: keyboardType,
-      style: const TextStyle(color: FilmlyPalette.textPrimary, fontSize: 15),
+      style: TextStyle(color: t.textPrimary, fontSize: 15),
+      cursorColor: t.accent,
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         floatingLabelBehavior: FloatingLabelBehavior.always,
-        labelStyle: const TextStyle(
-          color: FilmlyPalette.textSecondary,
+        labelStyle: TextStyle(
+          color: t.textSecondary,
           fontSize: 13,
         ),
-        hintStyle: const TextStyle(
-          color: FilmlyPalette.textMuted,
+        hintStyle: TextStyle(
+          color: t.textMuted,
           fontSize: 15,
         ),
         filled: true,
-        fillColor: FilmlyPalette.background,
+        fillColor: t.surface2,
         suffixIcon: suffixIcon,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(13),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(
+            color: t.borderSubtle,
+            width: FilmlyThemeTokens.borderWidth,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(color: t.accent, width: 1.2),
         ),
         contentPadding: const EdgeInsets.fromLTRB(14, 19, 14, 12),
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF0DF),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Color(0xFFE69748),
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-        ),
       ),
     );
   }
