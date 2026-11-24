@@ -1,0 +1,960 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		048C5A8120C595BEC43FB216 /* HomeAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */; };
+		07450FD6B73EE7A209F2B5B4 /* SearchAndSourcesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F398AF508E758C3D13AABD /* SearchAndSourcesViews.swift */; };
+		12BD30611042F872D197B07C /* MobileVLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		15187070934F0D5E6D5DDC79 /* OpenFilmlyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54145CEFF39C93927B8D168B /* OpenFilmlyApp.swift */; };
+		15210CD1ED0E0D2C63A731BB /* FilmlyAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */; };
+		19DA1BDDA8ACDDD01521D450 /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2044FC0BA860AC21A6E6B16 /* OpenFilmlyCore */; };
+		1CB0BBF62A093CC686ACA66A /* OpenFilmlyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54145CEFF39C93927B8D168B /* OpenFilmlyApp.swift */; };
+		1F2E331C75224CE8876A22D6 /* FilmlyThemeTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5689DA109E5D47865FB44C8 /* FilmlyThemeTokens.swift */; };
+		22EAFB3C580443AAE70F68A7 /* MeAndConfigViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */; };
+		245E38BA9D3A51AC78CA4084 /* FilmlyThemeTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5689DA109E5D47865FB44C8 /* FilmlyThemeTokens.swift */; };
+		2D39EA8DE49EF1E759F42835 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B66556160E95A00021BECFA /* AppState.swift */; };
+		2F99D75786E79F2FCC64C23F /* SearchAndSourcesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F398AF508E758C3D13AABD /* SearchAndSourcesViews.swift */; };
+		3155A3AF84F119781B37E351 /* macOSAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FEFF2CD1A3ECCCFE14327502 /* macOSAssets.xcassets */; };
+		39F5E163FC42F99BEC10A5E2 /* FilmlyComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */; };
+		4A6A0B8CD1C676159BBBD7FB /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2E0FD0057535069A2AC74DF /* OpenFilmlyCore */; };
+		545B3C816BEAE6D5BA053F67 /* FilmlyAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */; };
+		6D04664C741E8F12970E1EF0 /* OpenFilmlyAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */; };
+		6D458C74A74470A1F9600098 /* PlayerAndCompanionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */; };
+		788EFB283C3BD1C5C19C87A4 /* VLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		812BABCCF4B106550140BA5E /* NativePlaybackEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */; };
+		880DE1990C5853B9EEE75C4D /* OpenFilmlyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDF7452928B9197658B50715 /* OpenFilmlyUITests.swift */; };
+		88E9B98C40D65B3ED873C7A5 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */; };
+		8DDBD540F00344584B391D03 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */; };
+		9501717236485CEA6515114C /* FilmlyFloatingDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */; };
+		97B71AD8FE4E986DACF0BE0C /* HomeAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */; };
+		9F5C9C487345FD5FC69CCF5B /* PlayerAndCompanionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */; };
+		A2400F952BDD27D638FE6C05 /* iOSAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 187E44C640E79DB0AAB97185 /* iOSAssets.xcassets */; };
+		A34016AC4A8108A14582D9B2 /* OpenFilmlyAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */; };
+		A94FC8EA81D8BB846F75522D /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B66556160E95A00021BECFA /* AppState.swift */; };
+		B203A21A5C2E6F7D2259D970 /* AgentAndIntelligenceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */; };
+		B5790827CA93758F9122DC83 /* AgentAndIntelligenceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */; };
+		B5FAC2AEDB0C21DB8AA11017 /* MeAndConfigViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */; };
+		B8480BC9F2BAC60F5316B28F /* FilmlyFloatingDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */; };
+		E240CB1630D8A70399879AB2 /* MobileVLCKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */; };
+		E44D2DF5BAB36A3A83034FC7 /* VLCKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; };
+		E5AAC5A5B3FFA3CD81E16242 /* NativePlaybackEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */; };
+		F396FD0996A1AD9209F7D0B6 /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 23AE68E3CD0C9581DE034D43 /* OpenFilmlyCore */; };
+		F89B4EB8F0CCC5E2FC589523 /* FilmlyComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */; };
+		F9727A20B5BBB94352BF75C8 /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = B2396782B07F4B99986BB6E8 /* OpenFilmlyCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		2FFC1D504FE8EE845B48FCC5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0C101D729F06DA035FFA72BA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A2F89E50F8A0EAF643841F85;
+			remoteInfo = "OpenFilmly-iOS";
+		};
+		3DB2817BA668F06AB9F3E78E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0C101D729F06DA035FFA72BA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A2F89E50F8A0EAF643841F85;
+			remoteInfo = "OpenFilmly-iOS";
+		};
+		68484DEBF4D7785EBED26CD7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0C101D729F06DA035FFA72BA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EBB95CDB935A45AFB5D2F41B;
+			remoteInfo = "OpenFilmly-macOS";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		8E2DEB5F10B2D31B630C2BB2 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				788EFB283C3BD1C5C19C87A4 /* VLCKit.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F31E1D209F3A020C88BF504D /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				12BD30611042F872D197B07C /* MobileVLCKit.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyAsyncImage.swift; sourceTree = "<group>"; };
+		17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyComponents.swift; sourceTree = "<group>"; };
+		187E44C640E79DB0AAB97185 /* iOSAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = iOSAssets.xcassets; sourceTree = "<group>"; };
+		2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeAndConfigViews.swift; sourceTree = "<group>"; };
+		33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAndIntelligenceViews.swift; sourceTree = "<group>"; };
+		34EB8D06232686E5FA69953B /* OpenFilmlyAppTests-iOS.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = "OpenFilmlyAppTests-iOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerAndCompanionViews.swift; sourceTree = "<group>"; };
+		54145CEFF39C93927B8D168B /* OpenFilmlyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenFilmlyApp.swift; sourceTree = "<group>"; };
+		5AAD86676CAC43F08F7866D7 /* OpenFilmly-macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenFilmly-macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = VLCKit.xcframework; path = ../macos/Pods/VLCKit/VLCKit.xcframework; sourceTree = "<group>"; };
+		793D18E52EA9069B77841242 /* OpenFilmlyAppTests-macOS.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "OpenFilmlyAppTests-macOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		8B66556160E95A00021BECFA /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenFilmlyAppTests.swift; sourceTree = "<group>"; };
+		9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShellView.swift; sourceTree = "<group>"; };
+		A0F398AF508E758C3D13AABD /* SearchAndSourcesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchAndSourcesViews.swift; sourceTree = "<group>"; };
+		A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAndMediaViews.swift; sourceTree = "<group>"; };
+		A5689DA109E5D47865FB44C8 /* FilmlyThemeTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyThemeTokens.swift; sourceTree = "<group>"; };
+		A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackEngines.swift; sourceTree = "<group>"; };
+		B82010707A196F1E89905BB6 /* OpenFilmly-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "OpenFilmly-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		BDF7452928B9197658B50715 /* OpenFilmlyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenFilmlyUITests.swift; sourceTree = "<group>"; };
+		C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = MobileVLCKit.xcframework; path = ../ios/Pods/MobileVLCKit/MobileVLCKit.xcframework; sourceTree = "<group>"; };
+		C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyFloatingDock.swift; sourceTree = "<group>"; };
+		CB32FF530536E7F29AC57DBE /* OpenFilmlyUITests-iOS.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = "OpenFilmlyUITests-iOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		D3B9731F2D833DAAD87C0138 /* native */ = {isa = PBXFileReference; lastKnownFileType = folder; name = native; path = .; sourceTree = SOURCE_ROOT; };
+		FEFF2CD1A3ECCCFE14327502 /* macOSAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = macOSAssets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B8711A7B8F0EE6DBB7B72A2F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F396FD0996A1AD9209F7D0B6 /* OpenFilmlyCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D24D6F59A328983DE8C7F806 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				19DA1BDDA8ACDDD01521D450 /* OpenFilmlyCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2F9D7A69BB84D0E6F6CD10A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F9727A20B5BBB94352BF75C8 /* OpenFilmlyCore in Frameworks */,
+				E240CB1630D8A70399879AB2 /* MobileVLCKit.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ED1AD4F4559C2CB3C186DE73 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4A6A0B8CD1C676159BBBD7FB /* OpenFilmlyCore in Frameworks */,
+				E44D2DF5BAB36A3A83034FC7 /* VLCKit.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0624D1107CCAFD290D98C306 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				187E44C640E79DB0AAB97185 /* iOSAssets.xcassets */,
+				FEFF2CD1A3ECCCFE14327502 /* macOSAssets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		219F4575352A4DF30AD1E319 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B82010707A196F1E89905BB6 /* OpenFilmly-iOS.app */,
+				5AAD86676CAC43F08F7866D7 /* OpenFilmly-macOS.app */,
+				34EB8D06232686E5FA69953B /* OpenFilmlyAppTests-iOS.xctest */,
+				793D18E52EA9069B77841242 /* OpenFilmlyAppTests-macOS.xctest */,
+				CB32FF530536E7F29AC57DBE /* OpenFilmlyUITests-iOS.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		2E559CC7127B1670DBD6C21B /* OpenFilmlyApp */ = {
+			isa = PBXGroup;
+			children = (
+				A1D5F1384887538109CBFDC5 /* App */,
+				79F6D76057695C8F4CCB5BEF /* Design */,
+				D9F95486D0D212771A9BE987 /* Playback */,
+				3D403084FB97D7288A13D35A /* State */,
+				C8903E9168B28BD7283ED128 /* Views */,
+			);
+			name = OpenFilmlyApp;
+			path = Sources/OpenFilmlyApp;
+			sourceTree = "<group>";
+		};
+		3D403084FB97D7288A13D35A /* State */ = {
+			isa = PBXGroup;
+			children = (
+				8B66556160E95A00021BECFA /* AppState.swift */,
+			);
+			path = State;
+			sourceTree = "<group>";
+		};
+		3D82717310E2F5FAFFC143D4 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */,
+				7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		66378F41164F49D2FD40CBF1 /* OpenFilmlyUITests */ = {
+			isa = PBXGroup;
+			children = (
+				BDF7452928B9197658B50715 /* OpenFilmlyUITests.swift */,
+			);
+			name = OpenFilmlyUITests;
+			path = UITests/OpenFilmlyUITests;
+			sourceTree = "<group>";
+		};
+		72E0FEAF75CDE775156E5F21 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				D3B9731F2D833DAAD87C0138 /* native */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		79F6D76057695C8F4CCB5BEF /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */,
+				17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */,
+				C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */,
+				A5689DA109E5D47865FB44C8 /* FilmlyThemeTokens.swift */,
+			);
+			path = Design;
+			sourceTree = "<group>";
+		};
+		91D720A52454DC431C1E639B = {
+			isa = PBXGroup;
+			children = (
+				2E559CC7127B1670DBD6C21B /* OpenFilmlyApp */,
+				C264A8797A678F739C8749D8 /* OpenFilmlyAppTests */,
+				66378F41164F49D2FD40CBF1 /* OpenFilmlyUITests */,
+				72E0FEAF75CDE775156E5F21 /* Packages */,
+				0624D1107CCAFD290D98C306 /* Resources */,
+				3D82717310E2F5FAFFC143D4 /* Frameworks */,
+				219F4575352A4DF30AD1E319 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1D5F1384887538109CBFDC5 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */,
+				54145CEFF39C93927B8D168B /* OpenFilmlyApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		C264A8797A678F739C8749D8 /* OpenFilmlyAppTests */ = {
+			isa = PBXGroup;
+			children = (
+				8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */,
+			);
+			name = OpenFilmlyAppTests;
+			path = Tests/OpenFilmlyAppTests;
+			sourceTree = "<group>";
+		};
+		C8903E9168B28BD7283ED128 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */,
+				A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */,
+				2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */,
+				45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */,
+				A0F398AF508E758C3D13AABD /* SearchAndSourcesViews.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		D9F95486D0D212771A9BE987 /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */,
+			);
+			path = Playback;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		32DADF0C1142FFD10968EB8A /* OpenFilmlyAppTests-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C8AA75F60A08AF0414064834 /* Build configuration list for PBXNativeTarget "OpenFilmlyAppTests-iOS" */;
+			buildPhases = (
+				285367DD3DDE620B67706E7B /* Sources */,
+				B8711A7B8F0EE6DBB7B72A2F /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E2DF7C36B56CB224BE773273 /* PBXTargetDependency */,
+			);
+			name = "OpenFilmlyAppTests-iOS";
+			packageProductDependencies = (
+				23AE68E3CD0C9581DE034D43 /* OpenFilmlyCore */,
+			);
+			productName = "OpenFilmlyAppTests-iOS";
+			productReference = 34EB8D06232686E5FA69953B /* OpenFilmlyAppTests-iOS.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		9C4C854BEF90D6826C68C93D /* OpenFilmlyAppTests-macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F8554FCC0BD9F01D79ADF629 /* Build configuration list for PBXNativeTarget "OpenFilmlyAppTests-macOS" */;
+			buildPhases = (
+				4E56D0637BEB861368220F78 /* Sources */,
+				D24D6F59A328983DE8C7F806 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AE987327A321DF25AEBF2571 /* PBXTargetDependency */,
+			);
+			name = "OpenFilmlyAppTests-macOS";
+			packageProductDependencies = (
+				D2044FC0BA860AC21A6E6B16 /* OpenFilmlyCore */,
+			);
+			productName = "OpenFilmlyAppTests-macOS";
+			productReference = 793D18E52EA9069B77841242 /* OpenFilmlyAppTests-macOS.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A2F89E50F8A0EAF643841F85 /* OpenFilmly-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F49D54ECBA878E9ECEA9DE80 /* Build configuration list for PBXNativeTarget "OpenFilmly-iOS" */;
+			buildPhases = (
+				997CA3C52264E55F1FE81CFB /* Sources */,
+				213863831D221E74FF27D2A4 /* Resources */,
+				D2F9D7A69BB84D0E6F6CD10A /* Frameworks */,
+				F31E1D209F3A020C88BF504D /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "OpenFilmly-iOS";
+			packageProductDependencies = (
+				B2396782B07F4B99986BB6E8 /* OpenFilmlyCore */,
+			);
+			productName = "OpenFilmly-iOS";
+			productReference = B82010707A196F1E89905BB6 /* OpenFilmly-iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D3DB306FA525338D43C97EB0 /* OpenFilmlyUITests-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C9CC4BA17BB49A669656E828 /* Build configuration list for PBXNativeTarget "OpenFilmlyUITests-iOS" */;
+			buildPhases = (
+				ACEA0E3C5B6F30EBE2DEE4EE /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C4B464D07A1EE5FFE7E3E4E1 /* PBXTargetDependency */,
+			);
+			name = "OpenFilmlyUITests-iOS";
+			packageProductDependencies = (
+			);
+			productName = "OpenFilmlyUITests-iOS";
+			productReference = CB32FF530536E7F29AC57DBE /* OpenFilmlyUITests-iOS.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		EBB95CDB935A45AFB5D2F41B /* OpenFilmly-macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DFD680F1B170F0731E966D8F /* Build configuration list for PBXNativeTarget "OpenFilmly-macOS" */;
+			buildPhases = (
+				7A983CE986790B6B1F5CF149 /* Sources */,
+				2286AA060F7D2F9ACCE9452B /* Resources */,
+				ED1AD4F4559C2CB3C186DE73 /* Frameworks */,
+				8E2DEB5F10B2D31B630C2BB2 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "OpenFilmly-macOS";
+			packageProductDependencies = (
+				D2E0FD0057535069A2AC74DF /* OpenFilmlyCore */,
+			);
+			productName = "OpenFilmly-macOS";
+			productReference = 5AAD86676CAC43F08F7866D7 /* OpenFilmly-macOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0C101D729F06DA035FFA72BA /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					32DADF0C1142FFD10968EB8A = {
+						DevelopmentTeam = "";
+					};
+					9C4C854BEF90D6826C68C93D = {
+						DevelopmentTeam = "";
+					};
+					A2F89E50F8A0EAF643841F85 = {
+						DevelopmentTeam = "";
+					};
+					D3DB306FA525338D43C97EB0 = {
+						DevelopmentTeam = "";
+						TestTargetID = A2F89E50F8A0EAF643841F85;
+					};
+					EBB95CDB935A45AFB5D2F41B = {
+						DevelopmentTeam = "";
+					};
+				};
+			};
+			buildConfigurationList = 8C891513E2D63E7E0D8C2456 /* Build configuration list for PBXProject "OpenFilmly" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 91D720A52454DC431C1E639B;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A2E726D22FC5AA9B7B78D603 /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 219F4575352A4DF30AD1E319 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A2F89E50F8A0EAF643841F85 /* OpenFilmly-iOS */,
+				EBB95CDB935A45AFB5D2F41B /* OpenFilmly-macOS */,
+				32DADF0C1142FFD10968EB8A /* OpenFilmlyAppTests-iOS */,
+				9C4C854BEF90D6826C68C93D /* OpenFilmlyAppTests-macOS */,
+				D3DB306FA525338D43C97EB0 /* OpenFilmlyUITests-iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		213863831D221E74FF27D2A4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A2400F952BDD27D638FE6C05 /* iOSAssets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2286AA060F7D2F9ACCE9452B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3155A3AF84F119781B37E351 /* macOSAssets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		285367DD3DDE620B67706E7B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A34016AC4A8108A14582D9B2 /* OpenFilmlyAppTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4E56D0637BEB861368220F78 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6D04664C741E8F12970E1EF0 /* OpenFilmlyAppTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7A983CE986790B6B1F5CF149 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B203A21A5C2E6F7D2259D970 /* AgentAndIntelligenceViews.swift in Sources */,
+				88E9B98C40D65B3ED873C7A5 /* AppShellView.swift in Sources */,
+				2D39EA8DE49EF1E759F42835 /* AppState.swift in Sources */,
+				545B3C816BEAE6D5BA053F67 /* FilmlyAsyncImage.swift in Sources */,
+				39F5E163FC42F99BEC10A5E2 /* FilmlyComponents.swift in Sources */,
+				9501717236485CEA6515114C /* FilmlyFloatingDock.swift in Sources */,
+				1F2E331C75224CE8876A22D6 /* FilmlyThemeTokens.swift in Sources */,
+				048C5A8120C595BEC43FB216 /* HomeAndMediaViews.swift in Sources */,
+				22EAFB3C580443AAE70F68A7 /* MeAndConfigViews.swift in Sources */,
+				812BABCCF4B106550140BA5E /* NativePlaybackEngines.swift in Sources */,
+				15187070934F0D5E6D5DDC79 /* OpenFilmlyApp.swift in Sources */,
+				9F5C9C487345FD5FC69CCF5B /* PlayerAndCompanionViews.swift in Sources */,
+				2F99D75786E79F2FCC64C23F /* SearchAndSourcesViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		997CA3C52264E55F1FE81CFB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B5790827CA93758F9122DC83 /* AgentAndIntelligenceViews.swift in Sources */,
+				8DDBD540F00344584B391D03 /* AppShellView.swift in Sources */,
+				A94FC8EA81D8BB846F75522D /* AppState.swift in Sources */,
+				15210CD1ED0E0D2C63A731BB /* FilmlyAsyncImage.swift in Sources */,
+				F89B4EB8F0CCC5E2FC589523 /* FilmlyComponents.swift in Sources */,
+				B8480BC9F2BAC60F5316B28F /* FilmlyFloatingDock.swift in Sources */,
+				245E38BA9D3A51AC78CA4084 /* FilmlyThemeTokens.swift in Sources */,
+				97B71AD8FE4E986DACF0BE0C /* HomeAndMediaViews.swift in Sources */,
+				B5FAC2AEDB0C21DB8AA11017 /* MeAndConfigViews.swift in Sources */,
+				E5AAC5A5B3FFA3CD81E16242 /* NativePlaybackEngines.swift in Sources */,
+				1CB0BBF62A093CC686ACA66A /* OpenFilmlyApp.swift in Sources */,
+				6D458C74A74470A1F9600098 /* PlayerAndCompanionViews.swift in Sources */,
+				07450FD6B73EE7A209F2B5B4 /* SearchAndSourcesViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ACEA0E3C5B6F30EBE2DEE4EE /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				880DE1990C5853B9EEE75C4D /* OpenFilmlyUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AE987327A321DF25AEBF2571 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EBB95CDB935A45AFB5D2F41B /* OpenFilmly-macOS */;
+			targetProxy = 68484DEBF4D7785EBED26CD7 /* PBXContainerItemProxy */;
+		};
+		C4B464D07A1EE5FFE7E3E4E1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A2F89E50F8A0EAF643841F85 /* OpenFilmly-iOS */;
+			targetProxy = 3DB2817BA668F06AB9F3E78E /* PBXContainerItemProxy */;
+		};
+		E2DF7C36B56CB224BE773273 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A2F89E50F8A0EAF643841F85 /* OpenFilmly-iOS */;
+			targetProxy = 2FFC1D504FE8EE845B48FCC5 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0BF843554D992A06663BAD82 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Debug.entitlements";
+				COMBINE_HIDPI_IMAGES = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../macos/Pods/VLCKit\"",
+				);
+				INFOPLIST_FILE = "Resources/macOS-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.openfilmly.openFilmly;
+				PRODUCT_MODULE_NAME = OpenFilmlyApp;
+				PRODUCT_NAME = "Open Filmly";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		31B4365FD6742FCB8EEC8E0F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Release.entitlements";
+				COMBINE_HIDPI_IMAGES = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../macos/Pods/VLCKit\"",
+				);
+				INFOPLIST_FILE = "Resources/macOS-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.openfilmly.openFilmly;
+				PRODUCT_MODULE_NAME = OpenFilmlyApp;
+				PRODUCT_NAME = "Open Filmly";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		5F8F2B1C3F686C5C77E70B36 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 5;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 2.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = "$(inherited) -lc++";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		93B6BAA72A3C45FDAF84C6F0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyAppTests-iOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyAppTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Open Filmly";
+			};
+			name = Debug;
+		};
+		9469186EA5BC3312DA533213 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 5;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 2.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				OTHER_LDFLAGS = "$(inherited) -lc++";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		9DBCCF2382C5915345BAF80B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyAppTests-iOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyAppTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Open Filmly";
+			};
+			name = Release;
+		};
+		A2872D7251D60D6D20110E98 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyUITests-iOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "OpenFilmly-iOS";
+			};
+			name = Release;
+		};
+		B3467CB132BB266B8F6113F2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyUITests-iOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "OpenFilmly-iOS";
+			};
+			name = Debug;
+		};
+		B39A91B393AF5FBFB6CB4C9B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyAppTests-macOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyAppTests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/Contents/MacOS/Open Filmly";
+			};
+			name = Release;
+		};
+		BF067414352802E98B9A542D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../ios/Pods/MobileVLCKit\"",
+				);
+				INFOPLIST_FILE = "Resources/iOS-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.openfilmly.openFilmly;
+				PRODUCT_MODULE_NAME = OpenFilmlyApp;
+				PRODUCT_NAME = "Open Filmly";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E6655C8AD49A6A82DD9B5304 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../ios/Pods/MobileVLCKit\"",
+				);
+				INFOPLIST_FILE = "Resources/iOS-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.openfilmly.openFilmly;
+				PRODUCT_MODULE_NAME = OpenFilmlyApp;
+				PRODUCT_NAME = "Open Filmly";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F9F4ACACDFE51EE1D1BDE262 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.openfilmly.OpenFilmlyAppTests-macOS";
+				PRODUCT_MODULE_NAME = OpenFilmlyAppTests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/Contents/MacOS/Open Filmly";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		8C891513E2D63E7E0D8C2456 /* Build configuration list for PBXProject "OpenFilmly" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F8F2B1C3F686C5C77E70B36 /* Debug */,
+				9469186EA5BC3312DA533213 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C8AA75F60A08AF0414064834 /* Build configuration list for PBXNativeTarget "OpenFilmlyAppTests-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				93B6BAA72A3C45FDAF84C6F0 /* Debug */,
+				9DBCCF2382C5915345BAF80B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C9CC4BA17BB49A669656E828 /* Build configuration list for PBXNativeTarget "OpenFilmlyUITests-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B3467CB132BB266B8F6113F2 /* Debug */,
+				A2872D7251D60D6D20110E98 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DFD680F1B170F0731E966D8F /* Build configuration list for PBXNativeTarget "OpenFilmly-macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0BF843554D992A06663BAD82 /* Debug */,
+				31B4365FD6742FCB8EEC8E0F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F49D54ECBA878E9ECEA9DE80 /* Build configuration list for PBXNativeTarget "OpenFilmly-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BF067414352802E98B9A542D /* Debug */,
+				E6655C8AD49A6A82DD9B5304 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F8554FCC0BD9F01D79ADF629 /* Build configuration list for PBXNativeTarget "OpenFilmlyAppTests-macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F9F4ACACDFE51EE1D1BDE262 /* Debug */,
+				B39A91B393AF5FBFB6CB4C9B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A2E726D22FC5AA9B7B78D603 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		23AE68E3CD0C9581DE034D43 /* OpenFilmlyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenFilmlyCore;
+		};
+		B2396782B07F4B99986BB6E8 /* OpenFilmlyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenFilmlyCore;
+		};
+		D2044FC0BA860AC21A6E6B16 /* OpenFilmlyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenFilmlyCore;
+		};
+		D2E0FD0057535069A2AC74DF /* OpenFilmlyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenFilmlyCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 0C101D729F06DA035FFA72BA /* Project object */;
+}
