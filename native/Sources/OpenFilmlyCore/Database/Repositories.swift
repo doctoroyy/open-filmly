@@ -603,8 +603,13 @@ public actor PlaybackProgressRepository {
             let key = row.string("key")
             let raw = row.string("value")
             guard key.hasPrefix(Self.keyPrefix),
-                  let data = raw.data(using: .utf8),
-                  let progress = try? decoder.decode(PlaybackProgress.self, from: data) else {
+                  let data = raw.data(using: .utf8) else {
+                continue
+            }
+            let keyMediaId = String(key.dropFirst(Self.keyPrefix.count))
+            let decoded = (try? decoder.decode(PlaybackProgress.self, from: data))
+                ?? PlaybackProgress.decodeCompatible(mediaIdFromKey: keyMediaId, data: data)
+            guard let progress = decoded else {
                 continue
             }
             cache[progress.mediaId] = progress

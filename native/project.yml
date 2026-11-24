@@ -41,7 +41,7 @@ targets:
         product: OpenFilmlyCore
       - framework: ../ios/Pods/MobileVLCKit/MobileVLCKit.xcframework
         embed: true
-        codeSign: false
+        codeSign: true
 
   OpenFilmly-macOS:
     type: application
@@ -68,7 +68,7 @@ targets:
         product: OpenFilmlyCore
       - framework: ../macos/Pods/VLCKit/VLCKit.xcframework
         embed: true
-        codeSign: false
+        codeSign: true
 
   OpenFilmlyAppTests-iOS:
     type: bundle.unit-test

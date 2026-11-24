@@ -269,6 +269,95 @@ public struct PlaybackProgress: Codable, Hashable, Sendable {
         }
         return String(format: "%02d:%02d", minutes, seconds)
     }
+
+    /// 兼容解码新旧版播放进度 JSON（支持缺失 `mediaId` 字段与 Dart 无时区微秒 ISO8601 时间戳）。
+    public static func decodeCompatible(mediaIdFromKey: String, data: Data) -> PlaybackProgress? {
+        guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let rawMediaId = (dict["mediaId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedMediaId = rawMediaId.isEmpty ? mediaIdFromKey : rawMediaId
+        guard !resolvedMediaId.isEmpty,
+              let positionMs = parseIntValue(dict["positionMs"]) else {
+            return nil
+        }
+        let durationMs = parseIntValue(dict["durationMs"]) ?? 0
+        let completed = parseBoolValue(dict["completed"]) ?? false
+        let updatedAt = parseDateValue(dict["updatedAt"]) ?? Date(timeIntervalSince1970: 0)
+        return PlaybackProgress(
+            mediaId: resolvedMediaId,
+            positionMs: positionMs,
+            durationMs: durationMs,
+            updatedAt: updatedAt,
+            completed: completed
+        )
+    }
+
+    private static func parseIntValue(_ raw: Any?) -> Int? {
+        if let num = raw as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            return num.intValue
+        }
+        if let str = raw as? String {
+            return Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
+
+    private static func parseBoolValue(_ raw: Any?) -> Bool? {
+        if let boolVal = raw as? Bool { return boolVal }
+        if let num = raw as? NSNumber { return num.boolValue }
+        if let str = raw as? String {
+            let normalized = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalized == "true" || normalized == "1" { return true }
+            if normalized == "false" || normalized == "0" { return false }
+        }
+        return nil
+    }
+
+    private static func parseDateValue(_ raw: Any?) -> Date? {
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+
+            // 优先匹配带时区的标准 ISO8601（含/不含小数秒）
+            let fractionalIso = ISO8601DateFormatter()
+            fractionalIso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = fractionalIso.date(from: trimmed) { return d }
+
+            let standardIso = ISO8601DateFormatter()
+            standardIso.formatOptions = [.withInternetDateTime]
+            if let d = standardIso.date(from: trimmed) { return d }
+
+            // 兼容 Dart DateTime.toIso8601String() 输出的无时区时间格式
+            let formats = [
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSS",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSS",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS",
+                "yyyy-MM-dd'T'HH:mm:ss.SS",
+                "yyyy-MM-dd'T'HH:mm:ss.S",
+                "yyyy-MM-dd'T'HH:mm:ss",
+            ]
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            for fmt in formats {
+                formatter.dateFormat = fmt
+                if let d = formatter.date(from: trimmed) {
+                    return d
+                }
+            }
+            return nil
+        }
+
+        if let num = raw as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            let val = num.doubleValue
+            let seconds = val > 1_000_000_000_000 ? (val / 1000.0) : val
+            return Date(timeIntervalSince1970: seconds)
+        }
+        return nil
+    }
 }
 
 /// 首页「最近播放 / 继续观看」卡片聚合模型。

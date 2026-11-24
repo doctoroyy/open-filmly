@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		048C5A8120C595BEC43FB216 /* HomeAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */; };
 		07450FD6B73EE7A209F2B5B4 /* SearchAndSourcesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F398AF508E758C3D13AABD /* SearchAndSourcesViews.swift */; };
-		12BD30611042F872D197B07C /* MobileVLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		12BD30611042F872D197B07C /* MobileVLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		15187070934F0D5E6D5DDC79 /* OpenFilmlyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54145CEFF39C93927B8D168B /* OpenFilmlyApp.swift */; };
 		15210CD1ED0E0D2C63A731BB /* FilmlyAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */; };
 		19DA1BDDA8ACDDD01521D450 /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2044FC0BA860AC21A6E6B16 /* OpenFilmlyCore */; };
@@ -25,7 +25,7 @@
 		545B3C816BEAE6D5BA053F67 /* FilmlyAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */; };
 		6D04664C741E8F12970E1EF0 /* OpenFilmlyAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */; };
 		6D458C74A74470A1F9600098 /* PlayerAndCompanionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */; };
-		788EFB283C3BD1C5C19C87A4 /* VLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		788EFB283C3BD1C5C19C87A4 /* VLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		812BABCCF4B106550140BA5E /* NativePlaybackEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */; };
 		880DE1990C5853B9EEE75C4D /* OpenFilmlyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDF7452928B9197658B50715 /* OpenFilmlyUITests.swift */; };
 		88E9B98C40D65B3ED873C7A5 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */; };

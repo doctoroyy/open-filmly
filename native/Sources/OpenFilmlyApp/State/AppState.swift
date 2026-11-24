@@ -166,6 +166,7 @@ public final class AppState {
         do {
             let appDb: AppDatabase
             let intelDb: IntelligenceStore
+            var migrationBanner: String?
             if useInMemoryDatabase {
                 appDb = try await AppDatabase.open(path: ":memory:")
                 intelDb = try await IntelligenceStore.open(path: ":memory:")
@@ -173,6 +174,16 @@ public final class AppState {
                 let dir = Self.applicationSupportDirectory()
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 appDb = try await AppDatabase.open(path: dir.appendingPathComponent("open_filmly.db").path)
+                let migration = try await LegacyDatabaseMigrator.migrateIfNeeded(into: appDb)
+                if migration.migrated {
+                    migrationBanner = "已自动恢复旧版媒体库：\(migration.mediaCount) 部影片、\(migration.episodeCount) 集剧集与播放记录"
+                    if migration.replacedDemoData {
+                        let intelBase = dir.appendingPathComponent("intelligence.db").path
+                        for suffix in ["", "-wal", "-shm"] {
+                            try? FileManager.default.removeItem(atPath: intelBase + suffix)
+                        }
+                    }
+                }
                 intelDb = try await IntelligenceStore.open(path: dir.appendingPathComponent("intelligence.db").path)
             }
 
@@ -203,6 +214,9 @@ public final class AppState {
             }
 
             try await reloadAllData()
+            if let migrationBanner {
+                statusBanner = migrationBanner
+            }
             self.entitlementStore.startObservingTransactions()
             await self.entitlementStore.refresh()
 

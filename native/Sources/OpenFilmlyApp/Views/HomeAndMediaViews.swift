@@ -196,8 +196,8 @@ public struct HomeView: View {
                 onMore()
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(items) { media in
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(Array(items.prefix(24))) { media in
                         Button {
                             appState.pushDestination(.mediaDetail(media.id))
                         } label: {
@@ -274,7 +274,7 @@ public struct HomeView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                LazyHStack(spacing: 14) {
                     ForEach(appState.continueWatching) { item in
                         Button {
                             appState.openPlayer(media: item.media)
