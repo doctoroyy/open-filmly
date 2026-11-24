@@ -1,0 +1,155 @@
+package com.openfilmly.core
+
+import com.openfilmly.core.models.ResourceSource
+import com.openfilmly.core.models.ResourceSourceType
+import com.openfilmly.core.network.EmbyService
+import com.openfilmly.core.network.HttpRequest
+import com.openfilmly.core.network.HttpResponse
+import com.openfilmly.core.network.HttpTransport
+import com.openfilmly.core.network.LocalHttpRangeProxyServer
+import com.openfilmly.core.network.MemoryRangeSource
+import com.openfilmly.core.network.SmbService
+import com.openfilmly.core.network.WebDavService
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
+
+class NetworkSourcesTests {
+
+    @Test
+    fun `webdav parses multi-namespace propfind xml and tests auth header`() = runTest {
+        var capturedAuth = ""
+        val http = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse {
+                capturedAuth = request.headers["Authorization"].orEmpty()
+                val xml = """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <D:multistatus xmlns:D="DAV:">
+                      <D:response>
+                        <D:href>/dav/movies/</D:href>
+                        <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+                      </D:response>
+                      <D:response>
+                        <D:href>/dav/movies/SciFi/</D:href>
+                        <D:propstat><D:prop><D:displayname>SciFi</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+                      </D:response>
+                      <D:response>
+                        <D:href>/dav/movies/Oppenheimer.2023.mkv</D:href>
+                        <D:propstat><D:prop><D:getcontentlength>1048576</D:getcontentlength><D:getcontenttype>video/x-matroska</D:getcontenttype></D:prop></D:propstat>
+                      </D:response>
+                    </D:multistatus>
+                """.trimIndent()
+                return HttpResponse(207, body = xml.encodeToByteArray())
+            }
+        }
+
+        val webdav = WebDavService(http)
+        val source = ResourceSource(
+            id = "dav-1",
+            name = "NAS WebDAV",
+            type = ResourceSourceType.WEBDAV,
+            endpoint = "192.168.31.252",
+            protocolScheme = "http",
+            port = "8080",
+            username = "xiaoyu",
+            password = "secret",
+            path = "dav"
+        )
+
+        assertTrue(webdav.testConnection(source))
+        assertTrue(capturedAuth.startsWith("Basic "))
+
+        val entries = webdav.listDirectory(source, "movies")
+        assertEquals(2, entries.size)
+        assertTrue(entries[0].isDirectory)
+        assertEquals("SciFi", entries[0].name)
+        assertEquals("Oppenheimer.2023.mkv", entries[1].name)
+        assertEquals(1048576L, entries[1].contentLength)
+    }
+
+    @Test
+    fun `emby authenticates and builds playback stream urls`() = runTest {
+        val http = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse {
+                return if (request.url.endsWith("/Users/AuthenticateByName")) {
+                    HttpResponse(
+                        200,
+                        body = """{"AccessToken":"tok-abc","User":{"Id":"usr-42"}}""".encodeToByteArray()
+                    )
+                } else {
+                    HttpResponse(
+                        200,
+                        body = """
+                            {
+                              "Items": [
+                                {
+                                  "Id": "item-99",
+                                  "Name": "银翼杀手2049",
+                                  "Type": "Movie",
+                                  "ProductionYear": 2017,
+                                  "CommunityRating": 8.4,
+                                  "Genres": ["科幻", "惊悚"]
+                                }
+                              ]
+                            }
+                        """.trimIndent().encodeToByteArray()
+                    )
+                }
+            }
+        }
+
+        val emby = EmbyService(http)
+        val source = ResourceSource(
+            id = "emby-1",
+            name = "Emby Home",
+            type = ResourceSourceType.EMBY,
+            endpoint = "http://192.168.31.10:8096",
+            username = "admin",
+            password = "pw"
+        )
+        val session = emby.authenticate(source)
+        val items = emby.fetchLibraryItems(session)
+        assertEquals(1, items.size)
+        assertEquals("银翼杀手2049", items[0].title)
+        assertTrue(items[0].path.contains("api_key=tok-abc"))
+    }
+
+    @Test
+    fun `smb uri builder and local http range proxy server return 206 partial content`() = runTest {
+        val smb = SmbService()
+        val smbSrc = ResourceSource(
+            id = "smb-1",
+            name = "客厅 SMB",
+            type = ResourceSourceType.SMB,
+            endpoint = "192.168.31.252",
+            port = "445",
+            username = "xiaoyu",
+            domain = "WORKGROUP",
+            path = "Movies/4K"
+        )
+        assertEquals(
+            "smb://WORKGROUP;xiaoyu@192.168.31.252:445/Movies/4K/Dune.mkv",
+            smb.buildSmbUri(smbSrc, "Dune.mkv")
+        )
+
+        val proxy = LocalHttpRangeProxyServer()
+        proxy.start()
+        try {
+            val payload = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".encodeToByteArray()
+            val url = proxy.registerSource(MemoryRangeSource(payload, "video/mp4"), "demo-vid")
+
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=10-19")
+            }
+            assertEquals(206, conn.responseCode)
+            assertEquals("bytes 10-19/36", conn.getHeaderField("Content-Range"))
+            assertEquals("ABCDEFGHIJ", conn.inputStream.use { it.readBytes().decodeToString() })
+            conn.disconnect()
+        } finally {
+            proxy.stop()
+        }
+    }
+}
