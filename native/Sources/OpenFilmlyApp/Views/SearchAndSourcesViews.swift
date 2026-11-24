@@ -55,9 +55,14 @@ public struct SearchAndAskView: View {
                     askSection
                 }
             }
+            #if os(iOS)
             .padding(.horizontal, 18)
             .padding(.top, 14)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
         .task(id: input) {
@@ -368,9 +373,14 @@ public struct SourcesView: View {
                     }
                 }
             }
+            #if os(iOS)
             .padding(.horizontal, 18)
             .padding(.top, 14)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
         .sheet(item: $activeSheet) { sheet in

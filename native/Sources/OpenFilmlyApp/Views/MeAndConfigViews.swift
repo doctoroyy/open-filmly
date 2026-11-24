@@ -342,11 +342,18 @@ public struct ConfigView: View {
                     }
                 }
             }
+            #if os(iOS)
             .padding(18)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
         .navigationTitle("系统设置")
+        #endif
         .onAppear {
             tmdbApiKey = appState.config.tmdbApiKey
             tmdbApiBaseUrl = appState.config.tmdbApiBaseUrl
@@ -522,11 +529,18 @@ public struct AiProviderSettingsView: View {
                     }
                 }
             }
+            #if os(iOS)
             .padding(18)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
         .navigationTitle("多模型 AI 配置")
+        #endif
         .onAppear {
             selectProvider(appState.config.effectiveLlmSettings.activeProviderId)
         }
@@ -730,10 +744,16 @@ public struct AiProPaywallView: View {
                 }
                 #endif
             }
+            #if os(iOS)
             .padding(18)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
         .navigationTitle("AI Pro 会员中心")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -742,5 +762,6 @@ public struct AiProPaywallView: View {
                     .accessibilityIdentifier("paywall_close_button")
             }
         }
+        #endif
     }
 }

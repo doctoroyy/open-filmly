@@ -2,6 +2,9 @@ import Foundation
 import OpenFilmlyCore
 import SwiftUI
 import XCTest
+#if os(macOS)
+import AppKit
+#endif
 @testable import OpenFilmlyApp
 
 final class OpenFilmlyAppTests: XCTestCase {
@@ -94,4 +97,108 @@ final class OpenFilmlyAppTests: XCTestCase {
         XCTAssertEqual(vlc.state.rate, 1.25)
         await vlc.stop()
     }
+
+    #if os(macOS)
+    @MainActor
+    func testMacOSDesktopVisualAcceptanceCaptureScreenshots() async throws {
+        let suite = "app.macos.visual.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let entitlement = ProEntitlementStore(userDefaults: defaults, defaultDebugUnlock: true)
+        let appState = AppState(entitlementStore: entitlement, inMemory: true)
+        await appState.bootstrap()
+        await appState.loadDemoLibraryManually()
+        await appState.sendAgentMessage("/audit")
+
+        let outputDir = URL(fileURLWithPath: "/Users/xiaoyu/.gemini/antigravity/brain/ec88c50f-62cc-496e-bae6-b5b8e2e0ecb9")
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        let windowSize = NSSize(width: 1280, height: 820)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: windowSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+
+        let hostingView = NSHostingView(
+            rootView: AppShellView()
+                .environment(appState)
+                .frame(width: windowSize.width, height: windowSize.height)
+        )
+        hostingView.frame = NSRect(origin: .zero, size: windowSize)
+        window.contentView = hostingView
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        @MainActor
+        func settleAndCapture(_ filename: String) async throws {
+            let isDark = appState.resolvedColorScheme != .light
+            window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            for _ in 0..<4 {
+                await Task.yield()
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            hostingView.layoutSubtreeIfNeeded()
+            let bounds = hostingView.bounds
+            guard let rep = hostingView.bitmapImageRepForCachingDisplay(in: bounds) else {
+                XCTFail("无法创建 macOS 窗口位图缓存: \(filename)")
+                return
+            }
+            hostingView.cacheDisplay(in: bounds, to: rep)
+            guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                XCTFail("无法编码 PNG: \(filename)")
+                return
+            }
+            XCTAssertGreaterThan(pngData.count, 5_000, "截图文件过小，疑似空白渲染: \(filename)")
+            try pngData.write(to: outputDir.appendingPathComponent(filename))
+        }
+
+        // 1. 暗夜桌面首页（原版 212pt 侧边栏 + 继续观看 + 收藏/电影/电视剧横滑海报架）
+        await appState.setTheme(.dark)
+        appState.selectMacSidebar(.home)
+        try await settleAndCapture("native_macos_dark_home.png")
+
+        // 2. 暗夜「电影」货架网格页
+        appState.selectMacSidebar(.shelf(.movie))
+        try await settleAndCapture("native_macos_dark_movies.png")
+
+        // 3. 暗夜桌面作品详情页
+        if let firstMovie = appState.allMedia.first {
+            appState.selectMacSidebar(.home)
+            appState.pushDestination(.mediaDetail(firstMovie.id))
+            try await settleAndCapture("native_macos_dark_detail.png")
+        }
+
+        // 4. 暗夜桌面资源源中心
+        appState.selectMacSidebar(.sources)
+        try await settleAndCapture("native_macos_dark_sources.png")
+
+        // 5. 暗夜桌面 Filmly Agent 工作台（含 /audit 体检输出）
+        appState.selectMacSidebar(.agent)
+        try await settleAndCapture("native_macos_dark_agent.png")
+
+        // 6. 暗夜桌面系统设置
+        appState.selectMacSidebar(.settings)
+        try await settleAndCapture("native_macos_dark_config.png")
+
+        // 7. 暗夜桌面 11 家多模型 AI 服务商设置
+        appState.selectMacSidebar(.aiSettings)
+        try await settleAndCapture("native_macos_dark_ai_settings.png")
+
+        // 8. 暗夜桌面 AI Pro 买断权益页
+        appState.selectMacSidebar(.paywall)
+        try await settleAndCapture("native_macos_dark_paywall.png")
+
+        // 9. 暖纸浅色桌面首页（验证浅色侧边栏与陶土红选中态）
+        await appState.setTheme(.light)
+        appState.selectMacSidebar(.home)
+        try await settleAndCapture("native_macos_light_home.png")
+    }
+    #endif
 }

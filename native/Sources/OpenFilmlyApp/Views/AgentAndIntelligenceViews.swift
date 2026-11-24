@@ -33,8 +33,8 @@ public struct AgentWorkbenchView: View {
             }
         }
         .background(t.canvas.ignoresSafeArea())
-        .navigationTitle("Media Agent 工作台")
         #if os(iOS)
+        .navigationTitle("Media Agent 工作台")
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }

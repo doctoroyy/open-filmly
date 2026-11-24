@@ -241,6 +241,19 @@ public final class AppState {
 
     // MARK: - 导航辅助
 
+    public func selectMacSidebar(_ item: MacSidebarItem) {
+        homeNavPath.removeAll()
+        selectedMacItem = item
+        switch item {
+        case .home:
+            selectedShelfFilter = nil
+        case .shelf(let shelf):
+            selectedShelfFilter = shelf
+        default:
+            break
+        }
+    }
+
     public func pushDestination(_ destination: AppDestination) {
         #if os(iOS)
         switch selectedDockTab {
@@ -251,15 +264,32 @@ public final class AppState {
         }
         #else
         switch destination {
-        case .agentWorkbench: selectedMacItem = .agent
-        case .askFilmly: selectedMacItem = .askFilmly
-        case .intelligenceHub: selectedMacItem = .intelligence
-        case .config: selectedMacItem = .settings
-        case .aiSettings: selectedMacItem = .aiSettings
-        case .paywall: selectedMacItem = .paywall
-        case .favorites: selectedMacItem = .favorites
-        case .recentPlayed: selectedMacItem = .recent
-        case .mediaDetail: homeNavPath.append(destination)
+        case .agentWorkbench:
+            homeNavPath.removeAll()
+            selectedMacItem = .agent
+        case .askFilmly:
+            homeNavPath.removeAll()
+            selectedMacItem = .askFilmly
+        case .intelligenceHub:
+            homeNavPath.removeAll()
+            selectedMacItem = .intelligence
+        case .config:
+            homeNavPath.removeAll()
+            selectedMacItem = .settings
+        case .aiSettings:
+            homeNavPath.removeAll()
+            selectedMacItem = .aiSettings
+        case .paywall:
+            homeNavPath.removeAll()
+            selectedMacItem = .paywall
+        case .favorites:
+            homeNavPath.removeAll()
+            selectedMacItem = .favorites
+        case .recentPlayed:
+            homeNavPath.removeAll()
+            selectedMacItem = .recent
+        case .mediaDetail:
+            homeNavPath.append(destination)
         }
         #endif
     }

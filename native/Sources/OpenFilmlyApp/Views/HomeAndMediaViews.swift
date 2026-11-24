@@ -18,6 +18,7 @@ public struct HomeView: View {
                     statusBannerCard(banner)
                 }
 
+                #if os(iOS)
                 if !appState.continueWatching.isEmpty {
                     continueWatchingSection
                 }
@@ -29,10 +30,19 @@ public struct HomeView: View {
                 }
 
                 libraryGridSection
+                #else
+                macDesktopContent
+                #endif
             }
+            #if os(iOS)
             .padding(.horizontal, 18)
             .padding(.top, 12)
             .padding(.bottom, 108)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 28)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
         #if os(iOS)
@@ -41,6 +51,7 @@ public struct HomeView: View {
     }
 
     private var headerBar: some View {
+        #if os(iOS)
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -85,7 +96,151 @@ public struct HomeView: View {
             .accessibilityIdentifier("home_settings_button")
             .accessibilityLabel("系统设置")
         }
+        #else
+        HStack(alignment: .center, spacing: 10) {
+            Text(appState.selectedShelfFilter?.label ?? "首页")
+                .font(.system(size: 22, weight: .bold))
+                .tracking(-0.4)
+                .foregroundStyle(t.textPrimary)
+
+            Spacer()
+
+            macHeaderToolButton(systemName: "magnifyingglass", tooltip: "搜索 (⌘F)") {
+                appState.selectMacSidebar(.search)
+            }
+            macHeaderToolButton(systemName: "arrow.clockwise", tooltip: "刷新媒体库") {
+                Task { try? await appState.reloadAllData() }
+            }
+            macHeaderToolButton(systemName: "plus", tooltip: "添加来源") {
+                appState.selectMacSidebar(.sources)
+            }
+        }
+        #endif
     }
+
+    #if os(macOS)
+    private func macHeaderToolButton(systemName: String, tooltip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundStyle(t.textPrimary)
+                .frame(width: 38, height: 38)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(t.surface1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+    }
+
+    @ViewBuilder
+    private var macDesktopContent: some View {
+        if let shelf = appState.selectedShelfFilter {
+            macShelfGrid(shelf: shelf)
+        } else {
+            if !appState.continueWatching.isEmpty {
+                continueWatchingSection
+            }
+
+            let favorites = appState.favoriteMedia
+            if !favorites.isEmpty {
+                macPosterShelf(
+                    title: "收藏",
+                    items: favorites,
+                    trailingLabel: "全部 \(favorites.count)"
+                ) {
+                    appState.selectMacSidebar(.favorites)
+                }
+            }
+
+            let movies = appState.allMedia.filter { LibraryShelfClassifier.classify($0) == .movie }
+            if !movies.isEmpty {
+                macPosterShelf(
+                    title: "电影",
+                    items: movies,
+                    trailingLabel: "全部 \(movies.count)"
+                ) {
+                    appState.selectMacSidebar(.shelf(.movie))
+                }
+            }
+
+            let tvShows = appState.allMedia.filter { LibraryShelfClassifier.classify($0) == .tv }
+            if !tvShows.isEmpty {
+                macPosterShelf(
+                    title: "电视剧",
+                    items: tvShows,
+                    trailingLabel: "全部 \(tvShows.count)"
+                ) {
+                    appState.selectMacSidebar(.shelf(.tv))
+                }
+            }
+
+            if appState.continueWatching.isEmpty && favorites.isEmpty && movies.isEmpty && tvShows.isEmpty {
+                libraryGridSection
+            } else if !appState.smartCollections.isEmpty {
+                smartCollectionStrip
+            }
+        }
+    }
+
+    private func macPosterShelf(
+        title: String,
+        items: [Media],
+        trailingLabel: String,
+        onMore: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FilmlySectionHeader(title, trailingLabel: trailingLabel) {
+                onMore()
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(items) { media in
+                        Button {
+                            appState.pushDestination(.mediaDetail(media.id))
+                        } label: {
+                            MediaPosterCard(media: media, profile: appState.technicalProfiles[media.id])
+                                .frame(width: 146)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mac_poster_\(media.id)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func macShelfGrid(shelf: LibraryShelf) -> some View {
+        let items = appState.filteredHomeMedia
+        let columns = [GridItem(.adaptive(minimum: 144, maximum: 176), spacing: 18)]
+
+        return VStack(alignment: .leading, spacing: 14) {
+            FilmlySectionHeader(shelf.label, subtitle: "共 \(items.count) 部")
+            if items.isEmpty {
+                FilmlyCard {
+                    FilmlyEmptyState(
+                        icon: "film.stack",
+                        title: "\(shelf.label)分类暂无作品",
+                        message: "前往「来源」添加片源或扫描现有目录。"
+                    )
+                }
+            } else {
+                LazyVGrid(columns: columns, spacing: 20) {
+                    ForEach(items) { media in
+                        Button {
+                            appState.pushDestination(.mediaDetail(media.id))
+                        } label: {
+                            MediaPosterCard(media: media, profile: appState.technicalProfiles[media.id])
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     private func statusBannerCard(_ banner: String) -> some View {
         FilmlyCard(radius: 12, padding: 12, backgroundColor: t.surface2) {
@@ -394,12 +549,20 @@ public struct MediaDetailView: View {
                             technicalSpecCard(profile, path: media.path)
                         }
                     }
+                    #if os(iOS)
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
                     .padding(.bottom, 108)
+                    #else
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+                    .padding(.bottom, 28)
+                    #endif
                 }
                 .background(t.canvas.ignoresSafeArea())
+                #if os(iOS)
                 .navigationTitle(media.title)
+                #endif
                 .task(id: mediaId) {
                     if media.type == .tv {
                         episodes = await appState.fetchEpisodes(showId: mediaId)
@@ -607,11 +770,18 @@ public struct FavoritesAndRecentView: View {
                     }
                 }
             }
+            #if os(iOS)
             .padding(18)
             .padding(.bottom, 96)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
         .navigationTitle(showFavoritesOnly ? "我的收藏" : "最近播放")
+        #endif
     }
 
     private func mediaRowCard(media: Media, subtitle: String) -> some View {
