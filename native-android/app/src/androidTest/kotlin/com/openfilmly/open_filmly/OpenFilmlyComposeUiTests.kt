@@ -51,11 +51,11 @@ class OpenFilmlyComposeUiTests {
 
         ActivityScenario.launch<MainActivity>(launchIntent).use {
             // 1. 暗夜首页（CinemaDark）
-            waitForTag("hero_detail_btn")
+            waitForTag("media_card_first")
             captureScreen("native_android_dark_home.png")
 
             // 2. 作品详情页
-            tapTag("hero_detail_btn")
+            tapTag("media_card_first")
             waitForTag("detail_back_btn")
             captureScreen("native_android_dark_detail.png")
             tapTag("detail_back_btn")
@@ -133,7 +133,7 @@ class OpenFilmlyComposeUiTests {
 
             waitForTag("dock_home")
             tapTag("dock_home")
-            waitForTag("hero_detail_btn")
+            waitForTag("media_card_first")
             captureScreen("native_android_light_home.png")
         }
     }

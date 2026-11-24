@@ -23,6 +23,7 @@
 		39F5E163FC42F99BEC10A5E2 /* FilmlyComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */; };
 		4A6A0B8CD1C676159BBBD7FB /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2E0FD0057535069A2AC74DF /* OpenFilmlyCore */; };
 		545B3C816BEAE6D5BA053F67 /* FilmlyAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 148D582CFD5BE04FDCE79025 /* FilmlyAsyncImage.swift */; };
+		552AA877E0087C8755569AFB /* AppState+MediaActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89C1779CD87604134BD512AE /* AppState+MediaActions.swift */; };
 		6D04664C741E8F12970E1EF0 /* OpenFilmlyAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */; };
 		6D458C74A74470A1F9600098 /* PlayerAndCompanionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45DB65A7B9F228B7F98A1222 /* PlayerAndCompanionViews.swift */; };
 		788EFB283C3BD1C5C19C87A4 /* VLCKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -40,6 +41,7 @@
 		B5790827CA93758F9122DC83 /* AgentAndIntelligenceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */; };
 		B5FAC2AEDB0C21DB8AA11017 /* MeAndConfigViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */; };
 		B8480BC9F2BAC60F5316B28F /* FilmlyFloatingDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */; };
+		CD8C2DA246F173D261E58DA1 /* AppState+MediaActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89C1779CD87604134BD512AE /* AppState+MediaActions.swift */; };
 		E240CB1630D8A70399879AB2 /* MobileVLCKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */; };
 		E44D2DF5BAB36A3A83034FC7 /* VLCKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */; };
 		E5AAC5A5B3FFA3CD81E16242 /* NativePlaybackEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */; };
@@ -109,6 +111,7 @@
 		5AAD86676CAC43F08F7866D7 /* OpenFilmly-macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenFilmly-macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = VLCKit.xcframework; path = ../macos/Pods/VLCKit/VLCKit.xcframework; sourceTree = "<group>"; };
 		793D18E52EA9069B77841242 /* OpenFilmlyAppTests-macOS.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "OpenFilmlyAppTests-macOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		89C1779CD87604134BD512AE /* AppState+MediaActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+MediaActions.swift"; sourceTree = "<group>"; };
 		8B66556160E95A00021BECFA /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		8FFF212ABB097A1ADB3CF3AA /* OpenFilmlyAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenFilmlyAppTests.swift; sourceTree = "<group>"; };
 		9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShellView.swift; sourceTree = "<group>"; };
@@ -201,6 +204,7 @@
 			isa = PBXGroup;
 			children = (
 				8B66556160E95A00021BECFA /* AppState.swift */,
+				89C1779CD87604134BD512AE /* AppState+MediaActions.swift */,
 			);
 			path = State;
 			sourceTree = "<group>";
@@ -491,6 +495,7 @@
 			files = (
 				B203A21A5C2E6F7D2259D970 /* AgentAndIntelligenceViews.swift in Sources */,
 				88E9B98C40D65B3ED873C7A5 /* AppShellView.swift in Sources */,
+				552AA877E0087C8755569AFB /* AppState+MediaActions.swift in Sources */,
 				2D39EA8DE49EF1E759F42835 /* AppState.swift in Sources */,
 				545B3C816BEAE6D5BA053F67 /* FilmlyAsyncImage.swift in Sources */,
 				39F5E163FC42F99BEC10A5E2 /* FilmlyComponents.swift in Sources */,
@@ -511,6 +516,7 @@
 			files = (
 				B5790827CA93758F9122DC83 /* AgentAndIntelligenceViews.swift in Sources */,
 				8DDBD540F00344584B391D03 /* AppShellView.swift in Sources */,
+				CD8C2DA246F173D261E58DA1 /* AppState+MediaActions.swift in Sources */,
 				A94FC8EA81D8BB846F75522D /* AppState.swift in Sources */,
 				15210CD1ED0E0D2C63A731BB /* FilmlyAsyncImage.swift in Sources */,
 				F89B4EB8F0CCC5E2FC589523 /* FilmlyComponents.swift in Sources */,
@@ -666,6 +672,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -745,6 +752,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -763,6 +771,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -781,6 +790,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -800,6 +810,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -858,6 +869,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

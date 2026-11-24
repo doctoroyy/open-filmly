@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,12 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FolderCopy
-import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -39,22 +39,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 底部胶囊悬浮导航坞站目标枚举（彻底替代原生 Android BottomNavigationBar）。
+ * 底部胶囊悬浮导航目标（1:1 对齐 Flutter / iOS：媒体库、资源、搜索、我的）。
  */
 enum class FilmlyDockTab(
     val id: String,
     val label: String,
     val icon: ImageVector
 ) {
-    HOME("home", "首页", Icons.Rounded.Home),
-    SOURCES("sources", "资源库", Icons.Rounded.FolderCopy),
-    SEARCH("search", "检索", Icons.Rounded.Search),
+    HOME("home", "媒体库", Icons.Rounded.PlayCircle),
+    SOURCES("sources", "资源", Icons.Rounded.Folder),
+    SEARCH("search", "搜索", Icons.Rounded.Search),
     ME("me", "我的", Icons.Rounded.Person)
 }
 
 /**
- * 定制悬浮胶囊导航坞站（Floating Capsule Dock）。
- * 支持 cinemaDark（深空黑曜石）与 editorialLight（浓缩咖啡黑金高亮）。
+ * 定制悬浮胶囊导航坞站（Floating Capsule Dock，62dp 高，31dp 圆角）。
  */
 @Composable
 fun FilmlyFloatingDock(
@@ -67,68 +66,66 @@ fun FilmlyFloatingDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
                 .shadow(
                     elevation = 18.dp,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(31.dp),
                     ambientColor = Color.Black.copy(alpha = 0.45f),
                     spotColor = Color.Black.copy(alpha = 0.45f)
                 )
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(31.dp))
                 .background(c.dockBackground)
-                .border(1.dp, c.dockBorder, RoundedCornerShape(999.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .border(0.8.dp, c.dockBorder, RoundedCornerShape(31.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp)
                 .semantics { testTag = "floating_dock" },
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilmlyDockTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
-                val bgColor by animateColorAsState(
-                    targetValue = if (selected) c.accent else Color.Transparent,
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) c.accent.copy(alpha = 0.18f) else Color.Transparent,
                     label = "dockBg"
                 )
-                val contentColor by animateColorAsState(
-                    targetValue = if (selected) c.onAccent else c.dockInactiveInk,
+                val fgColor by animateColorAsState(
+                    targetValue = if (selected) c.accent else c.dockInactiveInk,
                     label = "dockFg"
                 )
 
-                Row(
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgColor)
+                        .weight(1f)
+                        .clip(RoundedCornerShape(25.dp))
+                        .background(pillBg)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { onSelectTab(tab) }
-                        .padding(
-                            horizontal = if (selected) 16.dp else 13.dp,
-                            vertical = 9.dp
-                        )
-                        .height(22.dp)
+                        .padding(vertical = 5.dp)
                         .semantics { testTag = "dock_${tab.id}" },
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
-                        tint = contentColor,
-                        modifier = Modifier.size(18.dp)
+                        tint = fgColor,
+                        modifier = Modifier.size(19.dp)
                     )
-                    if (selected) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = tab.label,
-                            color = contentColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        color = fgColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
         }

@@ -15,10 +15,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 本地 HTTP/1.1 Range 流媒体代理服务器。
+ * 本地 HTTP/1.1 Range 流媒体代理服务器（固定 512 KB 分块流式写出，绝不整片读入内存）。
  * 支持向 ExoPlayer 与 LibVLC 提供稳定的 `206 Partial Content` 字节范围拖动与加密源转码代理。
  */
 class LocalHttpRangeProxyServer {
+    companion object {
+        const val STREAM_CHUNK_SIZE = 524_288L // 512 KB
+    }
+
     private val sources = ConcurrentHashMap<String, RangeSource>()
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
@@ -67,92 +71,105 @@ class LocalHttpRangeProxyServer {
     }
 
     private suspend fun handleClient(socket: Socket) {
-        socket.use { conn ->
-            conn.soTimeout = 10_000
-            val input = BufferedInputStream(conn.getInputStream())
-            val headerBlock = readHeaders(input)
-            if (headerBlock.isEmpty()) return
+        runCatching {
+            socket.use { conn ->
+                conn.soTimeout = 15_000
+                val input = BufferedInputStream(conn.getInputStream())
+                val headerBlock = readHeaders(input)
+                if (headerBlock.isEmpty()) return
 
-            val lines = headerBlock.split("\r\n")
-            val requestLine = lines.firstOrNull().orEmpty().split(" ")
-            if (requestLine.size < 2) {
-                writeSimpleResponse(conn.getOutputStream(), 400, "Bad Request")
-                return
-            }
-
-            val method = requestLine[0].uppercase()
-            val path = requestLine[1].substringBefore('?')
-            if (!path.startsWith("/stream/")) {
-                writeSimpleResponse(conn.getOutputStream(), 404, "Not Found")
-                return
-            }
-
-            val token = path.removePrefix("/stream/")
-            val source = sources[token]
-            if (source == null) {
-                writeSimpleResponse(conn.getOutputStream(), 404, "Stream Not Found")
-                return
-            }
-
-            val headers = linkedMapOf<String, String>()
-            lines.drop(1).forEach { line ->
-                val idx = line.indexOf(':')
-                if (idx > 0) {
-                    headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                val lines = headerBlock.split("\r\n")
+                val requestLine = lines.firstOrNull().orEmpty().split(" ")
+                if (requestLine.size < 2) {
+                    writeSimpleResponse(conn.getOutputStream(), 400, "Bad Request")
+                    return
                 }
-            }
 
-            val totalLength = source.contentLength
-            val rangeHeader = headers["range"]
-            val out = conn.getOutputStream()
+                val method = requestLine[0].uppercase()
+                val path = requestLine[1].substringBefore('?')
+                if (!path.startsWith("/stream/")) {
+                    writeSimpleResponse(conn.getOutputStream(), 404, "Not Found")
+                    return
+                }
 
-            if (rangeHeader != null && totalLength > 0L) {
-                val parsed = parseByteRange(rangeHeader, totalLength)
-                if (parsed == null) {
+                val token = path.removePrefix("/stream/")
+                val source = sources[token]
+                if (source == null) {
+                    writeSimpleResponse(conn.getOutputStream(), 404, "Stream Not Found")
+                    return
+                }
+
+                val headers = linkedMapOf<String, String>()
+                lines.drop(1).forEach { line ->
+                    val idx = line.indexOf(':')
+                    if (idx > 0) {
+                        headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                    }
+                }
+
+                val totalLength = source.contentLength
+                val rangeHeader = headers["range"]
+                val out = conn.getOutputStream()
+
+                if (rangeHeader != null && totalLength > 0L) {
+                    val parsed = parseByteRange(rangeHeader, totalLength)
+                    if (parsed == null) {
+                        val headerText = buildString {
+                            append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                            append("Content-Range: bytes */$totalLength\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(headerText.toByteArray())
+                        out.flush()
+                        return
+                    }
+                    val (start, end) = parsed
+                    val chunkLength = end - start + 1
                     val headerText = buildString {
-                        append("HTTP/1.1 416 Range Not Satisfiable\r\n")
-                        append("Content-Range: bytes */$totalLength\r\n")
+                        append("HTTP/1.1 206 Partial Content\r\n")
+                        append("Content-Type: ${source.contentType}\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Content-Range: bytes $start-$end/$totalLength\r\n")
+                        append("Content-Length: $chunkLength\r\n")
                         append("Connection: close\r\n\r\n")
                     }
                     out.write(headerText.toByteArray())
                     out.flush()
-                    return
-                }
-                val (start, end) = parsed
-                val chunkLength = end - start + 1
-                val payload = if (method == "HEAD") ByteArray(0) else source.readRange(start, end)
-                val headerText = buildString {
-                    append("HTTP/1.1 206 Partial Content\r\n")
-                    append("Content-Type: ${source.contentType}\r\n")
-                    append("Accept-Ranges: bytes\r\n")
-                    append("Content-Range: bytes $start-$end/$totalLength\r\n")
-                    append("Content-Length: $chunkLength\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                out.write(headerText.toByteArray())
-                if (method != "HEAD" && payload.isNotEmpty()) {
-                    out.write(payload)
-                }
-                out.flush()
-            } else {
-                val payload = if (method == "HEAD" || totalLength <= 0L) {
-                    ByteArray(0)
+                    if (method != "HEAD") {
+                        streamRangeInChunks(source, start, end, out)
+                    }
                 } else {
-                    source.readRange(0L, totalLength - 1)
+                    val headerText = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: ${source.contentType}\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Content-Length: $totalLength\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(headerText.toByteArray())
+                    out.flush()
+                    if (method != "HEAD" && totalLength > 0L) {
+                        streamRangeInChunks(source, 0L, totalLength - 1, out)
+                    }
                 }
-                val headerText = buildString {
-                    append("HTTP/1.1 200 OK\r\n")
-                    append("Content-Type: ${source.contentType}\r\n")
-                    append("Accept-Ranges: bytes\r\n")
-                    append("Content-Length: $totalLength\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                out.write(headerText.toByteArray())
-                if (method != "HEAD" && payload.isNotEmpty()) {
-                    out.write(payload)
-                }
-                out.flush()
             }
+        }
+    }
+
+    private suspend fun streamRangeInChunks(
+        source: RangeSource,
+        start: Long,
+        end: Long,
+        out: OutputStream
+    ) {
+        var cursor = start
+        while (cursor <= end) {
+            val chunkEnd = minOf(end, cursor + STREAM_CHUNK_SIZE - 1L)
+            val data = source.readRange(cursor, chunkEnd)
+            if (data.isEmpty()) break
+            out.write(data)
+            out.flush()
+            cursor += data.size.toLong()
         }
     }
 
@@ -167,7 +184,6 @@ class LocalHttpRangeProxyServer {
         val endStr = spec.substring(dashIndex + 1).trim()
 
         return if (startStr.isEmpty()) {
-            // bytes=-N 表示最后 N 个字节
             val suffix = endStr.toLongOrNull() ?: return null
             if (suffix <= 0L) return null
             val start = maxOf(0L, totalLength - suffix)
@@ -200,15 +216,14 @@ class LocalHttpRangeProxyServer {
             ) {
                 break
             }
-            if (size > 16_384) break
         }
         return buffer.toByteArray().decodeToString()
     }
 
-    private fun writeSimpleResponse(out: OutputStream, code: Int, message: String) {
-        val body = message.toByteArray()
-        val header = "HTTP/1.1 $code $message\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
-        out.write(header.toByteArray())
+    private fun writeSimpleResponse(out: OutputStream, status: Int, text: String) {
+        val body = text.encodeToByteArray()
+        val raw = "HTTP/1.1 $status $text\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        out.write(raw.toByteArray())
         out.write(body)
         out.flush()
     }

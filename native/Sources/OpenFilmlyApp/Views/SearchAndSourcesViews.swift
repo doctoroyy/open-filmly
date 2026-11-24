@@ -1,525 +1,631 @@
 import OpenFilmlyCore
 import SwiftUI
 
-// MARK: - 搜索与 Ask Filmly 语义问答
+// MARK: - 搜索页与快速探索 / Ask Filmly（1:1 对齐 search_page.dart）
 
 public struct SearchAndAskView: View {
-    public enum Mode: String, CaseIterable, Identifiable {
-        case keyword = "search"
-        case askAi = "ask"
-        public var id: String { rawValue }
-        public var label: String {
-            switch self {
-            case .keyword: return "片库快搜"
-            case .askAi: return "Ask Filmly 语义"
-            }
-        }
-    }
-
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
-    @State private var mode: Mode
-    @State private var input: String = ""
-    @State private var keywordResults: [Media] = []
+    @State private var showAskInline = false
+    @State private var askInput: String = ""
     @State private var askResult: AskFilmlyResult?
-    @State private var isQuerying = false
+    @State private var isAsking = false
 
-    public init(initialMode: Mode = .keyword) {
-        self._mode = State(initialValue: initialMode)
+    public init() {}
+
+    private var trimmedQuery: String {
+        appState.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredMedia: [Media] {
+        guard !trimmedQuery.isEmpty else { return [] }
+        let q = trimmedQuery.lowercased()
+        return appState.allMedia.filter {
+            $0.title.lowercased().contains(q)
+                || ($0.overview?.lowercased().contains(q) ?? false)
+                || $0.genres.contains { $0.lowercased().contains(q) }
+                || $0.year.contains(q)
+        }
     }
 
     public var body: some View {
+        @Bindable var state = appState
+
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(mode == .keyword ? "全局检索" : "Ask Filmly")
-                        .font(.system(size: 24, weight: .bold))
+                Text("搜索")
+                    .font(.system(size: 30, weight: .bold))
+                    .tracking(-0.6)
+                    .foregroundStyle(t.textPrimary)
+
+                // 搜索框保留 search_input_field 标识
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(t.textMuted)
+                    TextField("搜索电影、剧集、台词或年份…", text: $state.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
                         .foregroundStyle(t.textPrimary)
-                    Text(mode == .keyword ? "FTS5 全文毫秒直查片名、年份、简介" : "结合字幕台词向量索引进行可引用溯源问答")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(t.textSecondary)
-                }
-
-                FilmlySegmentedControl(
-                    options: Mode.allCases,
-                    selection: $mode,
-                    idPrefix: "search_mode_picker"
-                ) { $0.label }
-
-                searchInputBox
-
-                if mode == .keyword {
-                    keywordSection
-                } else {
-                    askSection
-                }
-            }
-            #if os(iOS)
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 108)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            #endif
-        }
-        .background(t.canvas.ignoresSafeArea())
-        .task(id: input) {
-            await runKeywordLookup()
-        }
-    }
-
-    private var searchInputBox: some View {
-        FilmlyCard(radius: 14, padding: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: mode == .keyword ? "magnifyingglass" : "sparkles")
-                    .foregroundStyle(t.accent)
-                TextField(
-                    mode == .keyword ? "输入片名、导演、年份或简介…" : "提问：比如「谁控制香料」「记忆分离是什么剧情」",
-                    text: $input
-                )
-                .textFieldStyle(.plain)
-                .foregroundStyle(t.textPrimary)
-                .accessibilityIdentifier("search_input_field")
-                .onSubmit {
-                    if mode == .askAi {
-                        Task { await runAskQuery() }
-                    }
-                }
-                if !input.isEmpty {
-                    Button {
-                        input = ""
-                        askResult = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(t.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if mode == .askAi {
-                    FilmlyButton(isQuerying ? "检索中" : "提问", variant: .accent) {
-                        Task { await runAskQuery() }
-                    }
-                    .accessibilityIdentifier("ask_submit_button")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var keywordSection: some View {
-        let items = input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? appState.allMedia
-            : keywordResults
-        if items.isEmpty {
-            FilmlyCard {
-                FilmlyEmptyState(
-                    icon: "magnifyingglass",
-                    title: "没有找到相关作品",
-                    message: "尝试切换顶部「Ask Filmly 语义」通过模糊台词回忆查找影片。"
-                )
-            }
-        } else {
-            LazyVStack(spacing: 10) {
-                ForEach(items) { media in
-                    Button {
-                        appState.pushDestination(.mediaDetail(media.id))
-                    } label: {
-                        FilmlyCard(radius: 14, padding: 12) {
-                            HStack(spacing: 12) {
-                                FilmlyPosterImage(media: media, cornerRadius: 9)
-                                    .frame(width: 48, height: 72)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(media.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(t.textPrimary)
-                                    Text([media.year, LibraryShelfClassifier.classify(media).label, media.genres.joined(separator: "/")]
-                                        .filter { !$0.isEmpty }
-                                        .joined(separator: " · "))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textMuted)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var askSection: some View {
-        if !appState.entitlementStore.isEntitled {
-            FilmlyCard {
-                FilmlyEmptyState(
-                    icon: "lock.fill",
-                    title: "Ask Filmly 为 AI Pro 专属能力",
-                    message: "一次买断即可解锁全库字幕向量检索、台词精准时间戳跳转与跨语言问答。",
-                    actionTitle: "解锁 Open Filmly AI Pro"
-                ) {
-                    appState.pushDestination(.paywall)
-                }
-            }
-        } else {
-            if let askResult {
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            FilmlyBadge(askResult.usedRemoteLlm ? "大模型综合回答" : "本地语义直查", tone: .accent)
-                            Spacer()
-                            FilmlyBadge("\(askResult.citations.count) 条出处")
-                        }
-                        Text(askResult.answer)
-                            .font(.system(size: 14.5))
-                            .lineSpacing(4)
-                            .foregroundStyle(t.textPrimary)
-                    }
-                }
-
-                if !askResult.citations.isEmpty {
-                    FilmlySectionHeader("可跳转时间戳引用")
-                    ForEach(askResult.citations) { cit in
+                        .accessibilityIdentifier("search_input_field")
+                    if !state.searchQuery.isEmpty {
                         Button {
-                            if let media = appState.allMedia.first(where: { $0.id == cit.mediaId }) {
-                                appState.openPlayer(media: media, offsetMs: cit.timestampMs)
-                            }
+                            state.searchQuery = ""
                         } label: {
-                            FilmlyCard(radius: 14, padding: 12) {
-                                HStack(spacing: 12) {
-                                    FilmlyIconPlate(systemName: "quote.opening", emphasized: true, size: 34)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack {
-                                            Text(cit.title)
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .foregroundStyle(t.textPrimary)
-                                            if let ts = cit.timestampMs {
-                                                FilmlyBadge(PlaybackProgress.formatClock(milliseconds: ts), tone: .gold)
-                                            }
-                                        }
-                                        Text(cit.excerpt)
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(t.textSecondary)
-                                            .lineLimit(2)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(t.accent)
-                                }
-                            }
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(t.textMuted)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-            } else {
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("试试这些问法")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(t.textPrimary)
-                        ForEach(["谁控制香料谁就控制宇宙", "记忆分离手术", "2024 高分科幻"], id: \.self) { sample in
-                            Button {
-                                input = sample
-                                Task { await runAskQuery() }
-                            } label: {
-                                HStack {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(t.accent)
-                                    Text(sample)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(t.textSecondary)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.right")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(t.textMuted)
-                                }
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                            }
-                            .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(t.surface1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+                )
+
+                // 快速探索 + 「问 Filmly」胶囊条
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        FilmlyChip("电影", systemImage: "film") {
+                            appState.pushDestination(.shelfGrid(.movie))
                         }
+                        FilmlyChip("电视剧", systemImage: "tv") {
+                            appState.pushDestination(.shelfGrid(.tv))
+                        }
+                        FilmlyChip("动漫", systemImage: "sparkles.tv") {
+                            appState.pushDestination(.shelfGrid(.anime))
+                        }
+                        FilmlyChip("纪录片", systemImage: "globe.asia.australia") {
+                            appState.pushDestination(.shelfGrid(.documentary))
+                        }
+                        FilmlyChip("问 Filmly", systemImage: "sparkles", selected: showAskInline) {
+                            showAskInline.toggle()
+                            if showAskInline && askInput.isEmpty {
+                                askInput = trimmedQuery.isEmpty ? "谁控制香料" : trimmedQuery
+                            }
+                        }
+                        .accessibilityIdentifier("search_mode_picker_ask")
+                    }
+                }
+
+                if showAskInline {
+                    askInlineCard
+                }
+
+                if trimmedQuery.isEmpty {
+                    recentAddedSection
+                } else {
+                    searchResultsSection
+                }
+            }
+            #if os(iOS)
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 106)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.top, 22)
+            .padding(.bottom, 32)
+            #endif
+        }
+        .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    private var askInlineCard: some View {
+        FilmlyCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    FilmlyIconPlate(systemName: "sparkles", emphasized: true, size: 30)
+                    Text("问 Filmly · 语义剧情与台词检索")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(t.textPrimary)
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    TextField("描述一段记忆中的画面或台词…", text: $askInput)
+                        .textFieldStyle(.plain)
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
+                        .foregroundStyle(t.textPrimary)
+
+                    FilmlyButton(isAsking ? "检索中" : "提问", variant: .accent) {
+                        let q = askInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !q.isEmpty else { return }
+                        Task {
+                            isAsking = true
+                            defer { isAsking = false }
+                            askResult = await appState.askFilmly(query: q)
+                        }
+                    }
+                    .accessibilityIdentifier("ask_submit_button")
+                }
+
+                if let askResult {
+                    Text(askResult.answer)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(t.textSecondary)
+
+                    ForEach(askResult.citations) { cit in
+                        Button {
+                            appState.pushDestination(.mediaDetail(cit.mediaId))
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(PlaybackProgress.formatClock(milliseconds: cit.timestampMs ?? 0))
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(t.accent)
+                                Text(cit.excerpt)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(t.textPrimary)
+                                    .lineLimit(2)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(t.textMuted)
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(t.surface2))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
     }
 
-    private func runKeywordLookup() async {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let mediaRepo = appState.mediaRepo else {
-            keywordResults = []
-            return
+    private var recentAddedSection: some View {
+        let recentItems = Array(appState.allMedia.prefix(9))
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("最近入库")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(t.textPrimary)
+
+            if recentItems.isEmpty {
+                FilmlyEmptyState(
+                    icon: "magnifyingglass",
+                    title: "片库尚无作品",
+                    message: "先在「资源」挂载 SMB、WebDAV 或本地目录吧。"
+                )
+            } else {
+                #if os(macOS)
+                let cols = [GridItem(.adaptive(minimum: 140, maximum: 168), spacing: 16)]
+                #else
+                let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+                #endif
+                LazyVGrid(columns: cols, spacing: 16) {
+                    ForEach(recentItems) { media in
+                        MediaPosterCard(media: media, identifierPrefix: "search_recent_")
+                    }
+                }
+            }
         }
-        keywordResults = (try? await mediaRepo.searchMedia(query: trimmed, limit: 40)) ?? []
     }
 
-    private func runAskQuery() async {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isQuerying = true
-        defer { isQuerying = false }
-        askResult = await appState.askFilmly(query: trimmed)
+    private var searchResultsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("匹配结果（\(filteredMedia.count)）")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(t.textMuted)
+
+            if filteredMedia.isEmpty {
+                FilmlyEmptyState(
+                    icon: "magnifyingglass",
+                    title: "未找到“\(trimmedQuery)”",
+                    message: "试试切换为「问 Filmly」通过台词与情节找片。"
+                )
+            } else {
+                FilmlySection {
+                    ForEach(filteredMedia.indices, id: \.self) { idx in
+                        let media = filteredMedia[idx]
+                        Button {
+                            appState.pushDestination(.mediaDetail(media.id))
+                        } label: {
+                            HStack(spacing: 12) {
+                                FilmlyPosterImage(
+                                    media: media,
+                                    cornerRadius: 8,
+                                    tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
+                                )
+                                .frame(width: 44, height: 64)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(media.title)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(t.textPrimary)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        FilmlyBadge(LibraryShelfClassifier.classify(media).label, tone: .neutral)
+                                        if !media.year.isEmpty {
+                                            Text(media.year)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(t.textMuted)
+                                        }
+                                        if let rating = media.rating, !rating.isEmpty, rating != "0.0" {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "star.fill")
+                                                    .font(.system(size: 9))
+                                                    .foregroundStyle(t.ratingGold)
+                                                Text(rating)
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .foregroundStyle(t.textSecondary)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer()
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(t.textMuted)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx < filteredMedia.count - 1 {
+                            Divider().overlay(t.divider).padding(.leading, 70)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-// MARK: - 资源中心（本地目录 / SMB / WebDAV / Emby + 刮削同步）
+// MARK: - 独立「问 Filmly」工作页（macOS 侧边栏直达）
 
-public struct SourcesView: View {
+public struct AskFilmlyView: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
-    @State private var activeSheet: SourceSheet?
-    @State private var feedbackMessage: String?
-
-    public enum SourceSheet: String, Identifiable {
-        case local, smb, webdav, emby
-        public var id: String { rawValue }
-    }
+    @State private var query = ""
+    @State private var result: AskFilmlyResult?
+    @State private var isLoading = false
 
     public init() {}
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
+                Text("问 Filmly")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(t.textPrimary)
+                Text("基于本地语义向量与字幕索引查找任意片段、台词或影片，不向外部云端上传片源。")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(t.textSecondary)
+
+                HStack(spacing: 8) {
+                    FilmlySearchField(text: $query, placeholder: "例如：沙丘里谁控制了香料？") {
+                        Task { await submit() }
+                    }
+                    FilmlyButton(isLoading ? "检索中" : "提问", variant: .accent) {
+                        Task { await submit() }
+                    }
+                }
+
+                if let result {
+                    FilmlyCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(result.answer)
+                                .font(.system(size: 14))
+                                .foregroundStyle(t.textPrimary)
+                            ForEach(result.citations) { cit in
+                                Button {
+                                    appState.pushDestination(.mediaDetail(cit.mediaId))
+                                } label: {
+                                    HStack {
+                                        Text(PlaybackProgress.formatClock(milliseconds: cit.timestampMs ?? 0))
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(t.accent)
+                                        Text(cit.excerpt)
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(t.textSecondary)
+                                        Spacer()
+                                    }
+                                    .padding(10)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+        }
+        .background(t.canvas.ignoresSafeArea())
+    }
+
+    private func submit() async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        isLoading = true
+        defer { isLoading = false }
+        result = await appState.askFilmly(query: q)
+    }
+}
+
+// MARK: - 资源库页（1:1 对齐 sources_page.dart）
+
+public struct SourcesView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    @State private var showAddSheet = false
+    @State private var initialSourceType: ResourceSourceType = .smb
+
+    public init() {}
+
+    private var webdavSources: [ResourceSource] {
+        appState.config.resourceSources.filter { $0.type == .webdav }
+    }
+
+    private var smbSources: [ResourceSource] {
+        appState.config.resourceSources.filter { $0.type == .smb }
+    }
+
+    private var mediaServerSources: [ResourceSource] {
+        appState.config.resourceSources.filter { $0.type == .emby || $0.type == .jellyfin }
+    }
+
+    private var hasInlineQuickAddSmb: Bool {
+        smbSources.isEmpty
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("媒体资源源")
-                            .font(.system(size: 24, weight: .bold))
+                        Text("资源库")
+                            .font(.system(size: 30, weight: .bold))
+                            .tracking(-0.6)
                             .foregroundStyle(t.textPrimary)
-                        Text("本地磁盘、NAS SMB2、WebDAV 与 Emby/Jellyfin 统一挂载")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(t.textSecondary)
+                        Text("管理你的本地与网络文件源")
+                            .font(.system(size: 13))
+                            .foregroundStyle(t.textMuted)
                     }
                     Spacer()
-                }
-
-                if let feedbackMessage {
-                    FilmlyCard(radius: 12, padding: 12, backgroundColor: t.surface2) {
-                        Text(feedbackMessage)
-                            .font(.system(size: 13))
-                            .foregroundStyle(t.textPrimary)
-                    }
-                }
-
-                // 快捷挂载按钮网格
-                HStack(spacing: 10) {
-                    quickAddTile(title: "本地目录", icon: "folder.fill", sheet: .local)
-                    quickAddTile(title: "SMB/NAS", icon: "externaldrive.connected.to.line.below.fill", sheet: .smb)
-                    quickAddTile(title: "WebDAV", icon: "cloud.fill", sheet: .webdav)
-                    quickAddTile(title: "Emby", icon: "play.tv.fill", sheet: .emby)
-                }
-
-                // 扫描与刮削触发条
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            FilmlyIconPlate(systemName: "arrow.triangle.2.circlepath", emphasized: true, size: 38)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("扫描刷新与 TMDB 刮削")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("已关联 \(appState.config.selectedFolders.count) 个本地目录 · \(appState.allMedia.count) 部条目")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
+                    HStack(spacing: 8) {
+                        FilmlyCircleButton(systemName: "arrow.clockwise") {
+                            Task { await appState.scanLocalFolders() }
                         }
-                        HStack(spacing: 10) {
-                            FilmlyButton("扫描本地目录", systemImage: "folder.badge.gearshape", variant: .secondary, fullWidth: true) {
-                                Task { await appState.scanLocalFolders() }
-                            }
-                            FilmlyButton("同步元数据", systemImage: "sparkles", variant: .accent, fullWidth: true) {
-                                Task { await appState.syncTmdbMetadata() }
-                            }
+                        FilmlyCircleButton(systemName: "plus") {
+                            initialSourceType = .smb
+                            showAddSheet = true
                         }
                     }
                 }
 
-                FilmlySectionHeader("已配置的资源源", subtitle: "共 \(appState.config.resourceSources.count) 个")
-
-                if appState.config.resourceSources.isEmpty {
-                    FilmlyCard {
-                        FilmlyEmptyState(
-                            icon: "server.rack",
-                            title: "尚未添加任何资源源",
-                            message: "点击上方任意协议按钮即可添加 NAS 或网络影音库。"
-                        )
+                // 1. 本地存储
+                FilmlySection("本地存储") {
+                    FilmlyListTile(
+                        systemName: "folder.fill",
+                        title: "本地下载与挂载目录",
+                        subtitle: appState.config.selectedFolders.isEmpty
+                            ? "尚未绑定本地文件夹"
+                            : "已挂载 \(appState.config.selectedFolders.count) 个目录",
+                        trailingText: "\(appState.config.selectedFolders.count)",
+                        emphasized: true
+                    ) {
+                        appState.pushDestination(.localFolders)
                     }
-                } else {
-                    ForEach(appState.config.resourceSources) { source in
-                        FilmlyCard(radius: 14, padding: 14) {
-                            HStack(spacing: 12) {
-                                FilmlyIconPlate(systemName: iconForSource(source.type), emphasized: false, size: 38)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.name)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(t.textPrimary)
-                                    Text(summaryForSource(source))
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(t.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                FilmlyBadge(source.type.rawValue.uppercased(), tone: .accent)
+                }
+
+                // 2. 快速添加（未配置 SMB / WebDAV 时呈现）
+                if webdavSources.isEmpty || smbSources.isEmpty {
+                    FilmlySection("快速添加") {
+                        if webdavSources.isEmpty {
+                            FilmlyListTile(
+                                systemName: "cloud",
+                                title: "添加 WebDAV",
+                                subtitle: "支持 Alist / 坚果云 / 网盘挂载",
+                                emphasized: false
+                            ) {
+                                initialSourceType = .webdav
+                                showAddSheet = true
                             }
+                            if smbSources.isEmpty {
+                                Divider().overlay(t.divider).padding(.leading, 58)
+                            }
+                        }
+
+                        if smbSources.isEmpty {
+                            FilmlyListTile(
+                                systemName: "externaldrive.connected.to.line.below",
+                                title: "添加 SMB / NAS",
+                                subtitle: "极空间 / 群晖 / 飞牛 / 树莓派共享",
+                                emphasized: true
+                            ) {
+                                initialSourceType = .smb
+                                showAddSheet = true
+                            }
+                            .accessibilityIdentifier("source_add_smb")
                         }
                     }
                 }
+
+                // 3. WebDAV 列表
+                if !webdavSources.isEmpty {
+                    sourceGroupSection(title: "WebDAV", sources: webdavSources, icon: "cloud.fill") { src in
+                        appState.pushDestination(.webDavBrowser(src))
+                    }
+                }
+
+                // 4. SMB / NAS 列表
+                if !smbSources.isEmpty {
+                    sourceGroupSection(title: "SMB / NAS", sources: smbSources, icon: "server.rack") { src in
+                        appState.pushDestination(.smbBrowser(src))
+                    }
+                }
+
+                // 5. Emby / Jellyfin 媒体服务器
+                if !mediaServerSources.isEmpty {
+                    sourceGroupSection(title: "媒体服务器", sources: mediaServerSources, icon: "play.tv") { src in
+                        appState.pushDestination(.embyBrowser(src))
+                    }
+                }
+
+                // 6. 添加新文件源
+                FilmlyButton("+ 添加新文件源", variant: .secondary, fullWidth: true) {
+                    initialSourceType = .smb
+                    showAddSheet = true
+                }
+                .accessibilityIdentifier(hasInlineQuickAddSmb ? "source_add_more" : "source_add_smb")
             }
             #if os(iOS)
             .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 108)
+            .padding(.top, 10)
+            .padding(.bottom, 106)
             #else
             .padding(.horizontal, 28)
-            .padding(.vertical, 24)
+            .padding(.top, 22)
+            .padding(.bottom, 32)
             #endif
         }
         .background(t.canvas.ignoresSafeArea())
-        .sheet(item: $activeSheet) { sheet in
-            sourceSheetView(sheet)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+        .sheet(isPresented: $showAddSheet) {
+            AddSourceSheet(initialType: initialSourceType)
+                .environment(appState)
+                .environment(\.filmlyTokens, t)
         }
     }
 
-    private func quickAddTile(title: String, icon: String, sheet: SourceSheet) -> some View {
-        Button {
-            activeSheet = sheet
-        } label: {
-            FilmlyCard(radius: 14, padding: 12) {
-                VStack(spacing: 8) {
-                    FilmlyIconPlate(systemName: icon, emphasized: true, size: 36)
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(t.textPrimary)
-                        .lineLimit(1)
+    private func sourceGroupSection(
+        title: String,
+        sources: [ResourceSource],
+        icon: String,
+        onTap: @escaping (ResourceSource) -> Void
+    ) -> some View {
+        FilmlySection(title) {
+            ForEach(sources.indices, id: \.self) { idx in
+                let src = sources[idx]
+                HStack(spacing: 0) {
+                    FilmlyListTile(
+                        systemName: icon,
+                        title: src.name.isEmpty ? src.displayEndpoint : src.name,
+                        subtitle: src.displayEndpoint,
+                        trailingText: src.importedPaths.isEmpty ? nil : "\(src.importedPaths.count) 目录",
+                        emphasized: true
+                    ) {
+                        onTap(src)
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            Task { await appState.removeResourceSource(id: src.id) }
+                        } label: {
+                            Label("移除该文件源", systemImage: "trash")
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity)
+                if idx < sources.count - 1 {
+                    Divider().overlay(t.divider).padding(.leading, 58)
+                }
             }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("source_add_\(sheet.rawValue)")
-    }
-
-    @ViewBuilder
-    private func sourceSheetView(_ sheet: SourceSheet) -> some View {
-        NavigationStack {
-            SourceEditorSheet(kind: sheet) { msg in
-                feedbackMessage = msg
-                activeSheet = nil
-            }
-            .environment(\.filmlyTokens, t)
-        }
-    }
-
-    private func iconForSource(_ type: ResourceSourceType) -> String {
-        switch type {
-        case .local: return "folder.fill"
-        case .smb: return "externaldrive.connected.to.line.below.fill"
-        case .webdav: return "cloud.fill"
-        case .emby, .jellyfin: return "play.tv.fill"
-        case .cloud: return "icloud.fill"
-        }
-    }
-
-    private func summaryForSource(_ source: ResourceSource) -> String {
-        switch source.type {
-        case .local: return source.path
-        case .smb:
-            let share = source.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return "smb://\(source.endpoint)/\(share)"
-        case .webdav, .emby, .jellyfin, .cloud:
-            return source.endpoint
         }
     }
 }
 
-private struct SourceEditorSheet: View {
+// MARK: - 添加文件源弹窗（SMB / WebDAV / Emby / 本地目录）
+
+private struct AddSourceSheet: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
 
-    let kind: SourcesView.SourceSheet
-    let onDone: (String) -> Void
+    let initialType: ResourceSourceType
 
-    @State private var name: String = ""
+    @State private var selectedType: ResourceSourceType = .smb
+    @State private var displayName: String = ""
     @State private var hostOrUrl: String = ""
+    @State private var shareOrPath: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
-    @State private var shareOrPath: String = ""
-    @State private var working = false
+    @State private var statusText: String?
+    @State private var isSubmitting = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        fieldRow("显示名称", placeholder: "例如：客厅 NAS", text: $name)
-                        if kind == .local {
-                            fieldRow("本地目录绝对路径", placeholder: "/Users/xiaoyu/Movies", text: $shareOrPath)
-                        } else if kind == .smb {
-                            fieldRow("服务器主机或 IP", placeholder: "192.168.31.10", text: $hostOrUrl)
-                            fieldRow("共享目录（Share）", placeholder: "Media", text: $shareOrPath)
-                            fieldRow("用户名", placeholder: "guest", text: $username)
-                            secureFieldRow("密码", placeholder: "可留空", text: $password)
-                        } else {
-                            fieldRow("服务器 URL", placeholder: kind == .emby ? "http://192.168.31.252:8096" : "https://nas.local:5006", text: $hostOrUrl)
-                            fieldRow("用户名", placeholder: "xiaoyu", text: $username)
-                            secureFieldRow("密码", placeholder: "密码", text: $password)
-                        }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("来源类型", selection: $selectedType) {
+                        Text("SMB / NAS").tag(ResourceSourceType.smb)
+                        Text("WebDAV").tag(ResourceSourceType.webdav)
+                        Text("Emby / Jellyfin").tag(ResourceSourceType.emby)
+                        Text("本地目录").tag(ResourceSourceType.local)
                     }
-                }
+                    .pickerStyle(.segmented)
 
-                FilmlyButton(working ? "连接中…" : "连接并导入", variant: .accent, fullWidth: true) {
-                    Task {
-                        working = true
-                        defer { working = false }
-                        let resultMsg: String
-                        switch kind {
-                        case .local:
-                            await appState.addLocalFolderAndSave(shareOrPath)
-                            resultMsg = "已添加本地目录：\(shareOrPath)"
-                        case .smb:
-                            resultMsg = await appState.saveSmbSource(
-                                SmbConfig(host: hostOrUrl, username: username.isEmpty ? "guest" : username, password: password, share: shareOrPath),
-                                displayName: name
-                            )
-                        case .webdav:
-                            resultMsg = await appState.saveWebDavAndImport(
-                                WebDavConfig(baseUrl: hostOrUrl, username: username, password: password),
-                                displayName: name
-                            )
-                        case .emby:
-                            resultMsg = await appState.saveEmbyAndImport(
-                                EmbyConfig(baseUrl: hostOrUrl, username: username, password: password),
-                                displayName: name
-                            )
+                    inputField("显示名称（可选）", placeholder: "例如 树莓派 NAS / 我的影库", text: $displayName)
+
+                    if selectedType == .local {
+                        inputField("本地文件夹路径", placeholder: "/Volumes/wd-downloads/电影", text: $hostOrUrl)
+                    } else {
+                        inputField(
+                            selectedType == .smb ? "主机 IP / 域名" : "服务器 URL",
+                            placeholder: selectedType == .smb ? "192.168.31.252" : "https://example.com/dav",
+                            text: $hostOrUrl
+                        )
+                        if selectedType == .smb {
+                            inputField("默认共享名（可选）", placeholder: "wd", text: $shareOrPath)
                         }
-                        onDone(resultMsg)
+                        inputField("用户名", placeholder: "xiaoyu / guest", text: $username)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("密码")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(t.textSecondary)
+                            SecureField("输入密码（访客可留空）", text: $password)
+                                .textFieldStyle(.plain)
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
+                                .foregroundStyle(t.textPrimary)
+                        }
+                    }
+
+                    if let statusText {
+                        Text(statusText)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(t.accent)
+                    }
+
+                    FilmlyButton(isSubmitting ? "连接中..." : "保存并连接", variant: .accent, fullWidth: true) {
+                        Task { await submit() }
                     }
                 }
+                .padding(18)
             }
-            .padding(18)
-        }
-        .background(t.canvas.ignoresSafeArea())
-        .navigationTitle("配置 \(kind.rawValue.uppercased())")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("关闭") { dismiss() }
-                    .foregroundStyle(t.accent)
+            .background(t.canvas.ignoresSafeArea())
+            .navigationTitle("添加文件源")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
             }
+            .onAppear { selectedType = initialType }
         }
     }
 
-    private func fieldRow(_ label: String, placeholder: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label)
+    private func inputField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(t.textSecondary)
             TextField(placeholder, text: text)
@@ -530,16 +636,301 @@ private struct SourceEditorSheet: View {
         }
     }
 
-    private func secureFieldRow(_ label: String, placeholder: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.textSecondary)
-            SecureField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                .foregroundStyle(t.textPrimary)
+    private func submit() async {
+        let endpoint = hostOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpoint.isEmpty else {
+            statusText = "请填写主机或路径"
+            return
         }
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        switch selectedType {
+        case .local:
+            await appState.addLocalFolderAndSave(endpoint)
+            dismiss()
+        case .smb:
+            let msg = await appState.saveSmbSource(
+                SmbConfig(
+                    host: endpoint,
+                    username: username.isEmpty ? "guest" : username,
+                    password: password,
+                    share: shareOrPath
+                ),
+                displayName: displayName
+            )
+            statusText = msg
+            if msg.contains("成功") { dismiss() }
+        case .webdav:
+            let msg = await appState.saveWebDavAndImport(
+                WebDavConfig(baseUrl: endpoint, username: username, password: password),
+                displayName: displayName
+            )
+            statusText = msg
+            dismiss()
+        case .emby, .jellyfin:
+            let msg = await appState.saveEmbyAndImport(
+                EmbyConfig(baseUrl: endpoint, username: username, password: password),
+                displayName: displayName
+            )
+            statusText = msg
+            dismiss()
+        case .cloud:
+            break
+        }
+    }
+}
+
+// MARK: - 真实 SMB 文件浏览器与目录入库视图
+
+public struct SmbBrowserView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    public let source: ResourceSource
+
+    @State private var currentPath: String = "/"
+    @State private var entries: [SmbFileEntry] = []
+    @State private var isLoading = true
+    @State private var errorMsg: String?
+
+    public init(source: ResourceSource) {
+        self.source = source
+    }
+
+    public var body: some View {
+        List {
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.system(size: 13))
+                    .foregroundStyle(t.danger)
+            }
+
+            if currentPath != "/" {
+                Button {
+                    let parent = (currentPath as NSString).deletingLastPathComponent
+                    Task { await loadDirectory(parent.isEmpty ? "/" : parent) }
+                } label: {
+                    Label("返回上一级", systemImage: "arrow.turn.up.left")
+                        .foregroundStyle(t.accent)
+                }
+            }
+
+            ForEach(entries) { entry in
+                Button {
+                    if entry.isDirectory {
+                        Task { await loadDirectory(entry.path) }
+                    } else if TitleCleanup.isVideoPath(entry.path) {
+                        appState.playRawSmbFile(source: source, entry: entry)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: entry.isDirectory ? "folder.fill" : "film")
+                            .foregroundStyle(entry.isDirectory ? t.accent : t.textSecondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.name)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(t.textPrimary)
+                            if !entry.isDirectory && entry.sizeBytes > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: entry.sizeBytes, countStyle: .file))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(t.textMuted)
+                            }
+                        }
+                        Spacer()
+                        if entry.isDirectory {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11))
+                                .foregroundStyle(t.textMuted)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .background(t.canvas.ignoresSafeArea())
+        .navigationTitle(currentPath == "/" ? (source.name.isEmpty ? source.displayEndpoint : source.name) : currentPath)
+        .toolbar {
+            if currentPath != "/" {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("导入此目录") {
+                        Task { _ = await appState.importSmbDirectory(source: source, path: currentPath) }
+                    }
+                    .foregroundStyle(t.accent)
+                }
+            }
+        }
+        .task {
+            let initial = source.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            await loadDirectory(initial.isEmpty ? "/" : initial)
+        }
+    }
+
+    private func loadDirectory(_ path: String) async {
+        isLoading = true
+        errorMsg = nil
+        defer { isLoading = false }
+        do {
+            entries = try await appState.listSmbDirectory(source: source, path: path)
+            currentPath = path
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+}
+
+public struct WebDavBrowserView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    public let source: ResourceSource
+
+    @State private var currentPath = "/"
+    @State private var entries: [WebDavEntry] = []
+    @State private var errorMsg: String?
+
+    public init(source: ResourceSource) {
+        self.source = source
+    }
+
+    public var body: some View {
+        List {
+            if let errorMsg {
+                Text(errorMsg).foregroundStyle(t.danger)
+            }
+            ForEach(entries) { entry in
+                Button {
+                    if entry.isDirectory {
+                        Task { await load(entry.path) }
+                    } else {
+                        let json = #"{"source":{"kind":"webdav","base":"\#(source.displayEndpoint)","path":"\#(entry.path)"}}"#
+                        appState.openPlayer(media: Media(id: entry.path, title: entry.name, type: .movie, path: entry.path, detailsJson: json))
+                    }
+                } label: {
+                    Label(entry.name, systemImage: entry.isDirectory ? "folder.fill" : "film")
+                        .foregroundStyle(t.textPrimary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .background(t.canvas.ignoresSafeArea())
+        .navigationTitle(source.name.isEmpty ? "WebDAV" : source.name)
+        .task { await load(source.path.isEmpty ? "/" : source.path) }
+    }
+
+    private func load(_ path: String) async {
+        errorMsg = nil
+        do {
+            entries = try await appState.listWebDavDirectory(source: source, path: path)
+            currentPath = path
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+}
+
+public struct EmbyBrowserView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    public let source: ResourceSource
+
+    @State private var items: [EmbyMediaItem] = []
+    @State private var errorMsg: String?
+
+    public init(source: ResourceSource) {
+        self.source = source
+    }
+
+    public var body: some View {
+        List {
+            if let errorMsg {
+                Text(errorMsg).foregroundStyle(t.danger)
+            }
+            ForEach(items) { item in
+                Button {
+                    let json = #"{"source":{"kind":"emby","base":"\#(source.displayEndpoint)","itemId":"\#(item.id)"}}"#
+                    appState.openPlayer(media: Media(id: item.id, title: item.name, type: .movie, path: "emby://\(item.id)", detailsJson: json))
+                } label: {
+                    Label(item.name, systemImage: "play.rectangle.fill")
+                        .foregroundStyle(t.textPrimary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .background(t.canvas.ignoresSafeArea())
+        .navigationTitle(source.name.isEmpty ? "Emby" : source.name)
+        .task {
+            do {
+                items = try await appState.listEmbyItems(source: source)
+            } catch {
+                errorMsg = error.localizedDescription
+            }
+        }
+    }
+}
+
+public struct LocalFoldersView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    @State private var newFolderPath = ""
+
+    public init() {}
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    TextField("/Volumes/wd-downloads", text: $newFolderPath)
+                        .textFieldStyle(.plain)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(t.surface1))
+                        .foregroundStyle(t.textPrimary)
+                    FilmlyButton("添加", variant: .accent) {
+                        let p = newFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !p.isEmpty else { return }
+                        newFolderPath = ""
+                        Task { await appState.addLocalFolderAndSave(p) }
+                    }
+                }
+
+                FilmlySection("已挂载本地目录") {
+                    if appState.config.selectedFolders.isEmpty {
+                        Text("暂无本地目录")
+                            .font(.system(size: 13))
+                            .foregroundStyle(t.textMuted)
+                            .padding(14)
+                    } else {
+                        ForEach(appState.config.selectedFolders.indices, id: \.self) { idx in
+                            let path = appState.config.selectedFolders[idx]
+                            HStack {
+                                Label(path, systemImage: "folder.fill")
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .foregroundStyle(t.textPrimary)
+                                Spacer()
+                                Button {
+                                    Task { await appState.removeLocalFolder(path) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(t.danger)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(14)
+                            if idx < appState.config.selectedFolders.count - 1 {
+                                Divider().overlay(t.divider)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(18)
+        }
+        .background(t.canvas.ignoresSafeArea())
+        .navigationTitle("本地下载与挂载目录")
     }
 }

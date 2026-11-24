@@ -23,8 +23,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -364,5 +369,208 @@ fun FilmlyTextField(
                     .then(if (tag != null) Modifier.semantics { testTag = tag } else Modifier)
             )
         }
+    }
+}
+
+/**
+ * 原版 `FilmlyBrandIcon`：胶片金属圆角徽标。
+ */
+@Composable
+fun FilmlyBrandIcon(
+    size: Dp = 32.dp,
+    modifier: Modifier = Modifier
+) {
+    val c = FilmlyTheme.colors
+    val shape = RoundedCornerShape(size * 0.28f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF232530), Color(0xFF12141A))
+                )
+            )
+            .border(0.8.dp, c.accent.copy(alpha = 0.45f), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Movie,
+            contentDescription = "Open Filmly",
+            tint = c.accent,
+            modifier = Modifier.size(size * 0.54f)
+        )
+    }
+}
+
+/**
+ * 原版 `FilmlySection`：圆角分组卡片（0.8dp 描边 + 可选组眉题）。
+ */
+@Composable
+fun FilmlySection(
+    title: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val c = FilmlyTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                color = c.inkMuted,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(c.surface)
+                .border(0.8.dp, c.hairline, shape),
+            content = content
+        )
+    }
+}
+
+/**
+ * 原版 `FilmlyListTile`：32dp 图标底座 + 标题/副标题 + 右侧文本/箭头。
+ */
+@Composable
+fun FilmlyListTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    trailingText: String? = null,
+    badgeText: String? = null,
+    emphasized: Boolean = false,
+    showDividerAfter: Boolean = false,
+    tag: String? = null,
+    onClick: (() -> Unit)? = null
+) {
+    val c = FilmlyTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (tag != null) Modifier.semantics { testTag = tag } else Modifier)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilmlyIconPlate(icon = icon, size = 32.dp, accentTinted = emphasized)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = title,
+                        color = c.inkPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!badgeText.isNullOrBlank()) {
+                        FilmlyStatusBadge(text = badgeText, accent = true)
+                    }
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = c.inkSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!trailingText.isNullOrBlank()) {
+                Text(text = trailingText, color = c.inkMuted, fontSize = 12.5.sp, maxLines = 1)
+            }
+            if (onClick != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = c.inkMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (showDividerAfter) {
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = c.hairline,
+                modifier = Modifier.padding(start = 58.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 顶栏圆形功能按钮（36dp）。
+ */
+@Composable
+fun FilmlyCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tag: String? = null,
+    onClick: () -> Unit
+) {
+    val c = FilmlyTheme.colors
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(c.surface)
+            .border(0.8.dp, c.hairline, CircleShape)
+            .then(if (tag != null) Modifier.semantics { testTag = tag } else Modifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(imageVector = icon, contentDescription = contentDescription, tint = c.inkPrimary, modifier = Modifier.size(18.dp))
+    }
+}
+
+/**
+ * 原版 `FilmlyChip` 胶囊过滤按钮。
+ */
+@Composable
+fun FilmlyChip(
+    label: String,
+    icon: ImageVector? = null,
+    selected: Boolean = false,
+    tag: String? = null,
+    onClick: () -> Unit
+) {
+    val c = FilmlyTheme.colors
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) c.accentSoft else c.surface)
+            .border(0.8.dp, if (selected) c.accent.copy(alpha = 0.45f) else c.hairline, shape)
+            .then(if (tag != null) Modifier.semantics { testTag = tag } else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) c.accent else c.inkSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        Text(
+            text = label,
+            color = if (selected) c.accent else c.inkSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }

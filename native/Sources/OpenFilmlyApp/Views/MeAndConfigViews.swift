@@ -1,7 +1,7 @@
 import OpenFilmlyCore
 import SwiftUI
 
-// MARK: - 「我的」个人中心与功能枢纽
+// MARK: - 「我的」个人中心（1:1 对齐 Flutter me_page.dart）
 
 public struct MeView: View {
     @Environment(\.filmlyTokens) private var t
@@ -9,158 +9,180 @@ public struct MeView: View {
 
     public init() {}
 
+    private var moviesCount: Int { appState.mediaForShelf(.movie).count }
+    private var tvCount: Int { appState.mediaForShelf(.tv).count }
+    private var favCount: Int { appState.favoriteMedia.count }
+    private var sourcesCount: Int { appState.config.resourceSources.count + appState.config.selectedFolders.count }
+
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("我的影院")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(t.textPrimary)
-                    Text("AI 能力工作台、个人观影偏好与系统外观设置")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(t.textSecondary)
+            VStack(alignment: .leading, spacing: 20) {
+                Text("我的")
+                    .font(.system(size: 30, weight: .bold))
+                    .tracking(-0.6)
+                    .foregroundStyle(t.textPrimary)
+
+                // 品牌统计卡
+                FilmlyCard(radius: 18, padding: 18) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            FilmlyBrandIcon(size: 46)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Open Filmly")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundStyle(t.textPrimary)
+                                Text("私人智能影音库 · 无广告纯净观影")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(t.textMuted)
+                            }
+                            Spacer()
+                            if appState.entitlementStore.isEntitled {
+                                FilmlyBadge("PRO", tone: .gold)
+                            }
+                        }
+
+                        Divider().overlay(t.divider)
+
+                        HStack(spacing: 0) {
+                            statCell(value: moviesCount, label: "电影") {
+                                appState.pushDestination(.shelfGrid(.movie))
+                            }
+                            statCell(value: tvCount, label: "剧集") {
+                                appState.pushDestination(.shelfGrid(.tv))
+                            }
+                            statCell(value: favCount, label: "收藏") {
+                                appState.pushDestination(.favorites)
+                            }
+                            statCell(value: sourcesCount, label: "文件源") {
+                                #if os(iOS)
+                                appState.selectedDockTab = .sources
+                                #else
+                                appState.selectMacSidebar(.sources)
+                                #endif
+                            }
+                        }
+                    }
                 }
 
-                proBannerCard
+                // 影音与智能
+                FilmlySection("影音与智能") {
+                    FilmlyListTile(
+                        systemName: "heart.fill",
+                        title: "收藏",
+                        trailingText: favCount > 0 ? "\(favCount)" : nil,
+                        emphasized: false
+                    ) {
+                        appState.pushDestination(.favorites)
+                    }
 
-                FilmlySectionHeader("AI 智能工作流")
-                VStack(spacing: 10) {
-                    navRow(
-                        icon: "sparkles",
-                        title: "Media Agent 工作台",
-                        subtitle: "多轮对话巡检、可审批重命名与一键回滚",
-                        emphasized: true,
-                        id: "me_agent_card"
-                    ) { appState.pushDestination(.agentWorkbench) }
+                    Divider().overlay(t.divider).padding(.leading, 58)
 
-                    navRow(
-                        icon: "text.magnifyingglass",
-                        title: "Ask Filmly 语义检索",
-                        subtitle: "基于字幕台词向量寻找名场面并直达时间轴",
-                        emphasized: false,
-                        id: "me_ask_card"
-                    ) { appState.pushDestination(.askFilmly) }
+                    FilmlyListTile(
+                        systemName: "sparkles",
+                        title: "Filmly Agent",
+                        subtitle: appState.entitlementStore.isEntitled ? "全能片库管家 · 批处理与回滚" : "Open Filmly AI Pro 专属能力",
+                        badgeText: "PRO",
+                        emphasized: true
+                    ) {
+                        if appState.entitlementStore.isEntitled {
+                            appState.pushDestination(.agentWorkbench)
+                        } else {
+                            appState.pushDestination(.paywall)
+                        }
+                    }
+                    .accessibilityIdentifier("me_agent_card")
 
-                    navRow(
-                        icon: "cpu",
-                        title: "智能合集、健康体检与记忆",
-                        subtitle: "管理 \(appState.smartCollections.count) 个智能影单与观影画像",
-                        emphasized: false,
-                        id: "me_intel_card"
-                    ) { appState.pushDestination(.intelligenceHub) }
+                    Divider().overlay(t.divider).padding(.leading, 58)
+
+                    FilmlyListTile(
+                        systemName: "text.magnifyingglass",
+                        title: "问 Filmly · 语义剧情检索",
+                        badgeText: "PRO",
+                        emphasized: false
+                    ) {
+                        appState.pushDestination(.askFilmly)
+                    }
                 }
 
-                FilmlySectionHeader("片库与系统")
-                VStack(spacing: 10) {
-                    navRow(
-                        icon: "heart.fill",
-                        title: "我的收藏",
-                        subtitle: "\(appState.favoriteMedia.count) 部心选影片",
-                        emphasized: false,
-                        id: "me_favorites_card"
-                    ) { appState.pushDestination(.favorites) }
+                // 浏览分类
+                let browseShelves: [LibraryShelf] = [.anime, .variety, .concert, .documentary, .other]
+                FilmlySection("浏览分类") {
+                    ForEach(browseShelves.indices, id: \.self) { idx in
+                        let shelf = browseShelves[idx]
+                        let count = appState.mediaForShelf(shelf).count
+                        FilmlyListTile(
+                            systemName: iconForShelf(shelf),
+                            title: shelf.label,
+                            trailingText: count > 0 ? "\(count)" : nil,
+                            emphasized: false
+                        ) {
+                            appState.pushDestination(.shelfGrid(shelf))
+                        }
+                        if idx < browseShelves.count - 1 {
+                            Divider().overlay(t.divider).padding(.leading, 58)
+                        }
+                    }
+                }
 
-                    navRow(
-                        icon: "clock.fill",
-                        title: "最近播放",
-                        subtitle: "\(appState.recentPlayed.count) 条播放足迹",
-                        emphasized: false,
-                        id: "me_recent_card"
-                    ) { appState.pushDestination(.recentPlayed) }
-
-                    navRow(
-                        icon: "brain.head.profile",
-                        title: "多模型 AI 接口设置（11 家服务商）",
-                        subtitle: "当前：\(LlmProviderPresets.byIdOrCustom(appState.config.effectiveLlmSettings.activeProviderId).displayName)",
-                        emphasized: false,
-                        id: "me_ai_settings_card"
-                    ) { appState.pushDestination(.aiSettings) }
-
-                    navRow(
-                        icon: "slider.horizontal.3",
-                        title: "外观主题与系统设置",
-                        subtitle: "双主题切换 · TMDB 反代 · 备份与缓存",
-                        emphasized: true,
-                        id: "me_config_card"
-                    ) { appState.pushDestination(.config) }
+                // 应用
+                FilmlySection("应用") {
+                    FilmlyListTile(
+                        systemName: "gearshape.fill",
+                        title: "设置",
+                        subtitle: "主题、TMDB、SMB 默认连接与 AI 服务",
+                        emphasized: false
+                    ) {
+                        appState.pushDestination(.config)
+                    }
+                    .accessibilityIdentifier("me_config_card")
                 }
             }
+            #if os(iOS)
             .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 108)
+            .padding(.top, 10)
+            .padding(.bottom, 106)
+            #else
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            #endif
         }
         .background(t.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
     }
 
-    private var proBannerCard: some View {
-        Button {
-            appState.pushDestination(.paywall)
-        } label: {
-            FilmlyCard(radius: 18, padding: 16, backgroundColor: t.surface1) {
-                HStack(spacing: 14) {
-                    FilmlyIconPlate(systemName: appState.entitlementStore.isEntitled ? "crown.fill" : "lock.open.fill", emphasized: true, size: 46)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text("Open Filmly AI Pro")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(t.textPrimary)
-                            FilmlyBadge(
-                                appState.entitlementStore.isEntitled ? "已解锁" : appState.entitlementStore.product.displayPrice,
-                                tone: appState.entitlementStore.isEntitled ? .success : .gold
-                            )
-                        }
-                        Text(appState.entitlementStore.isEntitled
-                             ? appState.entitlementStore.unlockSource.displayLabel
-                             : "一次性买断解锁 11 家 AI 服务商、防剧透伴看与智能 Agent")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(t.textSecondary)
-                        .lineLimit(2)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12))
-                        .foregroundStyle(t.textMuted)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("me_paywall_card")
-    }
-
-    private func navRow(
-        icon: String,
-        title: String,
-        subtitle: String,
-        emphasized: Bool,
-        id: String,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func statCell(value: Int, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            FilmlyCard(radius: 14, padding: 13) {
-                HStack(spacing: 12) {
-                    FilmlyIconPlate(systemName: icon, emphasized: emphasized, size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(t.textPrimary)
-                        Text(subtitle)
-                            .font(.system(size: 12))
-                            .foregroundStyle(t.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12))
-                        .foregroundStyle(t.textMuted)
-                }
+            VStack(spacing: 3) {
+                Text("\(value)")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(t.textPrimary)
+                Text(label)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.textMuted)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+    }
+
+    private func iconForShelf(_ shelf: LibraryShelf) -> String {
+        switch shelf {
+        case .movie: return "film"
+        case .tv: return "tv"
+        case .anime: return "sparkles.tv"
+        case .variety: return "music.mic"
+        case .concert: return "music.note.list"
+        case .documentary: return "globe.asia.australia"
+        case .other: return "square.grid.2x2"
+        }
     }
 }
 
-// MARK: - 系统设置页面（主题切换 / TMDB / 缓存与 AI 入口）
+// MARK: - 系统设置页（1:1 对齐 Flutter config_page.dart，居中 640pt 分组布局）
 
 public struct ConfigView: View {
     @Environment(\.filmlyTokens) private var t
@@ -169,6 +191,10 @@ public struct ConfigView: View {
     @State private var tmdbApiKey = ""
     @State private var tmdbApiBaseUrl = ""
     @State private var tmdbImageBaseUrl = ""
+    @State private var smbHost = ""
+    @State private var smbShare = ""
+    @State private var smbUsername = ""
+    @State private var smbPassword = ""
     @State private var autoScanOnStartup = true
     @State private var aiMemoryEnabled = true
     @State private var savedToast: String?
@@ -177,161 +203,147 @@ public struct ConfigView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // 1. 外观与主题切换
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 10) {
-                            FilmlyIconPlate(systemName: "paintpalette.fill", emphasized: true, size: 34)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("视觉主题风格")
-                                    .font(.system(size: 15.5, weight: .bold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("暗夜影院 · 胶片琥珀 / 暖纸杂志 · 焦糖墨色")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                        }
+            VStack(alignment: .leading, spacing: 20) {
+                #if os(macOS)
+                Text("设置")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(t.textPrimary)
+                #endif
 
+                // 1. 外观主题
+                FilmlySection("外观主题") {
+                    VStack(alignment: .leading, spacing: 10) {
                         FilmlySegmentedControl(
                             options: FilmlyThemePreference.allCases,
                             selection: Binding(
                                 get: { appState.themePreference },
-                                set: { newPref in
-                                    Task { await appState.setTheme(newPref) }
-                                }
+                                set: { newPref in Task { await appState.setTheme(newPref) } }
                             ),
                             idPrefix: "theme_segment"
                         ) { $0.label }
                     }
+                    .padding(14)
                 }
 
-                // 2. AI 服务商与权益管理
-                FilmlyCard {
-                    VStack(spacing: 12) {
-                        Button {
-                            appState.pushDestination(.aiSettings)
-                        } label: {
-                            HStack(spacing: 12) {
-                                FilmlyIconPlate(systemName: "brain.head.profile", emphasized: true, size: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("多模型 AI 服务商配置")
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(t.textPrimary)
-                                    Text("当前：\(LlmProviderPresets.byIdOrCustom(appState.config.effectiveLlmSettings.activeProviderId).displayName)")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textMuted)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("config_ai_settings_row")
-
-                        Divider().overlay(t.divider)
-
-                        Button {
-                            appState.pushDestination(.paywall)
-                        } label: {
-                            HStack(spacing: 12) {
-                                FilmlyIconPlate(systemName: "crown.fill", emphasized: false, size: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Open Filmly AI Pro 会员权益")
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(t.textPrimary)
-                                    Text(appState.entitlementStore.unlockSource.displayLabel)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                                FilmlyBadge(appState.entitlementStore.isEntitled ? "已解锁" : "立即升级", tone: appState.entitlementStore.isEntitled ? .success : .gold)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("config_paywall_row")
-                    }
-                }
-
-                // 3. 常规行为开关（使用自研 FilmlySwitch）
-                FilmlyCard {
-                    VStack(spacing: 14) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("启动时自动扫描目录")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("启动后自动发现新增影片与外挂字幕")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
-                            FilmlySwitch(isOn: $autoScanOnStartup)
-                        }
-                        Divider().overlay(t.divider)
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("启用个人观影记忆")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("本地归纳题材偏好，提升推荐与伴看上下文精度")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
-                            FilmlySwitch(isOn: $aiMemoryEnabled)
-                        }
-                    }
-                }
-
-                // 4. TMDB 与刮削设置
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("TMDB 元数据与反代")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(t.textPrimary)
-
-                        configTextField("TMDB API Key", placeholder: "输入 v3 API Key", text: $tmdbApiKey)
-                        configTextField("TMDB API 基址（可选反代）", placeholder: TmdbMetadataService.defaultApiBaseUrl, text: $tmdbApiBaseUrl)
-                        configTextField("TMDB 图片 CDN 基址（可选反代）", placeholder: TmdbMetadataService.defaultImageBaseUrl, text: $tmdbImageBaseUrl)
-
-                        HStack(spacing: 10) {
-                            FilmlyButton("保存设置", variant: .primary, fullWidth: true) {
-                                Task {
-                                    var updated = appState.config
-                                    updated.tmdbApiKey = tmdbApiKey
-                                    updated.tmdbApiBaseUrl = tmdbApiBaseUrl
-                                    updated.tmdbImageBaseUrl = tmdbImageBaseUrl
-                                    updated.autoScanOnStartup = autoScanOnStartup
-                                    updated.aiMemoryEnabled = aiMemoryEnabled
-                                    await appState.saveConfig(updated)
-                                    savedToast = "系统设置已保存"
-                                }
-                            }
-                            FilmlyButton("同步元数据", variant: .secondary) {
-                                Task { await appState.syncTmdbMetadata() }
-                            }
-                            .accessibilityIdentifier("config_sync_tmdb_button")
-                        }
-                        if let savedToast {
-                            Text(savedToast)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(t.success)
-                        }
-                    }
-                }
-
-                // 5. 缓存管理
-                FilmlyCard {
+                // 2. 媒体库
+                FilmlySection("媒体库") {
                     HStack {
-                        FilmlyIconPlate(systemName: "internaldrive", emphasized: false, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("图片与海报磁盘缓存")
-                                .font(.system(size: 14.5, weight: .semibold))
+                            Text("启动时自动扫描目录")
+                                .font(.system(size: 14.5, weight: .medium))
                                 .foregroundStyle(t.textPrimary)
-                            Text("当前占用：\(ByteCountFormatter.string(fromByteCount: appState.imageCacheBytes, countStyle: .file))")
+                            Text("启动后自动发现新增影片与外挂字幕")
+                                .font(.system(size: 12))
+                                .foregroundStyle(t.textSecondary)
+                        }
+                        Spacer()
+                        FilmlySwitch(isOn: $autoScanOnStartup)
+                    }
+                    .padding(14)
+
+                    Divider().overlay(t.divider).padding(.leading, 14)
+
+                    FilmlyListTile(
+                        systemName: "arrow.triangle.2.circlepath",
+                        title: "立即扫描本地目录",
+                        trailingText: "\(appState.config.selectedFolders.count) 目录"
+                    ) {
+                        Task { await appState.scanLocalFolders() }
+                    }
+                }
+
+                // 3. AI 服务与权益
+                let activeLlmId = appState.config.effectiveLlmSettings.activeProviderId
+                let activeLlmName = LlmProviderPresets.byIdOrCustom(activeLlmId).displayName
+                FilmlySection("AI 服务与权益") {
+                    FilmlyListTile(
+                        systemName: "cpu",
+                        title: "AI 服务",
+                        subtitle: "11 家大模型预设与自定义 OpenAI 兼容端点",
+                        trailingText: activeLlmName,
+                        emphasized: true
+                    ) {
+                        appState.pushDestination(.aiSettings)
+                    }
+                    .accessibilityIdentifier("config_ai_settings_row")
+
+                    Divider().overlay(t.divider).padding(.leading, 58)
+
+                    FilmlyListTile(
+                        systemName: "crown.fill",
+                        title: "Open Filmly AI Pro",
+                        subtitle: "一次买断终身解锁，包含调试与恢复购买",
+                        trailingText: appState.entitlementStore.isEntitled ? "已解锁" : appState.entitlementStore.product.displayPrice,
+                        badgeText: appState.entitlementStore.isEntitled ? "PRO" : nil,
+                        emphasized: true
+                    ) {
+                        appState.pushDestination(.paywall)
+                    }
+                    .accessibilityIdentifier("config_paywall_row")
+
+                    Divider().overlay(t.divider).padding(.leading, 58)
+
+                    FilmlyListTile(
+                        systemName: "brain.head.profile",
+                        title: "智能索引与片库体检中心",
+                        emphasized: false
+                    ) {
+                        appState.pushDestination(.intelligenceHub)
+                    }
+                }
+
+                // 4. 元数据 API
+                FilmlySection("元数据 API") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        configField("TMDB API Key", placeholder: "输入 TMDB v3 API Key", text: $tmdbApiKey, isSecure: true)
+                        configField("TMDB API 镜像基址（可选）", placeholder: TmdbMetadataService.defaultApiBaseUrl, text: $tmdbApiBaseUrl)
+                        configField("TMDB 图片 CDN 镜像（可选）", placeholder: TmdbMetadataService.defaultImageBaseUrl, text: $tmdbImageBaseUrl)
+
+                        FilmlyButton("立即同步 TMDB 元数据", systemImage: "sparkles", variant: .secondary, fullWidth: true) {
+                            Task { await appState.syncTmdbMetadata() }
+                        }
+                        .accessibilityIdentifier("config_sync_tmdb_button")
+                    }
+                    .padding(14)
+                }
+
+                // 5. NAS / SMB 默认连接
+                FilmlySection("NAS / SMB 默认连接", footer: "当已入库作品未显式保存账号密码时，将回退使用此处默认凭证连接 SMB。") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        configField("主机 / IP", placeholder: "192.168.31.252", text: $smbHost)
+                        configField("默认共享名", placeholder: "wd", text: $smbShare)
+                        configField("用户名", placeholder: "guest", text: $smbUsername)
+                        configField("密码", placeholder: "留空使用匿名或无密码登录", text: $smbPassword, isSecure: true)
+                    }
+                    .padding(14)
+                }
+
+                // 6. AI 媒体理解
+                FilmlySection("AI 媒体理解") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("启用个人观影记忆")
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(t.textPrimary)
+                            Text("纯本地记录题材偏好，不上传原片与隐私密钥")
+                                .font(.system(size: 12))
+                                .foregroundStyle(t.textSecondary)
+                        }
+                        Spacer()
+                        FilmlySwitch(isOn: $aiMemoryEnabled)
+                    }
+                    .padding(14)
+                }
+
+                // 7. 缓存管理
+                FilmlySection("缓存管理") {
+                    HStack {
+                        FilmlyIconPlate(systemName: "internaldrive", emphasized: false, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("海报与图片磁盘缓存")
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(t.textPrimary)
+                            Text("当前占用 \(ByteCountFormatter.string(fromByteCount: appState.imageCacheBytes, countStyle: .file))")
                                 .font(.system(size: 12))
                                 .foregroundStyle(t.textSecondary)
                         }
@@ -340,8 +352,34 @@ public struct ConfigView: View {
                             Task { await appState.clearImageCache() }
                         }
                     }
+                    .padding(14)
+                }
+
+                if let savedToast {
+                    Text(savedToast)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(t.success)
+                }
+
+                FilmlyButton("保存设置", variant: .accent, fullWidth: true) {
+                    Task {
+                        var updated = appState.config
+                        updated.tmdbApiKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.tmdbApiBaseUrl = tmdbApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.tmdbImageBaseUrl = tmdbImageBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.smbHost = smbHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.smbShare = smbShare.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.smbUsername = smbUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.smbPassword = smbPassword
+                        updated.autoScanOnStartup = autoScanOnStartup
+                        updated.aiMemoryEnabled = aiMemoryEnabled
+                        await appState.saveConfig(updated)
+                        savedToast = "设置已保存"
+                    }
                 }
             }
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
             #if os(iOS)
             .padding(18)
             .padding(.bottom, 108)
@@ -352,27 +390,38 @@ public struct ConfigView: View {
         }
         .background(t.canvas.ignoresSafeArea())
         #if os(iOS)
-        .navigationTitle("系统设置")
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
             tmdbApiKey = appState.config.tmdbApiKey
             tmdbApiBaseUrl = appState.config.tmdbApiBaseUrl
             tmdbImageBaseUrl = appState.config.tmdbImageBaseUrl
+            smbHost = appState.config.smbHost
+            smbShare = appState.config.smbShare
+            smbUsername = appState.config.smbUsername
+            smbPassword = appState.config.smbPassword
             autoScanOnStartup = appState.config.autoScanOnStartup
             aiMemoryEnabled = appState.config.aiMemoryEnabled
         }
     }
 
-    private func configTextField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
+    private func configField(_ label: String, placeholder: String, text: Binding<String>, isSecure: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(t.textSecondary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                .foregroundStyle(t.textPrimary)
+            Group {
+                if isSecure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
+            .textFieldStyle(.plain)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
+            .foregroundStyle(t.textPrimary)
         }
     }
 }
@@ -596,7 +645,6 @@ public struct AiProPaywallView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Hero Showcase
                 FilmlyCard(radius: 22, padding: 20) {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -627,7 +675,6 @@ public struct AiProPaywallView: View {
                     }
                 }
 
-                // Capabilities List
                 FilmlyCard {
                     VStack(spacing: 14) {
                         ForEach(features.indices, id: \.self) { idx in
@@ -651,7 +698,6 @@ public struct AiProPaywallView: View {
                     }
                 }
 
-                // StoreKit CTA
                 VStack(spacing: 10) {
                     if appState.entitlementStore.isEntitled {
                         FilmlyCard(radius: 14, padding: 14, backgroundColor: t.successSoft) {
@@ -693,7 +739,6 @@ public struct AiProPaywallView: View {
                 }
 
                 #if DEBUG
-                // 开发者调试面板（仅 DEBUG 构建可见）
                 FilmlyCard {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {

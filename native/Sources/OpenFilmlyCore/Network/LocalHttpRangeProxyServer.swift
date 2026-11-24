@@ -1,12 +1,14 @@
 import Foundation
 import Network
 
-/// 基于 `Network.framework NWListener` 的零依赖本地环回 HTTP/1.1 Range 代理服务器。
+/// 基于 `Network.framework NWListener` 的零依赖本地环回 HTTP/1.1 Range 流式代理服务器。
 ///
-/// 将任意 [RangeSource]（SMB / WebDAV / 内存资源）与规范化后的 UTF-8 外挂字幕暴露为
-/// `http://127.0.0.1:<port>/stream/<token>/...`，完整支持 `HEAD`、`200 OK` 全量流式
-/// 以及 `206 Partial Content` 字节范围拖拽（包括后缀范围 `bytes=-N` 与 `416` 越界处理）。
+/// 将任意 [RangeSource]（SMB2 / WebDAV / 内存字幕）暴露为
+/// `http://127.0.0.1:<port>/stream/<token>/...`，完整支持 `HEAD`、`200 OK`、
+/// `206 Partial Content` 字节范围定位，并以固定 512 KB 块流式推送，内存占用恒定极低。
 public actor LocalHttpRangeProxyServer {
+    public static let streamChunkSize: Int64 = 524_288
+
     private let source: RangeSource
     private var listener: NWListener?
     private var boundPort: UInt16?
@@ -110,7 +112,7 @@ public actor LocalHttpRangeProxyServer {
         return "http://127.0.0.1:\(boundPort)/stream/\(token)/\(encoded)"
     }
 
-    // MARK: HTTP 报文处理
+    // MARK: HTTP 流式连接处理
 
     private func acceptConnection(_ connection: NWConnection) {
         connection.start(queue: networkQueue)
@@ -118,21 +120,18 @@ public actor LocalHttpRangeProxyServer {
             do {
                 let requestHead = try await readHttpRequestHead(from: connection)
                 guard let parsed = Self.parseHttpRequestHead(requestHead) else {
-                    await sendResponse(
+                    try? await sendPacket(
                         on: connection,
-                        statusLine: "HTTP/1.1 400 Bad Request",
-                        headers: ["Content-Length": "0", "Connection": "close"],
-                        body: Data()
+                        data: Self.buildHeadData(
+                            statusLine: "HTTP/1.1 400 Bad Request",
+                            headers: ["Content-Length": "0", "Connection": "close"]
+                        ),
+                        isComplete: true
                     )
+                    connection.cancel()
                     return
                 }
-                let response = await handleHttpRequest(parsed)
-                await sendResponse(
-                    on: connection,
-                    statusLine: response.statusLine,
-                    headers: response.headers,
-                    body: response.body
-                )
+                await serveHttpRequest(parsed, on: connection)
             } catch {
                 connection.cancel()
             }
@@ -145,78 +144,85 @@ public actor LocalHttpRangeProxyServer {
         let headers: [String: String]
     }
 
-    private struct PreparedHttpResponse: Sendable {
-        let statusLine: String
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private func handleHttpRequest(_ request: ParsedHttpRequest) async -> PreparedHttpResponse {
+    private func serveHttpRequest(_ request: ParsedHttpRequest, on connection: NWConnection) async {
         let cleanPath = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
         let segments = cleanPath.split(separator: "/").map(String.init)
-        guard segments.count == 2 || segments.count == 3, segments.first == "stream" else {
+        guard segments.count >= 2, segments.first == "stream" else {
             let body = Data("Not found".utf8)
-            return PreparedHttpResponse(
+            try? await sendSmallResponse(
+                on: connection,
                 statusLine: "HTTP/1.1 404 Not Found",
                 headers: ["Content-Length": "\(body.count)", "Content-Type": "text/plain", "Connection": "close"],
                 body: body
             )
+            return
         }
 
         let token = segments[1]
         let isHead = request.method.uppercased() == "HEAD"
 
         if let memoryEntry = memoryByToken[token] {
-            return buildRangedResponse(
-                total: Int64(memoryEntry.data.count),
-                contentType: memoryEntry.contentType,
-                rangeHeader: request.headers["range"],
-                isHead: isHead
-            ) { start, end in
-                let lower = Int(start)
-                let upper = Int(end)
-                return Data(memoryEntry.data[lower...upper])
+            switch Self.resolveRange(header: request.headers["range"], total: Int64(memoryEntry.data.count)) {
+            case .notSatisfiable(let actualTotal):
+                try? await sendSmallResponse(
+                    on: connection,
+                    statusLine: "HTTP/1.1 416 Range Not Satisfiable",
+                    headers: [
+                        "Content-Range": "bytes */\(actualTotal)",
+                        "Accept-Ranges": "bytes",
+                        "Content-Length": "0",
+                        "Connection": "close",
+                    ],
+                    body: Data()
+                )
+            case .resolved(let start, let end, let status):
+                let total = Int64(memoryEntry.data.count)
+                let length = total == 0 ? 0 : (end - start + 1)
+                var headers = [
+                    "Content-Type": memoryEntry.contentType,
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": "\(length)",
+                    "Connection": "close",
+                ]
+                if status == 206 {
+                    headers["Content-Range"] = "bytes \(start)-\(end)/\(total)"
+                }
+                let statusLine = status == 206 ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"
+                let body = (isHead || length == 0) ? Data() : Data(memoryEntry.data[Int(start)...Int(end)])
+                try? await sendSmallResponse(on: connection, statusLine: statusLine, headers: headers, body: body)
             }
+            return
         }
 
         guard let sourceId = pathByToken[token] else {
             let body = Data("Unknown token".utf8)
-            return PreparedHttpResponse(
+            try? await sendSmallResponse(
+                on: connection,
                 statusLine: "HTTP/1.1 404 Not Found",
                 headers: ["Content-Length": "\(body.count)", "Content-Type": "text/plain", "Connection": "close"],
                 body: body
             )
+            return
         }
 
+        let total: Int64
         do {
-            let total = try await source.length(of: sourceId)
-            return await buildAsyncRangedResponse(
-                sourceId: sourceId,
-                total: total,
-                contentType: Self.guessContentType(for: sourceId),
-                rangeHeader: request.headers["range"],
-                isHead: isHead
-            )
+            total = try await source.length(of: sourceId)
         } catch {
             let body = Data("Stream error: \(error.localizedDescription)".utf8)
-            return PreparedHttpResponse(
+            try? await sendSmallResponse(
+                on: connection,
                 statusLine: "HTTP/1.1 500 Internal Server Error",
                 headers: ["Content-Length": "\(body.count)", "Content-Type": "text/plain", "Connection": "close"],
                 body: body
             )
+            return
         }
-    }
 
-    private func buildRangedResponse(
-        total: Int64,
-        contentType: String,
-        rangeHeader: String?,
-        isHead: Bool,
-        slice: (Int64, Int64) -> Data
-    ) -> PreparedHttpResponse {
-        switch Self.resolveRange(header: rangeHeader, total: total) {
+        switch Self.resolveRange(header: request.headers["range"], total: total) {
         case .notSatisfiable(let actualTotal):
-            return PreparedHttpResponse(
+            try? await sendSmallResponse(
+                on: connection,
                 statusLine: "HTTP/1.1 416 Range Not Satisfiable",
                 headers: [
                     "Content-Range": "bytes */\(actualTotal)",
@@ -229,7 +235,7 @@ public actor LocalHttpRangeProxyServer {
         case .resolved(let start, let end, let status):
             let length = total == 0 ? 0 : (end - start + 1)
             var headers = [
-                "Content-Type": contentType,
+                "Content-Type": Self.guessContentType(for: sourceId),
                 "Accept-Ranges": "bytes",
                 "Content-Length": "\(length)",
                 "Connection": "close",
@@ -238,56 +244,31 @@ public actor LocalHttpRangeProxyServer {
                 headers["Content-Range"] = "bytes \(start)-\(end)/\(total)"
             }
             let statusLine = status == 206 ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"
-            let body = (isHead || length == 0) ? Data() : slice(start, end)
-            return PreparedHttpResponse(statusLine: statusLine, headers: headers, body: body)
-        }
-    }
+            let headData = Self.buildHeadData(statusLine: statusLine, headers: headers)
 
-    private func buildAsyncRangedResponse(
-        sourceId: String,
-        total: Int64,
-        contentType: String,
-        rangeHeader: String?,
-        isHead: Bool
-    ) async -> PreparedHttpResponse {
-        switch Self.resolveRange(header: rangeHeader, total: total) {
-        case .notSatisfiable(let actualTotal):
-            return PreparedHttpResponse(
-                statusLine: "HTTP/1.1 416 Range Not Satisfiable",
-                headers: [
-                    "Content-Range": "bytes */\(actualTotal)",
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": "0",
-                    "Connection": "close",
-                ],
-                body: Data()
-            )
-        case .resolved(let start, let end, let status):
-            let length = total == 0 ? 0 : (end - start + 1)
-            var headers = [
-                "Content-Type": contentType,
-                "Accept-Ranges": "bytes",
-                "Content-Length": "\(length)",
-                "Connection": "close",
-            ]
-            if status == 206 {
-                headers["Content-Range"] = "bytes \(start)-\(end)/\(total)"
-            }
-            let statusLine = status == 206 ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"
-            if isHead || length == 0 {
-                return PreparedHttpResponse(statusLine: statusLine, headers: headers, body: Data())
-            }
             do {
-                let data = try await source.read(sourceId: sourceId, start: start, end: end)
-                headers["Content-Length"] = "\(data.count)"
-                return PreparedHttpResponse(statusLine: statusLine, headers: headers, body: data)
+                if isHead || length == 0 {
+                    try await sendPacket(on: connection, data: headData, isComplete: true)
+                    connection.cancel()
+                    return
+                }
+
+                // 先写出响应头，再以 512 KB 分块向播放器流式输送，避免大文件内存堆积
+                try await sendPacket(on: connection, data: headData, isComplete: false)
+                var cursor = start
+                while cursor <= end {
+                    let chunkEnd = min(end, cursor + Self.streamChunkSize - 1)
+                    let chunk = try await source.read(sourceId: sourceId, start: cursor, end: chunkEnd)
+                    if chunk.isEmpty { break }
+                    let nextCursor = cursor + Int64(chunk.count)
+                    let finished = nextCursor > end
+                    try await sendPacket(on: connection, data: chunk, isComplete: finished)
+                    cursor = nextCursor
+                }
+                connection.cancel()
             } catch {
-                let body = Data("Read error: \(error.localizedDescription)".utf8)
-                return PreparedHttpResponse(
-                    statusLine: "HTTP/1.1 500 Internal Server Error",
-                    headers: ["Content-Length": "\(body.count)", "Content-Type": "text/plain", "Connection": "close"],
-                    body: body
-                )
+                // 对端因 seek/暂停提前断开属于正常流控行为，立即取消释放传输句柄
+                connection.cancel()
             }
         }
     }
@@ -299,7 +280,6 @@ public actor LocalHttpRangeProxyServer {
 
     private static func resolveRange(header: String?, total: Int64) -> RangeDecision {
         guard let header, !header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            // 未携带 Range 时返回完整 200 OK（避免强制截断引发 MKV Cues 解析失败）
             return .resolved(start: 0, end: max(0, total - 1), status: 200)
         }
         let lower = header.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -343,13 +323,11 @@ public actor LocalHttpRangeProxyServer {
         let marker = Data("\r\n\r\n".utf8)
         while true {
             let chunk: Data = try await withCheckedThrowingContinuation { cont in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, error in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, error in
                     if let error {
                         cont.resume(throwing: error)
                     } else if let data, !data.isEmpty {
                         cont.resume(returning: data)
-                    } else if isComplete {
-                        cont.resume(returning: Data())
                     } else {
                         cont.resume(returning: Data())
                     }
@@ -368,26 +346,37 @@ public actor LocalHttpRangeProxyServer {
         return String(data: buffer, encoding: .utf8) ?? ""
     }
 
-    private func sendResponse(
+    private func sendSmallResponse(
         on connection: NWConnection,
         statusLine: String,
         headers: [String: String],
         body: Data
-    ) async {
+    ) async throws {
+        var packet = Self.buildHeadData(statusLine: statusLine, headers: headers)
+        packet.append(body)
+        try await sendPacket(on: connection, data: packet, isComplete: true)
+        connection.cancel()
+    }
+
+    private func sendPacket(on connection: NWConnection, data: Data, isComplete: Bool) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, isComplete: isComplete, completion: .contentProcessed { error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume()
+                }
+            })
+        }
+    }
+
+    private static func buildHeadData(statusLine: String, headers: [String: String]) -> Data {
         var text = "\(statusLine)\r\n"
         for (k, v) in headers {
             text += "\(k): \(v)\r\n"
         }
         text += "\r\n"
-        var packet = Data(text.utf8)
-        packet.append(body)
-
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in
-                connection.cancel()
-                cont.resume()
-            })
-        }
+        return Data(text.utf8)
     }
 
     private static func parseHttpRequestHead(_ raw: String) -> ParsedHttpRequest? {

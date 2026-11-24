@@ -26,15 +26,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.PlayCircleFilled
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,15 +58,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openfilmly.core.media.LibraryShelfClassifier
+import com.openfilmly.core.models.ContinueWatchingItem
 import com.openfilmly.core.models.LibraryShelf
 import com.openfilmly.core.models.Media
+import com.openfilmly.core.models.MediaType
 import com.openfilmly.open_filmly.state.AppState
 import com.openfilmly.open_filmly.state.AppUiSnapshot
-import com.openfilmly.open_filmly.state.OverlayRoute
 import com.openfilmly.open_filmly.ui.design.FilmlyButton
 import com.openfilmly.open_filmly.ui.design.FilmlyButtonVariant
 import com.openfilmly.open_filmly.ui.design.FilmlyCard
+import com.openfilmly.open_filmly.ui.design.FilmlyChip
+import com.openfilmly.open_filmly.ui.design.FilmlyCircleButton
 import com.openfilmly.open_filmly.ui.design.FilmlyDimens
+import com.openfilmly.open_filmly.ui.design.FilmlyDockTab
 import com.openfilmly.open_filmly.ui.design.FilmlyIconPlate
 import com.openfilmly.open_filmly.ui.design.FilmlyPosterImage
 import com.openfilmly.open_filmly.ui.design.FilmlySectionHeader
@@ -63,7 +80,8 @@ import com.openfilmly.open_filmly.ui.design.FilmlyTheme
 import com.openfilmly.open_filmly.ui.design.FilmlyTypography
 
 /**
- * 首页主剧场视图（Hero 推荐映片、继续观看横滑轨、智能货架筛选胶囊、精选片库网格与专题片单）。
+ * 首页（媒体库）：1:1 对齐 Flutter `home_page.dart` 与苹果端排版。
+ * 顶栏 `媒体库` + 快捷分类条 + 16:9 最近播放 + 收藏/电影/电视剧干净 2:3 海报横滑架。
  */
 @Composable
 fun HomeScreen(
@@ -71,8 +89,9 @@ fun HomeScreen(
     ui: AppUiSnapshot
 ) {
     val c = FilmlyTheme.colors
-    val visibleMedia = state.filteredMedia()
-    val heroMedia = ui.continueWatching.firstOrNull()?.media ?: ui.allMedia.firstOrNull()
+    val favorites = ui.allMedia.filter { it.isFavorite }
+    val movies = ui.allMedia.filter { LibraryShelfClassifier.classify(it) == LibraryShelf.MOVIE }
+    val tvShows = ui.allMedia.filter { LibraryShelfClassifier.classify(it) == LibraryShelf.TV }
 
     Column(
         modifier = Modifier
@@ -84,7 +103,7 @@ fun HomeScreen(
             .padding(top = 12.dp, bottom = FilmlyDimens.dockBottomClearance),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 顶部编辑部眉题栏
+        // 顶部标题栏：媒体库 + 已整理 N 部影音 + 仅刷新与 + 两个圆形按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -92,371 +111,405 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "OPEN FILMLY",
-                    color = c.accent,
-                    style = FilmlyTypography.micro,
-                    letterSpacing = 1.6.sp
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "私人映象馆",
+                    text = "媒体库",
                     color = c.inkPrimary,
-                    style = FilmlyTypography.screenTitle
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.6).sp
+                )
+                Text(
+                    text = "已整理 ${ui.allMedia.size} 部影音",
+                    color = c.inkMuted,
+                    fontSize = 13.sp
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilmlyCircleButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "刷新",
+                    onClick = { state.runManualRescanDemo() }
+                )
+                FilmlyCircleButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "添加来源",
+                    onClick = { state.selectTab(FilmlyDockTab.SOURCES) }
+                )
+            }
+        }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(c.accentSoft)
-                        .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-                        .clickable { state.openOverlay(OverlayRoute.AGENT_CHAT) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                        .semantics { testTag = "home_agent_chip" },
-                    verticalAlignment = Alignment.CenterVertically
+        if (ui.allMedia.isEmpty()) {
+            FilmlyCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(28.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    FilmlyIconPlate(icon = Icons.Rounded.Movie, size = 48.dp)
+                    Text(text = "开始构建你的影视库", color = c.inkPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "AI 管家",
-                        color = c.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "挂载 SMB / NAS、WebDAV、Emby 或本地目录，自动整理海报与播放断点。",
+                        color = c.inkSecondary,
+                        fontSize = 13.sp
+                    )
+                    FilmlyButton(
+                        text = "添加来源",
+                        icon = Icons.Rounded.Add,
+                        onClick = { state.selectTab(FilmlyDockTab.SOURCES) }
+                    )
+                }
+            }
+        } else {
+            // 快捷分类胶囊条
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilmlyChip(
+                    label = "全部",
+                    selected = ui.selectedShelf == null,
+                    onClick = { state.selectShelf(null) }
+                )
+                listOf(
+                    Triple(LibraryShelf.MOVIE, "电影", Icons.Rounded.Movie),
+                    Triple(LibraryShelf.TV, "电视剧", Icons.Rounded.LiveTv),
+                    Triple(LibraryShelf.ANIME, "动漫", Icons.Rounded.AutoAwesome),
+                    Triple(LibraryShelf.DOCUMENTARY, "纪录片", Icons.Rounded.Public),
+                    Triple(LibraryShelf.VARIETY, "综艺", Icons.Rounded.MusicNote)
+                ).forEach { (shelf, label, icon) ->
+                    FilmlyChip(
+                        label = label,
+                        icon = icon,
+                        selected = ui.selectedShelf == shelf,
+                        onClick = { state.selectShelf(if (ui.selectedShelf == shelf) null else shelf) }
+                    )
+                }
+            }
+
+            val firstMediaId = (favorites.firstOrNull() ?: movies.firstOrNull() ?: tvShows.firstOrNull())?.id
+            if (ui.selectedShelf != null) {
+                val filtered = state.filteredMedia()
+                FilmlySectionHeader(
+                    title = "${ui.selectedShelf.label} (${filtered.size})"
+                )
+                PosterGridRows(
+                    items = filtered,
+                    state = state,
+                    tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                    firstCardMediaId = firstMediaId
+                )
+            } else {
+                // 最近播放 16:9 横滑货架
+                if (ui.continueWatching.isNotEmpty()) {
+                    FilmlySectionHeader(title = "最近播放")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(ui.continueWatching, key = { it.id }) { item ->
+                            ContinueWatchingStripCard(
+                                item = item,
+                                tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                                state = state
+                            )
+                        }
+                    }
+                }
+
+                if (favorites.isNotEmpty()) {
+                    PosterShelfRow(
+                        title = "收藏",
+                        trailing = "全部 ${favorites.size} ›",
+                        items = favorites.take(24),
+                        state = state,
+                        tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                        firstCardMediaId = firstMediaId,
+                        onSeeAll = { state.selectShelf(LibraryShelf.MOVIE) }
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.surface)
-                        .border(1.dp, c.hairline, CircleShape)
-                        .clickable { state.openOverlay(OverlayRoute.CONFIG) }
-                        .semantics { testTag = "home_config_btn" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "配置",
-                        tint = c.inkPrimary,
-                        modifier = Modifier.size(18.dp)
+                if (movies.isNotEmpty()) {
+                    PosterShelfRow(
+                        title = "电影",
+                        trailing = "全部 ${movies.size} ›",
+                        items = movies.take(24),
+                        state = state,
+                        tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                        firstCardMediaId = if (favorites.isEmpty()) firstMediaId else null,
+                        onSeeAll = { state.selectShelf(LibraryShelf.MOVIE) }
+                    )
+                }
+
+                if (tvShows.isNotEmpty()) {
+                    PosterShelfRow(
+                        title = "电视剧",
+                        trailing = "全部 ${tvShows.size} ›",
+                        items = tvShows.take(24),
+                        state = state,
+                        tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                        firstCardMediaId = if (favorites.isEmpty() && movies.isEmpty()) firstMediaId else null,
+                        onSeeAll = { state.selectShelf(LibraryShelf.TV) }
                     )
                 }
             }
         }
+    }
+}
 
-        // 首焦映片 Hero Banner
-        if (heroMedia != null) {
-            FilmlyCard(
-                modifier = Modifier.fillMaxWidth(),
-                elevated = true,
-                padding = PaddingValues(0.dp),
-                onClick = { state.openDetail(heroMedia.id) }
+@Composable
+private fun ContinueWatchingStripCard(
+    item: ContinueWatchingItem,
+    tmdbImageBaseUrl: String,
+    state: AppState
+) {
+    val c = FilmlyTheme.colors
+    Column(
+        modifier = Modifier
+            .width(228.dp)
+            .clickable { state.openPlayer(item.media.id) }
+            .semantics { testTag = "cw_card_${item.id}" },
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(128.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(0.8.dp, c.hairline, RoundedCornerShape(12.dp))
+        ) {
+            FilmlyPosterImage(
+                title = item.media.title,
+                posterUrl = item.media.backdropPath ?: item.media.posterPath,
+                tmdbImageBaseUrl = tmdbImageBaseUrl,
+                size = "w780",
+                cornerRadius = 12.dp,
+                imageCache = state.imageCache,
+                modifier = Modifier.fillMaxSize(),
+                backdropOnly = true
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC0A0B0E))
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayCircleFilled,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = item.progress.progressLabel,
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = FilmlyTypography.micro
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color.White.copy(alpha = 0.24f))
                 ) {
-                    FilmlyPosterImage(
-                        title = heroMedia.title,
-                        posterUrl = heroMedia.posterPath,
-                        year = heroMedia.year,
-                        rating = heroMedia.rating,
-                        imageCache = state.imageCache,
-                        modifier = Modifier.fillMaxSize(),
-                        backdropOnly = true
-                    )
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color(0xE60B0C10))
-                                )
-                            )
+                            .fillMaxWidth(item.progress.fractionWatched.toFloat().coerceIn(0.05f, 1f))
+                            .height(3.5.dp)
+                            .background(c.accent)
                     )
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilmlyStatusBadge(
-                            text = if (ui.continueWatching.isNotEmpty()) "继续热映 · ${heroMedia.genres.take(2).joinToString(" / ")}" else "精选首推",
-                            accent = true
-                        )
-                        Text(
-                            text = heroMedia.title,
-                            color = Color(0xFFF6F1E8),
-                            style = FilmlyTypography.heroTitle
-                        )
-                        Text(
-                            text = heroMedia.overview.orEmpty(),
-                            color = Color(0xCCEDE6DA),
-                            style = FilmlyTypography.caption,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilmlyButton(
-                                text = "立即放映",
-                                icon = Icons.Rounded.PlayArrow,
-                                onClick = { state.openPlayer(heroMedia.id) },
-                                tag = "hero_play_btn"
-                            )
-                            FilmlyButton(
-                                text = "影片详情",
-                                variant = FilmlyButtonVariant.GHOST,
-                                onClick = { state.openDetail(heroMedia.id) },
-                                tag = "hero_detail_btn"
-                            )
-                        }
-                    }
                 }
             }
         }
-
-        // 继续观看横滑轨道
-        if (ui.continueWatching.isNotEmpty()) {
-            FilmlySectionHeader(
-                title = "继续观看",
-                subtitle = "精确保存至毫秒的多端断点"
-            )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(ui.continueWatching, key = { it.id }) { item ->
-                    FilmlyCard(
-                        modifier = Modifier
-                            .width(235.dp)
-                            .semantics { testTag = "cw_card_${item.id}" },
-                        padding = PaddingValues(12.dp),
-                        onClick = { state.openPlayer(item.media.id) }
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FilmlyPosterImage(
-                                title = item.media.title,
-                                posterUrl = item.media.posterPath,
-                                year = item.media.year,
-                                rating = item.media.rating,
-                                imageCache = state.imageCache,
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .height(78.dp),
-                                compact = true
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    text = item.media.title,
-                                    color = c.inkPrimary,
-                                    style = FilmlyTypography.cardTitle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = item.progress.progressLabel,
-                                    color = c.inkSecondary,
-                                    style = FilmlyTypography.micro
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(c.surfaceMuted)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(item.progress.fractionWatched.toFloat().coerceIn(0.06f, 1f))
-                                            .height(4.dp)
-                                            .background(c.accent)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 货架分类筛选胶囊栏
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ShelfChip(
-                label = "全部 (${ui.allMedia.size})",
-                selected = ui.selectedShelf == null,
-                onClick = { state.selectShelf(null) }
-            )
-            listOf(
-                LibraryShelf.MOVIE,
-                LibraryShelf.TV,
-                LibraryShelf.ANIME,
-                LibraryShelf.DOCUMENTARY
-            ).forEach { shelf ->
-                ShelfChip(
-                    label = shelf.label,
-                    selected = ui.selectedShelf == shelf,
-                    onClick = { state.selectShelf(shelf) }
-                )
-            }
-        }
-
-        // 片库海报双列网格
-        FilmlySectionHeader(
-            title = ui.selectedShelf?.label ?: "全部藏片",
-            subtitle = "共 ${visibleMedia.size} 部本地与网络媒体"
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            visibleMedia.chunked(2).forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    pair.forEachIndexed { idx, item ->
-                        MediaGridTile(
-                            media = item,
-                            imageCache = state.imageCache,
-                            onClick = { state.openDetail(item.id) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { testTag = "media_card_${item.id}" }
-                        )
-                    }
-                    if (pair.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
-        // 智能专题片单区
-        if (ui.smartCollections.isNotEmpty()) {
-            FilmlySectionHeader(
-                title = "AI 智能策展片单",
-                subtitle = "按口碑、4K HDR 规格与偏好自动聚合"
-            )
-            ui.smartCollections.forEach { col ->
-                FilmlyCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FilmlyIconPlate(icon = Icons.Rounded.AutoAwesome)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = col.name, color = c.inkPrimary, style = FilmlyTypography.cardTitle)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(text = col.description, color = c.inkSecondary, style = FilmlyTypography.caption)
-                        }
-                        FilmlyStatusBadge(text = "${col.mediaIds.size} 部", accent = true)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShelfChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val c = FilmlyTheme.colors
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) c.accent else c.surface)
-            .border(1.dp, if (selected) Color.Transparent else c.hairline, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (selected) c.onAccent else c.inkSecondary,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-        )
-    }
-}
-
-@Composable
-private fun MediaGridTile(
-    media: Media,
-    imageCache: com.openfilmly.core.cache.FilmlyImageCache,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val c = FilmlyTheme.colors
-    FilmlyCard(
-        modifier = modifier,
-        padding = PaddingValues(10.dp),
-        onClick = onClick
-    ) {
-        FilmlyPosterImage(
-            title = media.title,
-            posterUrl = media.posterPath,
-            year = media.year,
-            rating = media.rating,
-            imageCache = imageCache,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.72f)
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = media.title,
-            color = c.inkPrimary,
-            style = FilmlyTypography.cardTitle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(3.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = listOfNotNull(
-                    media.year.takeIf { it.isNotBlank() },
-                    media.genres.firstOrNull()
-                ).joinToString(" · "),
-                color = c.inkMuted,
-                style = FilmlyTypography.caption,
-                maxLines = 1
+                text = item.media.title,
+                color = c.inkPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            if (!media.rating.isNullOrBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Star,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(12.dp)
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = "详情",
+                tint = c.inkMuted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable { state.openDetail(item.media.id) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PosterShelfRow(
+    title: String,
+    trailing: String,
+    items: List<Media>,
+    state: AppState,
+    tmdbImageBaseUrl: String,
+    firstCardMediaId: String?,
+    onSeeAll: () -> Unit
+) {
+    val c = FilmlyTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FilmlySectionHeader(
+            title = title,
+            trailing = {
+                Text(
+                    text = trailing,
+                    color = c.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(onClick = onSeeAll)
+                )
+            }
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(items, key = { "${title}_${it.id}" }) { media ->
+                MediaPosterTile(
+                    media = media,
+                    state = state,
+                    tmdbImageBaseUrl = tmdbImageBaseUrl,
+                    isFirstCard = media.id == firstCardMediaId,
+                    modifier = Modifier.width(120.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosterGridRows(
+    items: List<Media>,
+    state: AppState,
+    tmdbImageBaseUrl: String,
+    firstCardMediaId: String?
+) {
+    val rows = items.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        rows.forEach { row ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { media ->
+                    MediaPosterTile(
+                        media = media,
+                        state = state,
+                        tmdbImageBaseUrl = tmdbImageBaseUrl,
+                        isFirstCard = media.id == firstCardMediaId,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = media.rating!!,
-                        color = c.accent,
-                        style = FilmlyTypography.micro
-                    )
+                }
+                repeat(3 - row.size) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
     }
 }
 
+@Composable
+fun MediaPosterTile(
+    media: Media,
+    state: AppState,
+    tmdbImageBaseUrl: String = "",
+    isFirstCard: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val c = FilmlyTheme.colors
+    val rating = media.rating?.trim()?.takeIf { it.isNotEmpty() && it != "0" && it != "0.0" }
+    Column(
+        modifier = modifier
+            .then(
+                if (isFirstCard) Modifier.semantics { testTag = "media_card_first" }
+                else Modifier.semantics { testTag = "media_card_${media.id}" }
+            )
+            .clickable { state.openDetail(media.id) },
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+        ) {
+            FilmlyPosterImage(
+                title = media.title,
+                posterUrl = media.posterPath,
+                year = media.year,
+                rating = media.rating,
+                tmdbImageBaseUrl = tmdbImageBaseUrl,
+                cornerRadius = 12.dp,
+                imageCache = state.imageCache,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (rating != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFE89B3C),
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(text = rating, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (media.type == MediaType.TV) {
+                Text(
+                    text = "剧集",
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Text(
+            text = media.title,
+            color = c.inkPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = media.year.ifBlank { "—" },
+            color = c.inkMuted,
+            fontSize = 11.sp,
+            maxLines = 1
+        )
+    }
+}
+
 /**
- * 作品详情页：海报、技术规格标签、收藏开关、立即播放 / 选集列表与双引擎直切入口。
+ * 沉浸式作品详情页（1:1 对齐 Flutter `media_detail_page.dart`）：全宽剧照融合 + 评分/类型 + 播放/重头播/收藏 + 简介折叠 + 分集。
  */
 @Composable
 fun MediaDetailScreen(
@@ -465,143 +518,196 @@ fun MediaDetailScreen(
     ui: AppUiSnapshot
 ) {
     val c = FilmlyTheme.colors
+    var expandedOverview by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(c.canvas)
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp)
-            .padding(top = 12.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .padding(bottom = 36.dp)
     ) {
-        // 顶部返回与收藏操作栏
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(999.dp))
-                    .clickable { state.closeDetail() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .semantics { testTag = "detail_back_btn" },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = c.inkPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(text = "返回", color = c.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(if (media.isFavorite) c.accentSoft else c.surface)
-                    .border(1.dp, c.hairline, CircleShape)
-                    .clickable { state.toggleFavorite(media.id) }
-                    .semantics { testTag = "detail_favorite_btn" },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (media.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "收藏",
-                    tint = if (media.isFavorite) c.accent else c.inkSecondary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-
-        // 海报 + 基础信息
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.Top
+        // 顶部全宽剧照背景平滑渐变融合 + 浮动返回/收藏按钮
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(270.dp)
         ) {
             FilmlyPosterImage(
                 title = media.title,
-                posterUrl = media.posterPath,
-                year = media.year,
-                rating = media.rating,
+                posterUrl = media.backdropPath ?: media.posterPath,
+                tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
+                size = "w1280",
+                cornerRadius = 0.dp,
                 imageCache = state.imageCache,
-                modifier = Modifier
-                    .width(132.dp)
-                    .height(186.dp)
+                modifier = Modifier.fillMaxSize(),
+                backdropOnly = true
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text = media.title, color = c.inkPrimary, style = FilmlyTypography.screenTitle)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (media.year.isNotBlank()) FilmlyStatusBadge(media.year, accent = true)
-                    if (!media.rating.isNullOrBlank()) FilmlyStatusBadge("★ ${media.rating}")
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.35f),
+                                Color.Transparent,
+                                c.canvas.copy(alpha = 0.85f),
+                                c.canvas
+                            )
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { state.closeDetail() }
+                        .semantics { testTag = "detail_back_btn" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { state.toggleFavorite(media.id) }
+                        .semantics { testTag = "detail_favorite_btn" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (media.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "收藏",
+                        tint = if (media.isFavorite) c.accent else Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = media.genres.joinToString(" · ").ifBlank { media.type.rawValue.uppercase() },
-                    color = c.inkSecondary,
-                    style = FilmlyTypography.caption
+                    text = media.title,
+                    color = c.inkPrimary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                FilmlyButton(
-                    text = "立即播放",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = { state.openPlayer(media.id) },
-                    modifier = Modifier.fillMaxWidth(),
-                    tag = "detail_play_btn"
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!media.rating.isNullOrBlank()) {
+                        FilmlyStatusBadge("★ ${media.rating}", accent = true)
+                    }
+                    if (media.year.isNotBlank()) {
+                        Text(text = media.year, color = c.inkSecondary, fontSize = 12.5.sp)
+                    }
+                    FilmlyStatusBadge(LibraryShelfClassifier.classify(media).label)
+                    media.genres.take(2).forEach { g ->
+                        FilmlyStatusBadge(g)
+                    }
+                }
             }
         }
 
-        // 剧情简介卡
-        FilmlyCard(modifier = Modifier.fillMaxWidth()) {
-            Text(text = "故事简介", color = c.inkPrimary, style = FilmlyTypography.sectionHeading)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = media.overview.orEmpty().ifBlank { "暂无简介信息。" },
-                color = c.inkSecondary,
-                style = FilmlyTypography.body
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "源文件：${media.path}",
-                color = c.inkMuted,
-                style = FilmlyTypography.micro
-            )
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilmlyButton(
+                    text = "立即播放",
+                    icon = Icons.Rounded.PlayArrow,
+                    onClick = { state.openPlayer(media.id, ui.detailEpisodes.firstOrNull()?.id) },
+                    modifier = Modifier.weight(1f),
+                    tag = "detail_play_btn"
+                )
+                FilmlyCircleButton(
+                    icon = Icons.Rounded.Replay,
+                    contentDescription = "从头播放",
+                    onClick = { state.openPlayer(media.id, ui.detailEpisodes.firstOrNull()?.id) }
+                )
+            }
 
-        // 剧集分集列表
-        if (ui.detailEpisodes.isNotEmpty()) {
-            FilmlySectionHeader(
-                title = "分集目录",
-                subtitle = "共 ${ui.detailEpisodes.size} 集"
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ui.detailEpisodes.forEach { ep ->
-                    FilmlyCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        padding = PaddingValues(14.dp),
-                        onClick = { state.openPlayer(media.id, ep.id) }
-                    ) {
-                        Row(
+            if (!media.overview.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "剧情简介", color = c.inkPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = media.overview.orEmpty(),
+                        color = c.inkSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        maxLines = if (expandedOverview) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (expandedOverview) "收起" else "展开全部",
+                        color = c.accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { expandedOverview = !expandedOverview }
+                    )
+                }
+            }
+
+            if (ui.detailEpisodes.isNotEmpty()) {
+                FilmlySectionHeader(title = "剧集", subtitle = "共 ${ui.detailEpisodes.size} 集")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ui.detailEpisodes.forEach { ep ->
+                        FilmlyCard(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            padding = PaddingValues(14.dp),
+                            onClick = { state.openPlayer(media.id, ep.id) }
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(text = ep.displayLabel, color = c.inkPrimary, style = FilmlyTypography.cardTitle)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(text = ep.path, color = c.inkMuted, style = FilmlyTypography.micro, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = ep.displayLabel, color = c.inkPrimary, style = FilmlyTypography.cardTitle)
+                                    Text(
+                                        text = ep.path,
+                                        color = c.inkMuted,
+                                        style = FilmlyTypography.micro,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FilmlyIconPlate(icon = Icons.Rounded.PlayArrow, size = 34.dp)
                             }
-                            FilmlyIconPlate(icon = Icons.Rounded.PlayArrow, size = 34.dp)
                         }
                     }
                 }
+            }
+
+            FilmlyCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+                Text(text = "来源路径", color = c.inkMuted, style = FilmlyTypography.micro)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = media.fullPath ?: media.path, color = c.inkSecondary, style = FilmlyTypography.micro)
             }
         }
     }

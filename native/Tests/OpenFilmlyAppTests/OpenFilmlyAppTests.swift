@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreVideo
 import Foundation
 import OpenFilmlyCore
 import SwiftUI
@@ -200,5 +202,115 @@ final class OpenFilmlyAppTests: XCTestCase {
         appState.selectMacSidebar(.home)
         try await settleAndCapture("native_macos_light_home.png")
     }
+
+    @MainActor
+    func testRealVlcKitPlaybackOverSmbProxyReportsDurationAndPlaysCleanly() async throws {
+        // 生成真实 2 秒 640x360 H.264 MP4 测试片源并经由 512KB 本地流式代理喂给 VLCKit 真核解码
+        let tempMp4 = FileManager.default.temporaryDirectory.appendingPathComponent("vlc_smoke_\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: tempMp4) }
+        try await TempFileRangeSource.createRealH264SampleVideo(at: tempMp4, durationSeconds: 2.0)
+
+        let rangeSource = TempFileRangeSource(url: tempMp4)
+        let proxy = LocalHttpRangeProxyServer(source: rangeSource)
+        try await proxy.start()
+
+        let streamUrl = await proxy.urlFor(sourceId: tempMp4.path, displayName: "smoke.mp4")
+        let resolvedUrl = try XCTUnwrap(streamUrl)
+        let source = PlaybackSource(uri: resolvedUrl, sourceKind: .smb, prefersVlcEngine: true)
+
+        let vlc = VLCKitPlaybackEngine()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        // AppKit 默认 isReleasedWhenClosed = true，Swift ARC 作用域结束叠加 close() 会触发 objc_release 双重释放崩溃
+        window.isReleasedWhenClosed = false
+        let videoHostView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        videoHostView.wantsLayer = true
+        window.contentView = videoHostView
+        window.orderBack(nil)
+
+        vlc.attachDrawable(videoHostView)
+        try await vlc.open(source: source, startPositionMs: 0)
+        await vlc.play()
+
+        var gotDuration = false
+        for _ in 0..<80 {
+            if vlc.state.durationMs >= 1500 {
+                gotDuration = true
+                break
+            }
+            if vlc.state.errorMessage != nil { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertNil(vlc.state.errorMessage, "VLCKit 真实解码不应报错: \(vlc.state.errorMessage ?? "")")
+        XCTAssertTrue(gotDuration, "VLCKit 应在 8 秒内解析出真实 MP4 时长 (>=1500ms), 实际=\(vlc.state.durationMs)")
+        await vlc.teardown()
+        await proxy.stop()
+        window.orderOut(nil)
+        window.close()
+    }
     #endif
 }
+
+#if os(macOS)
+private actor TempFileRangeSource: RangeSource {
+    private let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    func length(of sourceId: String) async throws -> Int64 {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    func read(sourceId: String, start: Int64, end: Int64) async throws -> Data {
+        let fh = try FileHandle(forReadingFrom: url)
+        defer { try? fh.close() }
+        try fh.seek(toOffset: UInt64(max(0, start)))
+        let len = max(0, Int(end - start + 1))
+        return try fh.read(upToCount: len) ?? Data()
+    }
+
+    static func createRealH264SampleVideo(at url: URL, durationSeconds: Double) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 320,
+            AVVideoHeightKey: 180,
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+                kCVPixelBufferWidthKey as String: 320,
+                kCVPixelBufferHeightKey as String: 180,
+            ]
+        )
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let fps: Int32 = 15
+        let totalFrames = Int(durationSeconds * Double(fps))
+        for frameIndex in 0..<totalFrames {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            var pixelBuffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32ARGB, nil, &pixelBuffer)
+            if let pb = pixelBuffer {
+                adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(frameIndex), timescale: fps))
+            }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+    }
+}
+#endif

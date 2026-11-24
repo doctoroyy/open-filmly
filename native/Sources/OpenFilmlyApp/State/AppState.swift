@@ -13,6 +13,11 @@ public enum AppDestination: Hashable, Identifiable {
     case paywall
     case favorites
     case recentPlayed
+    case shelfGrid(LibraryShelf)
+    case smbBrowser(ResourceSource)
+    case webDavBrowser(ResourceSource)
+    case embyBrowser(ResourceSource)
+    case localFolders
 
     public var id: String {
         switch self {
@@ -25,6 +30,11 @@ public enum AppDestination: Hashable, Identifiable {
         case .paywall: return "paywall"
         case .favorites: return "favorites"
         case .recentPlayed: return "recent"
+        case .shelfGrid(let s): return "shelf_\(s.rawValue)"
+        case .smbBrowser(let src): return "smb_\(src.id)"
+        case .webDavBrowser(let src): return "webdav_\(src.id)"
+        case .embyBrowser(let src): return "emby_\(src.id)"
+        case .localFolders: return "local_folders"
         }
     }
 }
@@ -302,7 +312,11 @@ public final class AppState {
         case .recentPlayed:
             homeNavPath.removeAll()
             selectedMacItem = .recent
-        case .mediaDetail:
+        case .shelfGrid(let shelf):
+            homeNavPath.removeAll()
+            selectedMacItem = .shelf(shelf)
+            selectedShelfFilter = shelf
+        case .mediaDetail, .smbBrowser, .webDavBrowser, .embyBrowser, .localFolders:
             homeNavPath.append(destination)
         }
         #endif
@@ -634,17 +648,39 @@ public final class AppState {
 
     public func makePlaybackCoordinator() -> PlaybackCoordinator? {
         guard let progressRepo else { return nil }
+        let capturedConfig = config
         let resolver = PlaybackSourceResolver(
             smbService: smbService,
             proxyServer: proxyServer,
-            webDavConfigProvider: { [config] in
-                config.webdavUrl.isEmpty ? nil : WebDavConfig(baseUrl: config.webdavUrl, username: config.webdavUsername, password: config.webdavPassword)
+            smbConfigProvider: {
+                if let smbSrc = capturedConfig.resourceSources.first(where: { $0.type == .smb && $0.enabled && !$0.endpoint.isEmpty }) {
+                    let cleanShare = smbSrc.path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                    return SmbConfig(
+                        host: smbSrc.endpoint.replacingOccurrences(of: #"^smb://"#, with: "", options: [.regularExpression, .caseInsensitive]),
+                        port: UInt16(smbSrc.port) ?? 445,
+                        username: smbSrc.username.isEmpty ? (capturedConfig.smbUsername.isEmpty ? "guest" : capturedConfig.smbUsername) : smbSrc.username,
+                        password: smbSrc.password.isEmpty ? capturedConfig.smbPassword : smbSrc.password,
+                        domain: smbSrc.domain.isEmpty ? capturedConfig.smbDomain : smbSrc.domain,
+                        share: cleanShare.isEmpty ? capturedConfig.smbShare : cleanShare
+                    )
+                }
+                guard !capturedConfig.smbHost.isEmpty else { return nil }
+                return SmbConfig(
+                    host: capturedConfig.smbHost,
+                    username: capturedConfig.smbUsername.isEmpty ? "guest" : capturedConfig.smbUsername,
+                    password: capturedConfig.smbPassword,
+                    domain: capturedConfig.smbDomain,
+                    share: capturedConfig.smbShare
+                )
+            },
+            webDavConfigProvider: {
+                capturedConfig.webdavUrl.isEmpty ? nil : WebDavConfig(baseUrl: capturedConfig.webdavUrl, username: capturedConfig.webdavUsername, password: capturedConfig.webdavPassword)
             },
             embyService: embyService,
-            embySessionProvider: { [config, embyService] in
-                guard !config.embyUrl.isEmpty else { return nil }
+            embySessionProvider: { [embyService] in
+                guard !capturedConfig.embyUrl.isEmpty else { return nil }
                 return try await embyService.authenticate(
-                    EmbyConfig(baseUrl: config.embyUrl, username: config.embyUsername, password: config.embyPassword)
+                    EmbyConfig(baseUrl: capturedConfig.embyUrl, username: capturedConfig.embyUsername, password: capturedConfig.embyPassword)
                 )
             }
         )

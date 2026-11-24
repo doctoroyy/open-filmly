@@ -46,6 +46,7 @@ import com.openfilmly.core.network.WebDavService
 import com.openfilmly.core.playback.PlaybackEngineKind
 import com.openfilmly.core.playback.PlaybackEngineRouter
 import com.openfilmly.core.playback.PlaybackSourceDescriptor
+import com.openfilmly.core.playback.PlaybackSourceResolver
 import com.openfilmly.core.purchase.ProEntitlementState
 import com.openfilmly.core.purchase.ProEntitlementStore
 import com.openfilmly.open_filmly.platform.AndroidSecretStore
@@ -130,7 +131,9 @@ class AppState(
     val intelStore = IntelligenceStore(intelDatabase)
     val proStore = ProEntitlementStore(secretStore, billingGateway)
     val imageCache = FilmlyImageCache(File(appContext.cacheDir, "posters"), http)
+    val smbService = SmbService()
     val rangeProxy = LocalHttpRangeProxyServer()
+    val sourceResolver = PlaybackSourceResolver(smbService, rangeProxy)
 
     private val tmdbService = TmdbMetadataService(http)
     private val scannerService = LibraryScannerService(mediaRepository, episodeRepository, tmdbService)
@@ -290,16 +293,22 @@ class AppState(
         scope.launch {
             val media = mediaRepository.findById(mediaId) ?: return@launch
             val ep = episodeId?.let { id -> episodeRepository.listByShowId(mediaId).firstOrNull { it.id == id } }
-            val path = ep?.path ?: media.path
-            val saved = progressRepository.get(mediaId)
+            val saved = progressRepository.get(ep?.id ?: mediaId)
             val startMs = saved?.takeIf { it.hasResumePoint }?.positionMs?.toLong() ?: 0L
 
-            playbackRouter.open(
-                source = PlaybackSourceDescriptor(
-                    urlOrPath = path,
+            val descriptor = runCatching {
+                sourceResolver.resolve(media, ep, _ui.value.config, startMs)
+            }.getOrElse { err ->
+                _ui.value = _ui.value.copy(bannerMessage = "片源解析失败：${err.message ?: "未知错误"}")
+                PlaybackSourceDescriptor(
+                    urlOrPath = ep?.path ?: media.path,
                     title = media.title,
                     startPositionMs = startMs
-                ),
+                )
+            }
+
+            playbackRouter.open(
+                source = descriptor,
                 preferred = _ui.value.preferredPlayer
             )
             memoryService.recordEvent(mediaId, WatchEventKind.STARTED, positionMs = startMs.toInt())

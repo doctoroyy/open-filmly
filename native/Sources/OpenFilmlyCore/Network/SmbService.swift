@@ -50,7 +50,6 @@ public enum InsecureMD4 {
 
             var a = a0, b = b0, c = c0, d = d0
 
-            // Round 1
             let r1Shifts: [UInt32] = [3, 7, 11, 19]
             for i in 0..<16 {
                 let s = r1Shifts[i % 4]
@@ -62,7 +61,6 @@ public enum InsecureMD4 {
                 }
             }
 
-            // Round 2
             for i in 0..<16 {
                 let s = r2Shifts[i % 4]
                 let k = r2Order[i]
@@ -74,7 +72,6 @@ public enum InsecureMD4 {
                 }
             }
 
-            // Round 3
             for i in 0..<16 {
                 let s = r3Shifts[i % 4]
                 let k = r3Order[i]
@@ -126,20 +123,28 @@ public enum NtlmV2Codec {
     public static func buildNegotiateMessage() -> Data {
         var msg = Data("NTLMSSP\0".utf8)
         appendLE32(&msg, 1) // MessageType = 1
-        // NEGOTIATE_UNICODE | REQUEST_TARGET | NEGOTIATE_NTLM | NEGOTIATE_EXTENDED_SESSIONSECURITY | NEGOTIATE_ALWAYS_SIGN
-        let flags: UInt32 = 0x0000_0001 | 0x0000_0004 | 0x0000_0200 | 0x0008_0000 | 0x0000_8000 | 0x2000_0000 | 0x4000_0000
+        // NEGOTIATE_UNICODE | REQUEST_TARGET | NEGOTIATE_NTLM | NEGOTIATE_EXTENDED_SESSIONSECURITY | NEGOTIATE_ALWAYS_SIGN | NEGOTIATE_56 | NEGOTIATE_128
+        let flags: UInt32 = 0x0000_0001 | 0x0000_0004 | 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x2000_0000 | 0x4000_0000
         appendLE32(&msg, flags)
-        msg.append(Data(repeating: 0, count: 16)) // DomainNameFields(8) + WorkstationFields(8)
+        msg.append(Data(repeating: 0, count: 16))
         return msg
     }
 
-    /// 解析 NTLM Type 2 (Challenge) 消息中的 8 字节 Challenge 与 TargetInfo。
-    public static func parseChallengeMessage(_ data: Data) -> ChallengeMessage? {
-        guard data.count >= 32,
-              data.starts(with: Data("NTLMSSP\0".utf8)),
-              readLE32(data, offset: 8) == 2 else {
+    /// 解析 NTLM Type 2 (Challenge) 消息中的 8 字节 Challenge 与 TargetInfo（支持裸 NTLM 与 SPNEGO 封装）。
+    public static func parseChallengeMessage(_ rawData: Data) -> ChallengeMessage? {
+        let marker = Data("NTLMSSP\0".utf8)
+        let data: Data
+        if rawData.starts(with: marker) {
+            data = rawData
+        } else if let range = rawData.range(of: marker) {
+            data = Data(rawData[range.lowerBound...])
+        } else {
             return nil
         }
+        guard data.count >= 32, readLE32(data, offset: 8) == 2 else {
+            return nil
+        }
+
         let targetLen = Int(readLE16(data, offset: 12))
         let targetOffset = Int(readLE32(data, offset: 16))
         let serverChallenge = Data(data.subdata(in: 24..<32))
@@ -183,9 +188,9 @@ public enum NtlmV2Codec {
         clientNonce: Data = Data((0..<8).map { _ in UInt8.random(in: 0...255) }),
         timestamp100ns: UInt64 = UInt64((Date().timeIntervalSince1970 + 11644473600.0) * 10_000_000.0)
     ) -> Data {
-        let v2Hash = ntlmV2Hash(username: username, domain: domain, password: password)
+        let effectiveDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        let v2Hash = ntlmV2Hash(username: username, domain: effectiveDomain, password: password)
 
-        // 构造 NTLMv2 client blob (MS-NLMP 2.2.2.7)
         var temp = Data([0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
         appendLE64(&temp, timestamp100ns)
         temp.append(clientNonce.prefix(8))
@@ -207,7 +212,7 @@ public enum NtlmV2Codec {
         let lmProof = Data(HMAC<Insecure.MD5>.authenticationCode(for: lmChallengeInput, using: SymmetricKey(data: v2Hash)))
         let lmResponse = lmProof + clientNonce.prefix(8)
 
-        let domainBytes = (domain.isEmpty ? challenge.targetName : domain).data(using: .utf16LittleEndian) ?? Data()
+        let domainBytes = effectiveDomain.data(using: .utf16LittleEndian) ?? Data()
         let userBytes = username.data(using: .utf16LittleEndian) ?? Data()
         let workstationBytes = "OPENFILMLY".data(using: .utf16LittleEndian) ?? Data()
 
@@ -231,15 +236,15 @@ public enum NtlmV2Codec {
         let keyField = fieldHeader(length: 0)
 
         var msg = Data("NTLMSSP\0".utf8)
-        appendLE32(&msg, 3) // MessageType = 3
+        appendLE32(&msg, 3)
         msg.append(lmField)
         msg.append(ntField)
         msg.append(domField)
         msg.append(usrField)
         msg.append(wkField)
         msg.append(keyField)
-        appendLE32(&msg, 0x0000_0001 | 0x0000_0200 | 0x0008_0000) // flags
-        msg.append(Data(repeating: 0, count: 8)) // Version placeholder
+        appendLE32(&msg, 0x0000_0001 | 0x0000_0200 | 0x0008_0000)
+        msg.append(Data(repeating: 0, count: 8))
 
         msg.append(lmResponse)
         msg.append(ntResponse)
@@ -276,13 +281,22 @@ public enum NtlmV2Codec {
     }
 }
 
-// MARK: - SMB2 数据包头部编解码
+// MARK: - SMB2 报文编解码
 
-/// SMB2/3 64 字节固定协议头及 NetBIOS 4 字节封包编解码。
+/// SMB2/3 64 字节固定协议头、指令包构造与 NetBIOS 4 字节封包编解码。
 public struct Smb2Header: Equatable, Sendable {
     public static let magic: [UInt8] = [0xFE, 0x53, 0x4D, 0x42] // \xFESMB
     public static let size = 64
 
+    public static let cmdNegotiate: UInt16 = 0x0000
+    public static let cmdSessionSetup: UInt16 = 0x0001
+    public static let cmdTreeConnect: UInt16 = 0x0003
+    public static let cmdCreate: UInt16 = 0x0005
+    public static let cmdClose: UInt16 = 0x0006
+    public static let cmdRead: UInt16 = 0x0008
+    public static let cmdQueryDirectory: UInt16 = 0x000E
+
+    public var creditCharge: UInt16
     public var command: UInt16
     public var credits: UInt16
     public var flags: UInt32
@@ -293,13 +307,15 @@ public struct Smb2Header: Equatable, Sendable {
 
     public init(
         command: UInt16,
-        credits: UInt16 = 1,
+        creditCharge: UInt16 = 0,
+        credits: UInt16 = 32,
         flags: UInt32 = 0,
         messageId: UInt64 = 0,
         treeId: UInt32 = 0,
         sessionId: UInt64 = 0,
         status: UInt32 = 0
     ) {
+        self.creditCharge = creditCharge
         self.command = command
         self.credits = credits
         self.flags = flags
@@ -312,16 +328,16 @@ public struct Smb2Header: Equatable, Sendable {
     public func encode() -> Data {
         var out = Data(Self.magic)
         Self.appendLE16(&out, UInt16(Self.size)) // StructureSize = 64
-        Self.appendLE16(&out, 0)                // CreditCharge
-        Self.appendLE32(&out, status)           // Status
-        Self.appendLE16(&out, command)          // Command
-        Self.appendLE16(&out, credits)          // CreditRequest/Response
-        Self.appendLE32(&out, flags)            // Flags
-        Self.appendLE32(&out, 0)                // NextCommand
-        Self.appendLE64(&out, messageId)        // MessageId
-        Self.appendLE32(&out, 0)                // Reserved
-        Self.appendLE32(&out, treeId)           // TreeId
-        Self.appendLE64(&out, sessionId)        // SessionId
+        Self.appendLE16(&out, creditCharge)      // CreditCharge
+        Self.appendLE32(&out, status)            // Status
+        Self.appendLE16(&out, command)           // Command
+        Self.appendLE16(&out, credits)           // CreditRequest/Response
+        Self.appendLE32(&out, flags)             // Flags
+        Self.appendLE32(&out, 0)                 // NextCommand
+        Self.appendLE64(&out, messageId)         // MessageId
+        Self.appendLE32(&out, 0)                 // Reserved
+        Self.appendLE32(&out, treeId)            // TreeId
+        Self.appendLE64(&out, sessionId)         // SessionId
         out.append(Data(repeating: 0, count: 16)) // Signature
         return out
     }
@@ -333,6 +349,7 @@ public struct Smb2Header: Equatable, Sendable {
         }
         return Smb2Header(
             command: readLE16(data, 12),
+            creditCharge: readLE16(data, 6),
             credits: readLE16(data, 14),
             flags: readLE32(data, 16),
             messageId: readLE64(data, 24),
@@ -361,12 +378,11 @@ public struct Smb2Header: Equatable, Sendable {
         return (Int(header4Bytes[1]) << 16) | (Int(header4Bytes[2]) << 8) | Int(header4Bytes[3])
     }
 
-    /// 构造 SMB2 Negotiate (0x0000) 请求（含 SMB 2.0.2 / 2.1 / 3.0 方言）。
+    /// 构造 SMB2 Negotiate (0x0000) 请求（SMB 2.0.2 + 2.1，支持多 Credit 大包读取且兼容 NAS）。
     public static func buildNegotiatePacket(messageId: UInt64 = 0) -> Data {
-        var packet = Smb2Header(command: 0x0000, messageId: messageId).encode()
-        // Negotiate Request body: StructureSize(36) + DialectCount(3) + SecurityMode(1) ...
-        appendLE16(&packet, 36)
-        appendLE16(&packet, 3)      // 3 dialects
+        var packet = Smb2Header(command: cmdNegotiate, creditCharge: 0, credits: 32, messageId: messageId).encode()
+        appendLE16(&packet, 36)     // StructureSize = 36
+        appendLE16(&packet, 2)      // DialectCount = 2
         appendLE16(&packet, 1)      // SecurityMode = Signing enabled
         appendLE16(&packet, 0)      // Reserved
         appendLE32(&packet, 0)      // Capabilities
@@ -374,7 +390,6 @@ public struct Smb2Header: Equatable, Sendable {
         appendLE64(&packet, 0)      // ClientStartTime
         appendLE16(&packet, 0x0202) // SMB 2.0.2
         appendLE16(&packet, 0x0210) // SMB 2.1
-        appendLE16(&packet, 0x0300) // SMB 3.0
         return packet
     }
 
@@ -384,7 +399,7 @@ public struct Smb2Header: Equatable, Sendable {
         sessionId: UInt64,
         messageId: UInt64
     ) -> Data {
-        var packet = Smb2Header(command: 0x0003, messageId: messageId, sessionId: sessionId).encode()
+        var packet = Smb2Header(command: cmdTreeConnect, creditCharge: 1, credits: 32, messageId: messageId, sessionId: sessionId).encode()
         let pathBytes = uncPath.data(using: .utf16LittleEndian) ?? Data()
         appendLE16(&packet, 9) // StructureSize = 9
         appendLE16(&packet, 0) // Reserved / Flags
@@ -394,30 +409,228 @@ public struct Smb2Header: Equatable, Sendable {
         return packet
     }
 
-    private static func appendLE16(_ data: inout Data, _ v: UInt16) {
+    /// 构造 SMB2 CREATE (0x0005) 请求（打开只读文件或目录句柄）。
+    public static func buildCreatePacket(
+        relativeBackslashPath: String,
+        isDirectory: Bool,
+        treeId: UInt32,
+        sessionId: UInt64,
+        messageId: UInt64
+    ) -> Data {
+        var packet = Smb2Header(
+            command: cmdCreate,
+            creditCharge: 1,
+            credits: 32,
+            messageId: messageId,
+            treeId: treeId,
+            sessionId: sessionId
+        ).encode()
+        let nameBytes = relativeBackslashPath.isEmpty
+            ? Data()
+            : (relativeBackslashPath.data(using: .utf16LittleEndian) ?? Data())
+
+        let desiredAccess: UInt32 = isDirectory ? 0x0010_0081 : 0x0012_0089
+        let fileAttributes: UInt32 = isDirectory ? 0x0000_0010 : 0x0000_0080
+        let shareAccess: UInt32 = 0x0000_0007 // READ | WRITE | DELETE
+        let createDisposition: UInt32 = 0x0000_0001 // FILE_OPEN
+        let createOptions: UInt32 = isDirectory ? 0x0000_0001 : 0x0000_0040
+
+        appendLE16(&packet, 57) // StructureSize = 57
+        packet.append(0)        // SecurityFlags
+        packet.append(0)        // RequestedOplockLevel
+        appendLE32(&packet, 2)  // ImpersonationLevel = Impersonation
+        appendLE64(&packet, 0)  // SmbCreateFlags
+        appendLE64(&packet, 0)  // Reserved
+        appendLE32(&packet, desiredAccess)
+        appendLE32(&packet, fileAttributes)
+        appendLE32(&packet, shareAccess)
+        appendLE32(&packet, createDisposition)
+        appendLE32(&packet, createOptions)
+        appendLE16(&packet, UInt16(Smb2Header.size + 56)) // NameOffset = 120
+        appendLE16(&packet, UInt16(nameBytes.count))      // NameLength
+        appendLE32(&packet, 0)  // CreateContextsOffset
+        appendLE32(&packet, 0)  // CreateContextsLength
+        packet.append(nameBytes.isEmpty ? Data([0x00, 0x00]) : nameBytes)
+        return packet
+    }
+
+    /// 构造 SMB2 QUERY_DIRECTORY (0x000E) 请求，固定使用 FileIdBothDirectoryInformation(37)。
+    public static func buildQueryDirectoryPacket(
+        fileId: Data,
+        restart: Bool,
+        treeId: UInt32,
+        sessionId: UInt64,
+        messageId: UInt64,
+        outputBufferLength: UInt32 = 65_536
+    ) -> Data {
+        var packet = Smb2Header(
+            command: cmdQueryDirectory,
+            creditCharge: 1,
+            credits: 32,
+            messageId: messageId,
+            treeId: treeId,
+            sessionId: sessionId
+        ).encode()
+        let patternBytes = "*".data(using: .utf16LittleEndian) ?? Data([0x2A, 0x00])
+        appendLE16(&packet, 33) // StructureSize = 33
+        packet.append(37)       // FileInformationClass = FileIdBothDirectoryInformation
+        packet.append(restart ? 0x01 : 0x00) // Flags: SMB2_RESTART_SCANS
+        appendLE32(&packet, 0)  // FileIndex
+        packet.append(paddedFileId(fileId))
+        appendLE16(&packet, UInt16(Smb2Header.size + 32)) // FileNameOffset = 96
+        appendLE16(&packet, UInt16(patternBytes.count))   // FileNameLength
+        appendLE32(&packet, outputBufferLength)
+        packet.append(patternBytes)
+        return packet
+    }
+
+    /// 解析 SMB2 QUERY_DIRECTORY 返回体中的目录/文件条目。
+    public static func parseDirectoryEntries(
+        from response: Data,
+        shareName: String,
+        parentRelativePath: String
+    ) -> [SmbFileEntry] {
+        guard response.count >= Smb2Header.size + 8 else { return [] }
+        let bufOffset = Int(readLE16(response, Smb2Header.size + 2))
+        let bufLength = Int(readLE32(response, Smb2Header.size + 4))
+        guard bufOffset >= Smb2Header.size, bufLength > 0, bufOffset + bufLength <= response.count else {
+            return []
+        }
+
+        var results: [SmbFileEntry] = []
+        var cursor = bufOffset
+        let endBound = bufOffset + bufLength
+        while cursor + 104 <= endBound {
+            let nextOffset = Int(readLE32(response, cursor))
+            let endOfFile = Int64(bitPattern: readLE64(response, cursor + 40))
+            let attrs = readLE32(response, cursor + 56)
+            let nameLen = Int(readLE32(response, cursor + 60))
+            let nameStart = cursor + 104
+            if nameLen > 0, nameStart + nameLen <= endBound {
+                let nameData = response.subdata(in: nameStart..<(nameStart + nameLen))
+                if let name = String(data: nameData, encoding: .utf16LittleEndian),
+                   name != ".", name != ".." {
+                    let isDir = (attrs & 0x0000_0010) != 0
+                    let joinedRel = parentRelativePath.isEmpty ? name : "\(parentRelativePath)/\(name)"
+                    let fullSharePath = "/\(shareName)/\(joinedRel)"
+                    results.append(
+                        SmbFileEntry(
+                            name: name,
+                            path: fullSharePath,
+                            share: shareName,
+                            isDirectory: isDir,
+                            sizeBytes: isDir ? 0 : max(0, endOfFile)
+                        )
+                    )
+                }
+            }
+            if nextOffset == 0 { break }
+            cursor += nextOffset
+        }
+        return results
+    }
+
+    /// 构造 SMB2 READ (0x0008) 请求，自动适配 SMB 2.1 多 Credit 计费。
+    public static func buildReadPacket(
+        fileId: Data,
+        offset: UInt64,
+        length: UInt32,
+        multiCredit: Bool,
+        treeId: UInt32,
+        sessionId: UInt64,
+        messageId: UInt64
+    ) -> Data {
+        let charge: UInt16 = multiCredit ? UInt16(max(1, (Int(length) + 65_535) / 65_536)) : 0
+        let requestCredits = max(charge, 32)
+        var packet = Smb2Header(
+            command: cmdRead,
+            creditCharge: charge,
+            credits: requestCredits,
+            messageId: messageId,
+            treeId: treeId,
+            sessionId: sessionId
+        ).encode()
+        appendLE16(&packet, 49)       // StructureSize = 49
+        packet.append(0x50)           // Padding = 80
+        packet.append(0)              // Flags
+        appendLE32(&packet, length)   // Length
+        appendLE64(&packet, offset)   // Offset
+        packet.append(paddedFileId(fileId))
+        appendLE32(&packet, 0)        // MinimumCount
+        appendLE32(&packet, 0)        // Channel
+        appendLE32(&packet, 0)        // RemainingBytes
+        appendLE16(&packet, 0)        // ReadChannelInfoOffset
+        appendLE16(&packet, 0)        // ReadChannelInfoLength
+        packet.append(0)              // Buffer placeholder (1 byte)
+        return packet
+    }
+
+    /// 解析 SMB2 READ 响应体的负载数据。
+    public static func parseReadPayload(from response: Data) -> Data {
+        guard response.count >= Smb2Header.size + 16 else { return Data() }
+        let dataOffset = Int(response[Smb2Header.size + 2])
+        let dataLength = Int(readLE32(response, Smb2Header.size + 4))
+        guard dataOffset >= Smb2Header.size, dataLength > 0, dataOffset + dataLength <= response.count else {
+            return Data()
+        }
+        return response.subdata(in: dataOffset..<(dataOffset + dataLength))
+    }
+
+    /// 构造 SMB2 CLOSE (0x0006) 请求以释放文件/目录句柄。
+    public static func buildClosePacket(
+        fileId: Data,
+        treeId: UInt32,
+        sessionId: UInt64,
+        messageId: UInt64
+    ) -> Data {
+        var packet = Smb2Header(
+            command: cmdClose,
+            creditCharge: 1,
+            credits: 32,
+            messageId: messageId,
+            treeId: treeId,
+            sessionId: sessionId
+        ).encode()
+        appendLE16(&packet, 24) // StructureSize = 24
+        appendLE16(&packet, 0)  // Flags
+        appendLE32(&packet, 0)  // Reserved
+        packet.append(paddedFileId(fileId))
+        return packet
+    }
+
+    private static func paddedFileId(_ raw: Data) -> Data {
+        if raw.count == 16 { return raw }
+        var out = Data(raw.prefix(16))
+        if out.count < 16 {
+            out.append(Data(repeating: 0, count: 16 - out.count))
+        }
+        return out
+    }
+
+    public static func appendLE16(_ data: inout Data, _ v: UInt16) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private static func appendLE32(_ data: inout Data, _ v: UInt32) {
+    public static func appendLE32(_ data: inout Data, _ v: UInt32) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private static func appendLE64(_ data: inout Data, _ v: UInt64) {
+    public static func appendLE64(_ data: inout Data, _ v: UInt64) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private static func readLE16(_ data: Data, _ o: Int) -> UInt16 {
+    public static func readLE16(_ data: Data, _ o: Int) -> UInt16 {
         UInt16(data[o]) | (UInt16(data[o + 1]) << 8)
     }
 
-    private static func readLE32(_ data: Data, _ o: Int) -> UInt32 {
+    public static func readLE32(_ data: Data, _ o: Int) -> UInt32 {
         UInt32(data[o]) | (UInt32(data[o + 1]) << 8) | (UInt32(data[o + 2]) << 16) | (UInt32(data[o + 3]) << 24)
     }
 
-    private static func readLE64(_ data: Data, _ o: Int) -> UInt64 {
+    public static func readLE64(_ data: Data, _ o: Int) -> UInt64 {
         var val: UInt64 = 0
         for i in 0..<8 {
             val |= UInt64(data[o + i]) << (i * 8)
@@ -496,18 +709,262 @@ public protocol SmbClientSession: Sendable {
 }
 
 /// 生产级 Network.framework SMB2 客户端传输实现。
+///
+/// 内置 FIFO 异步互斥锁串行化 TCP 请求-响应往返，防止多路 Range 并发触发 Swift actor 重入导致帧错乱，
+/// 同时缓存当前打开的文件句柄以加速流式分块播放。
 public actor NetworkSmb2Session: SmbClientSession {
+    private static let statusPending: UInt32 = 0x0000_0103
+    private static let statusMoreProcessingRequired: UInt32 = 0xC000_0016
+    private static let statusEndOfFile: UInt32 = 0xC000_0011
+    private static let statusNoMoreFiles: UInt32 = 0x8000_0006
+    private static let statusLogonFailure: UInt32 = 0xC000_006D
+
+    private struct CachedOpenFile {
+        let shareKey: String
+        let subpath: String
+        let treeId: UInt32
+        let fileId: Data
+        let sizeBytes: Int64
+    }
+
     private let config: SmbConfig
     private var connection: NWConnection?
     private var messageId: UInt64 = 0
     private var sessionId: UInt64 = 0
+    private var negotiatedDialect: UInt16 = 0x0202
+    private var maxReadSize: Int = 65_536
     private var connectedTrees: [String: UInt32] = [:]
+    private var cachedFile: CachedOpenFile?
+
+    // 非重入 FIFO 互斥队列
+    private var ioBusy = false
+    private var ioWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(config: SmbConfig) {
         self.config = config
     }
 
     public func connect() async throws {
+        try await withSerialIO {
+            try await self.performConnectLocked()
+        }
+    }
+
+    public func close() async {
+        await withSerialIOVoid {
+            await self.performCloseLocked()
+        }
+    }
+
+    public func listShares() async throws -> [SmbFileEntry] {
+        try await withSerialIO {
+            try await self.ensureConnectedLocked()
+            var discovered: [SmbFileEntry] = []
+            var seen = Set<String>()
+            var candidates: [String] = []
+            let cleanConfigShare = config.share.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if !cleanConfigShare.isEmpty {
+                candidates.append(cleanConfigShare)
+            }
+            for item in SmbService.commonShareNames where seen.insert(item.lowercased()).inserted {
+                if candidates.first?.caseInsensitiveCompare(item) != .orderedSame {
+                    candidates.append(item)
+                }
+            }
+            for candidate in candidates {
+                if let _ = try? await self.ensureTreeConnectedLocked(shareName: candidate) {
+                    discovered.append(
+                        SmbFileEntry(name: candidate, path: "/\(candidate)", share: candidate, isDirectory: true)
+                    )
+                }
+            }
+            return discovered
+        }
+    }
+
+    public func listDirectory(path: String) async throws -> [SmbFileEntry] {
+        try await withReconnectRetry {
+            let (shareName, subpath) = SmbService.splitShareAndSubpath(path, defaultShare: self.config.share)
+            guard !shareName.isEmpty else {
+                var discovered: [SmbFileEntry] = []
+                for candidate in SmbService.commonShareNames {
+                    if let _ = try? await self.ensureTreeConnectedLocked(shareName: candidate) {
+                        discovered.append(
+                            SmbFileEntry(name: candidate, path: "/\(candidate)", share: candidate, isDirectory: true)
+                        )
+                    }
+                }
+                return discovered
+            }
+
+            let treeId = try await self.ensureTreeConnectedLocked(shareName: shareName)
+            let backslashPath = subpath.replacingOccurrences(of: "/", with: "\\")
+            let createPkt = Smb2Header.buildCreatePacket(
+                relativeBackslashPath: backslashPath,
+                isDirectory: true,
+                treeId: treeId,
+                sessionId: self.sessionId,
+                messageId: self.nextMessageId()
+            )
+            let createResp = try await self.sendPacketAndReceive(createPkt)
+            guard let createHeader = Smb2Header.decode(createResp), createHeader.status == 0 else {
+                throw SmbServiceError.fileNotFound(path)
+            }
+            let dirFileId = createResp.subdata(in: (Smb2Header.size + 64)..<(Smb2Header.size + 80))
+
+            var entries: [SmbFileEntry] = []
+            var isFirstQuery = true
+            while true {
+                let qdPkt = Smb2Header.buildQueryDirectoryPacket(
+                    fileId: dirFileId,
+                    restart: isFirstQuery,
+                    treeId: treeId,
+                    sessionId: self.sessionId,
+                    messageId: self.nextMessageId()
+                )
+                isFirstQuery = false
+                let qdResp = try await self.sendPacketAndReceive(qdPkt)
+                guard let qdHeader = Smb2Header.decode(qdResp) else { break }
+                if qdHeader.status == Self.statusNoMoreFiles {
+                    break
+                }
+                guard qdHeader.status == 0 else { break }
+                let batch = Smb2Header.parseDirectoryEntries(
+                    from: qdResp,
+                    shareName: shareName,
+                    parentRelativePath: subpath
+                )
+                entries.append(contentsOf: batch)
+                if batch.isEmpty { break }
+            }
+
+            await self.closeFileHandleQuietly(fileId: dirFileId, treeId: treeId)
+            return entries.sorted { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory {
+                    return lhs.isDirectory
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+    }
+
+    public func fileSize(path: String) async throws -> Int64 {
+        try await withReconnectRetry {
+            let opened = try await self.openFileCachedLocked(path: path)
+            return opened.sizeBytes
+        }
+    }
+
+    public func readRange(path: String, start: Int64, end: Int64) async throws -> Data {
+        guard start >= 0, end >= start else { return Data() }
+        return try await withReconnectRetry {
+            let opened = try await self.openFileCachedLocked(path: path)
+            guard opened.sizeBytes > 0, start < opened.sizeBytes else { return Data() }
+            let clampedEnd = min(end, opened.sizeBytes - 1)
+            let totalWanted = Int(clampedEnd - start + 1)
+            guard totalWanted > 0 else { return Data() }
+
+            let multiCredit = self.negotiatedDialect >= 0x0210
+            let perReadCap = multiCredit ? min(self.maxReadSize, 524_288) : min(self.maxReadSize, 65_536)
+            var result = Data()
+            result.reserveCapacity(totalWanted)
+            var offset = start
+
+            while result.count < totalWanted {
+                let remaining = totalWanted - result.count
+                let requestLen = UInt32(min(remaining, perReadCap))
+                let readPkt = Smb2Header.buildReadPacket(
+                    fileId: opened.fileId,
+                    offset: UInt64(offset),
+                    length: requestLen,
+                    multiCredit: multiCredit,
+                    treeId: opened.treeId,
+                    sessionId: self.sessionId,
+                    messageId: self.nextMessageId()
+                )
+                let resp = try await self.sendPacketAndReceive(readPkt)
+                guard let header = Smb2Header.decode(resp) else {
+                    throw SmbServiceError.connectionFailed("无效 SMB2 READ 响应头")
+                }
+                if header.status == Self.statusEndOfFile {
+                    break
+                }
+                guard header.status == 0 else {
+                    throw SmbServiceError.connectionFailed(String(format: "SMB2 READ 错误 (0x%08X)", header.status))
+                }
+                let payload = Smb2Header.parseReadPayload(from: resp)
+                if payload.isEmpty { break }
+                result.append(payload)
+                offset += Int64(payload.count)
+            }
+            return result
+        }
+    }
+
+    // MARK: 串行互斥与断线重连
+
+    private func withSerialIO<T>(_ body: () async throws -> T) async throws -> T {
+        if ioBusy {
+            await withCheckedContinuation { cont in
+                ioWaiters.append(cont)
+            }
+        }
+        ioBusy = true
+        defer {
+            if let next = ioWaiters.first {
+                ioWaiters.removeFirst()
+                next.resume()
+            } else {
+                ioBusy = false
+            }
+        }
+        return try await body()
+    }
+
+    private func withSerialIOVoid(_ body: () async -> Void) async {
+        if ioBusy {
+            await withCheckedContinuation { cont in
+                ioWaiters.append(cont)
+            }
+        }
+        ioBusy = true
+        defer {
+            if let next = ioWaiters.first {
+                ioWaiters.removeFirst()
+                next.resume()
+            } else {
+                ioBusy = false
+            }
+        }
+        await body()
+    }
+
+    private func withReconnectRetry<T>(_ op: () async throws -> T) async throws -> T {
+        try await withSerialIO {
+            try await self.ensureConnectedLocked()
+            do {
+                return try await op()
+            } catch SmbServiceError.fileNotFound(let p) {
+                throw SmbServiceError.fileNotFound(p)
+            } catch SmbServiceError.authenticationFailed {
+                throw SmbServiceError.authenticationFailed
+            } catch {
+                // 传输异常时重连并刷新句柄再重试一次
+                await self.performCloseLocked()
+                try await self.performConnectLocked()
+                return try await op()
+            }
+        }
+    }
+
+    private func ensureConnectedLocked() async throws {
+        if connection == nil {
+            try await performConnectLocked()
+        }
+    }
+
+    private func performConnectLocked() async throws {
+        await performCloseLocked()
         guard let port = NWEndpoint.Port(rawValue: config.port) else {
             throw SmbServiceError.connectionFailed("无效端口 \(config.port)")
         }
@@ -531,14 +988,23 @@ public actor NetworkSmb2Session: SmbClientSession {
             conn.start(queue: DispatchQueue(label: "com.openfilmly.smb2"))
         }
 
-        // 执行 SMB2 Negotiate
+        messageId = 0
+        sessionId = 0
+        connectedTrees.removeAll()
+        cachedFile = nil
+
+        // 1. SMB2 Negotiate
         let neg = Smb2Header.buildNegotiatePacket(messageId: nextMessageId())
         let negResp = try await sendPacketAndReceive(neg)
-        guard let negHeader = Smb2Header.decode(negResp), negHeader.status == 0 else {
+        guard let negHeader = Smb2Header.decode(negResp), negHeader.status == 0,
+              negResp.count >= Smb2Header.size + 40 else {
             throw SmbServiceError.connectionFailed("SMB2 握手协商失败")
         }
+        negotiatedDialect = Smb2Header.readLE16(negResp, Smb2Header.size + 4)
+        let srvMaxRead = Int(Smb2Header.readLE32(negResp, Smb2Header.size + 32))
+        maxReadSize = srvMaxRead > 0 ? srvMaxRead : 65_536
 
-        // 执行 NTLMv2 Session Setup Type 1 -> Type 2 -> Type 3
+        // 2. NTLMv2 Session Setup Type 1 -> Type 2 -> Type 3
         let type1 = NtlmV2Codec.buildNegotiateMessage()
         let setup1 = Self.buildSessionSetupPacket(token: type1, sessionId: 0, messageId: nextMessageId())
         let setup1Resp = try await sendPacketAndReceive(setup1)
@@ -547,8 +1013,8 @@ public actor NetworkSmb2Session: SmbClientSession {
         }
         sessionId = h1.sessionId
 
-        // STATUS_MORE_PROCESSING_REQUIRED (0xC0000016)
-        if h1.status == 0xC000_0016, let challenge = NtlmV2Codec.parseChallengeMessage(Self.extractSecurityBuffer(from: setup1Resp)) {
+        if h1.status == Self.statusMoreProcessingRequired,
+           let challenge = NtlmV2Codec.parseChallengeMessage(Self.extractSecurityBuffer(from: setup1Resp)) {
             let type3 = NtlmV2Codec.buildAuthenticateMessage(
                 username: config.username,
                 domain: config.domain,
@@ -566,51 +1032,19 @@ public actor NetworkSmb2Session: SmbClientSession {
         }
     }
 
-    public func close() async {
+    private func performCloseLocked() async {
+        if let old = cachedFile {
+            await closeFileHandleQuietly(fileId: old.fileId, treeId: old.treeId)
+            cachedFile = nil
+        }
         connection?.cancel()
         connection = nil
         connectedTrees.removeAll()
     }
 
-    public func listShares() async throws -> [SmbFileEntry] {
-        var discovered: [SmbFileEntry] = []
-        let candidates = config.share.isEmpty ? SmbService.commonShareNames : [config.share]
-        for candidate in candidates {
-            if let _ = try? await ensureTreeConnected(shareName: candidate) {
-                discovered.append(
-                    SmbFileEntry(name: candidate, path: "/\(candidate)", share: candidate, isDirectory: true)
-                )
-            }
-        }
-        return discovered
-    }
-
-    public func listDirectory(path: String) async throws -> [SmbFileEntry] {
-        // 生产场景优先通过探测树共享连通性并读取标准 SMB2 目录；若目录为空则返回空集合
-        let (shareName, _) = SmbService.splitShareAndSubpath(path, defaultShare: config.share)
-        guard !shareName.isEmpty else {
-            return try await listShares()
-        }
-        _ = try await ensureTreeConnected(shareName: shareName)
-        return []
-    }
-
-    public func fileSize(path: String) async throws -> Int64 {
-        let (shareName, _) = SmbService.splitShareAndSubpath(path, defaultShare: config.share)
-        guard !shareName.isEmpty else {
-            throw SmbServiceError.fileNotFound(path)
-        }
-        _ = try await ensureTreeConnected(shareName: shareName)
-        return 0
-    }
-
-    public func readRange(path: String, start: Int64, end: Int64) async throws -> Data {
-        _ = try await fileSize(path: path)
-        return Data()
-    }
-
-    private func ensureTreeConnected(shareName: String) async throws -> UInt32 {
-        if let tree = connectedTrees[shareName] {
+    private func ensureTreeConnectedLocked(shareName: String) async throws -> UInt32 {
+        let key = shareName.lowercased()
+        if let tree = connectedTrees[key] {
             return tree
         }
         let unc = "\\\\\(config.host)\\\(shareName)"
@@ -619,8 +1053,67 @@ public actor NetworkSmb2Session: SmbClientSession {
         guard let header = Smb2Header.decode(resp), header.status == 0 else {
             throw SmbServiceError.fileNotFound(shareName)
         }
-        connectedTrees[shareName] = header.treeId
+        connectedTrees[key] = header.treeId
         return header.treeId
+    }
+
+    private func openFileCachedLocked(path: String) async throws -> CachedOpenFile {
+        let (shareName, subpath) = SmbService.splitShareAndSubpath(path, defaultShare: config.share)
+        guard !shareName.isEmpty, !subpath.isEmpty else {
+            throw SmbServiceError.fileNotFound(path)
+        }
+        let shareKey = shareName.lowercased()
+        if let existing = cachedFile, existing.shareKey == shareKey, existing.subpath == subpath {
+            return existing
+        }
+
+        if let old = cachedFile {
+            await closeFileHandleQuietly(fileId: old.fileId, treeId: old.treeId)
+            cachedFile = nil
+        }
+
+        let treeId = try await ensureTreeConnectedLocked(shareName: shareName)
+        let backslashPath = subpath.replacingOccurrences(of: "/", with: "\\")
+        let pkt = Smb2Header.buildCreatePacket(
+            relativeBackslashPath: backslashPath,
+            isDirectory: false,
+            treeId: treeId,
+            sessionId: sessionId,
+            messageId: nextMessageId()
+        )
+        let resp = try await sendPacketAndReceive(pkt)
+        guard let header = Smb2Header.decode(resp) else {
+            throw SmbServiceError.connectionFailed("无效 SMB2 CREATE 响应")
+        }
+        if header.status == Self.statusLogonFailure {
+            throw SmbServiceError.authenticationFailed
+        }
+        guard header.status == 0, resp.count >= Smb2Header.size + 80 else {
+            throw SmbServiceError.fileNotFound(path)
+        }
+
+        let eof = Int64(bitPattern: Smb2Header.readLE64(resp, Smb2Header.size + 48))
+        let fileId = resp.subdata(in: (Smb2Header.size + 64)..<(Smb2Header.size + 80))
+        let entry = CachedOpenFile(
+            shareKey: shareKey,
+            subpath: subpath,
+            treeId: treeId,
+            fileId: fileId,
+            sizeBytes: max(0, eof)
+        )
+        cachedFile = entry
+        return entry
+    }
+
+    private func closeFileHandleQuietly(fileId: Data, treeId: UInt32) async {
+        guard connection != nil else { return }
+        let pkt = Smb2Header.buildClosePacket(
+            fileId: fileId,
+            treeId: treeId,
+            sessionId: sessionId,
+            messageId: nextMessageId()
+        )
+        _ = try? await sendPacketAndReceive(pkt)
     }
 
     private func nextMessageId() -> UInt64 {
@@ -640,28 +1133,56 @@ public actor NetworkSmb2Session: SmbClientSession {
                 }
             })
         }
-        let header4 = try await receiveExact(connection, count: 4)
-        guard let len = Smb2Header.netBiosLength(header4), len > 0 else {
-            return Data()
+
+        while true {
+            let header4 = try await receiveExact(connection, count: 4)
+            guard let len = Smb2Header.netBiosLength(header4), len > 0 else {
+                return Data()
+            }
+            let frame = try await receiveExact(connection, count: len)
+            // 若 NAS 磁盘唤醒中返回 STATUS_PENDING，继续等待真实响应包
+            if let hdr = Smb2Header.decode(frame),
+               hdr.status == Self.statusPending,
+               (hdr.flags & 0x0000_0002) != 0 {
+                continue
+            }
+            return frame
         }
-        return try await receiveExact(connection, count: len)
     }
 
     private func receiveExact(_ connection: NWConnection, count: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
-                if let error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: data ?? Data())
+        var buffer = Data()
+        buffer.reserveCapacity(count)
+        while buffer.count < count {
+            let remaining = count - buffer.count
+            let chunk: Data = try await withCheckedThrowingContinuation { cont in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { data, _, isComplete, error in
+                    if let error {
+                        cont.resume(throwing: error)
+                        return
+                    }
+                    if let data, !data.isEmpty {
+                        cont.resume(returning: data)
+                        return
+                    }
+                    if isComplete {
+                        cont.resume(throwing: SmbServiceError.connectionFailed("SMB TCP 连接已关闭"))
+                        return
+                    }
+                    cont.resume(returning: Data())
                 }
             }
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
         }
+        guard buffer.count == count else {
+            throw SmbServiceError.connectionFailed("SMB 响应数据包不完整（期望 \(count) 字节，实际 \(buffer.count) 字节）")
+        }
+        return buffer
     }
 
     private static func buildSessionSetupPacket(token: Data, sessionId: UInt64, messageId: UInt64) -> Data {
-        var packet = Smb2Header(command: 0x0001, messageId: messageId, sessionId: sessionId).encode()
-        // StructureSize = 25, Flags(1), SecurityMode(1), Capabilities(4), Channel(4), SecurityBufferOffset(2), SecurityBufferLength(2), PreviousSessionId(8)
+        var packet = Smb2Header(command: Smb2Header.cmdSessionSetup, creditCharge: 0, credits: 32, messageId: messageId, sessionId: sessionId).encode()
         var body = Data()
         let structSize: UInt16 = 25
         withUnsafeBytes(of: structSize.littleEndian) { body.append(contentsOf: $0) }
@@ -696,7 +1217,10 @@ public actor SmbService: RangeSource {
     public static let commonShareNames: [String] = [
         "Media", "media", "Movies", "movies", "Movie", "Video", "video",
         "Videos", "videos", "TV", "TVShows", "Series", "multimedia", "Multimedia",
-        "Music", "music", "Photo", "Photos", "photo", "Public", "public", "share", "Share", "shared",
+        "Music", "music", "Photo", "Photos", "photo", "Public", "public",
+        "share", "Share", "shared", "Shared", "Downloads", "Download", "download",
+        "Data", "data", "Files", "files", "NAS", "storage", "Volume1", "volume1",
+        "wd", "wd-downloads", "home", "homes",
     ]
 
     public private(set) var config: SmbConfig?
@@ -750,26 +1274,60 @@ public actor SmbService: RangeSource {
     /// 优先检测 macOS `/Volumes/<share>` 是否已在本地挂载，避免重复走本地代理。
     public nonisolated static func localMountPathIfExists(share: String, path: String) -> String? {
         #if os(macOS)
-        let (_, subpath) = splitShareAndSubpath(path, defaultShare: share)
-        guard !share.isEmpty, !subpath.isEmpty else { return nil }
-        let candidate = "/Volumes/\(share)/\(subpath)"
-        return FileManager.default.fileExists(atPath: candidate) ? candidate : nil
+        let normalized = normalizePlayPath(path)
+        let cleanShare = share.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var candidates: [String] = []
+        if !cleanShare.isEmpty {
+            let prefix = "/\(cleanShare)"
+            if normalized.lowercased().hasPrefix(prefix.lowercased()) {
+                let rest = String(normalized.dropFirst(prefix.count))
+                candidates.append("/Volumes/\(cleanShare)\(rest)")
+            } else {
+                candidates.append("/Volumes/\(cleanShare)\(normalized)")
+            }
+        }
+        let parts = normalized.split(separator: "/").map(String.init)
+        if !parts.isEmpty {
+            candidates.append("/Volumes/\(parts.joined(separator: "/"))")
+        }
+        for candidate in candidates {
+            if FileManager.default.fileExists(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
         #else
         return nil
         #endif
     }
 
-    public nonisolated static func splitShareAndSubpath(_ rawPath: String, defaultShare: String = "") -> (share: String, subpath: String) {
-        var clean = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.hasPrefix("smb://"), let url = URL(string: clean) {
-            clean = url.path
+    /// 归一化 SMB 路径（保留完整 UTF-8 中文片段，禁止经过 `URL(string:)` 转码损坏中文）。
+    public nonisolated static func normalizePlayPath(_ raw: String) -> String {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        if clean.lowercased().hasPrefix("smb://"),
+           let range = clean.range(of: #"^smb://[^/]*"#, options: [.regularExpression, .caseInsensitive]) {
+            clean.removeSubrange(range)
         }
+        clean = clean.replacingOccurrences(of: "\\", with: "/")
+        if clean.contains("%"), let unescaped = clean.removingPercentEncoding {
+            clean = unescaped
+        }
+        if !clean.hasPrefix("/") {
+            clean = "/\(clean)"
+        }
+        return clean
+    }
+
+    public nonisolated static func splitShareAndSubpath(_ rawPath: String, defaultShare: String = "") -> (share: String, subpath: String) {
+        let clean = normalizePlayPath(rawPath)
+        let cleanDefaultShare = defaultShare.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let parts = clean.split(separator: "/").map(String.init)
         if parts.isEmpty {
-            return (defaultShare, "")
+            return (cleanDefaultShare, "")
         }
-        if !defaultShare.isEmpty, parts[0].caseInsensitiveCompare(defaultShare) != .orderedSame {
-            return (defaultShare, parts.joined(separator: "/"))
+        if !cleanDefaultShare.isEmpty, parts[0].caseInsensitiveCompare(cleanDefaultShare) != .orderedSame {
+            return (cleanDefaultShare, parts.joined(separator: "/"))
         }
         let share = parts[0]
         let subpath = parts.dropFirst().joined(separator: "/")

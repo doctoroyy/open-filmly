@@ -33,8 +33,22 @@ private final class MockPlaybackEngine: PlaybackEngineProtocol {
         state.rate = rate
     }
 
+    func setVolume(_ volume: Int) async {
+        state.volume = min(100, max(0, volume))
+    }
+
+    func selectAudioTrack(id: String) async {
+        state.selectedAudioId = id
+    }
+
     func selectSubtitle(id: String?) async {
         state.selectedSubtitleId = id
+    }
+
+    func addExternalSubtitle(uri: String, title: String) async {
+        let track = PlaybackTrack(id: uri, index: state.subtitleTracks.count + 1, title: title, isExternal: true)
+        state.subtitleTracks.append(track)
+        state.selectedSubtitleId = track.id
     }
 
     func stop() async {

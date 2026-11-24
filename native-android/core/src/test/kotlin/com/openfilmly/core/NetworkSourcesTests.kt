@@ -11,6 +11,7 @@ import com.openfilmly.core.network.MemoryRangeSource
 import com.openfilmly.core.network.SmbService
 import com.openfilmly.core.network.WebDavService
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -148,6 +149,59 @@ class NetworkSourcesTests {
             assertEquals("bytes 10-19/36", conn.getHeaderField("Content-Range"))
             assertEquals("ABCDEFGHIJ", conn.inputStream.use { it.readBytes().decodeToString() })
             conn.disconnect()
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun `smb2 codecs handle cjk paths and range proxy streams multi chunks below 512KB`() = runTest {
+        assertEquals("/wd/电影/测试.mkv", SmbService.normalizePlayPath("smb://192.168.31.252/wd/电影/测试.mkv"))
+        val (share, sub) = SmbService.splitShareAndSubpath("/wd/电影/测试.mkv", defaultShare = "wd")
+        assertEquals("wd", share)
+        assertEquals("电影/测试.mkv", sub)
+
+        val readPkt = com.openfilmly.core.network.Smb2Header.buildReadPacket(
+            fileId = ByteArray(16) { 0x11 },
+            offset = 4096L,
+            length = 1_048_576,
+            multiCredit = true,
+            treeId = 7,
+            sessionId = 99L,
+            messageId = 3L
+        )
+        val decoded = com.openfilmly.core.network.Smb2Header.decode(readPkt)
+        assertEquals(com.openfilmly.core.network.Smb2Header.CMD_READ, decoded?.command)
+        assertEquals(16.toShort(), decoded?.creditCharge)
+
+        val totalSize = 1_310_720
+        val raw = ByteArray(totalSize) { i -> ((i * 29 + 5) and 0xFF).toByte() }
+        var maxReadSpan = 0L
+        var readCalls = 0
+        val source = object : com.openfilmly.core.network.RangeSource {
+            override val contentLength: Long = totalSize.toLong()
+            override val contentType: String = "video/x-matroska"
+            override suspend fun readRange(startInclusive: Long, endInclusive: Long): ByteArray {
+                readCalls++
+                val span = endInclusive - startInclusive + 1L
+                if (span > maxReadSpan) maxReadSpan = span
+                return raw.copyOfRange(startInclusive.toInt(), endInclusive.toInt() + 1)
+            }
+        }
+
+        val proxy = LocalHttpRangeProxyServer()
+        proxy.start()
+        try {
+            val url = proxy.registerSource(source, "big-mkv")
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=500000-1150000")
+            }
+            assertEquals(206, conn.responseCode)
+            val body = conn.inputStream.use { it.readBytes() }
+            assertArrayEquals(raw.copyOfRange(500_000, 1_150_001), body)
+            conn.disconnect()
+            assertTrue(maxReadSpan <= LocalHttpRangeProxyServer.STREAM_CHUNK_SIZE)
+            assertTrue(readCalls >= 2)
         } finally {
             proxy.stop()
         }

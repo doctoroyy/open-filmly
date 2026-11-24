@@ -78,6 +78,7 @@ targets:
       - path: Tests/OpenFilmlyAppTests
     settings:
       base:
+        GENERATE_INFOPLIST_FILE: YES
         PRODUCT_MODULE_NAME: OpenFilmlyAppTests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Open Filmly"
         BUNDLE_LOADER: "$(TEST_HOST)"
@@ -94,6 +95,7 @@ targets:
       - path: Tests/OpenFilmlyAppTests
     settings:
       base:
+        GENERATE_INFOPLIST_FILE: YES
         PRODUCT_MODULE_NAME: OpenFilmlyAppTests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Open Filmly.app/Contents/MacOS/Open Filmly"
         BUNDLE_LOADER: "$(TEST_HOST)"
@@ -110,6 +112,7 @@ targets:
       - path: UITests/OpenFilmlyUITests
     settings:
       base:
+        GENERATE_INFOPLIST_FILE: YES
         PRODUCT_MODULE_NAME: OpenFilmlyUITests
         TEST_TARGET_NAME: OpenFilmly-iOS
     dependencies:

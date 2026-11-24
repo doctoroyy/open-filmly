@@ -389,3 +389,286 @@ public struct FilmlySectionHeader: View {
         }
     }
 }
+
+/// 原版 `FilmlyBrandIcon`：胶片圆角金属底板 + 暖珀影院徽标。
+public struct FilmlyBrandIcon: View {
+    @Environment(\.filmlyTokens) private var t
+    private let size: CGFloat
+
+    public init(size: CGFloat = 28) {
+        self.size = size
+    }
+
+    public var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.14, green: 0.15, blue: 0.20), Color(red: 0.08, green: 0.09, blue: 0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .strokeBorder(t.accent.opacity(0.45), lineWidth: 0.8)
+                )
+
+            Image(systemName: "film.fill")
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [t.accent, t.accent.opacity(0.75)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// 原版 `FilmlySection`：圆角表层分组容器（含 0.5px 细分割线与标题）。
+public struct FilmlySection<Content: View>: View {
+    @Environment(\.filmlyTokens) private var t
+
+    private let title: String?
+    private let footer: String?
+    private let content: Content
+
+    public init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title, !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(t.textMuted)
+                    .padding(.horizontal, 4)
+            }
+
+            VStack(spacing: 0) {
+                content
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(t.surface1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.textMuted)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+}
+
+/// 原版 `FilmlyListTile`：32x32 单色圆角底板 + 标题/副标题 + 右侧标签/徽章/箭头。
+public struct FilmlyListTile: View {
+    @Environment(\.filmlyTokens) private var t
+
+    private let systemName: String
+    private let title: String
+    private let subtitle: String?
+    private let trailingText: String?
+    private let badgeText: String?
+    private let emphasized: Bool
+    private let showChevron: Bool
+    private let action: (() -> Void)?
+
+    public init(
+        systemName: String,
+        title: String,
+        subtitle: String? = nil,
+        trailingText: String? = nil,
+        badgeText: String? = nil,
+        emphasized: Bool = false,
+        showChevron: Bool = true,
+        action: (() -> Void)? = nil
+    ) {
+        self.systemName = systemName
+        self.title = title
+        self.subtitle = subtitle
+        self.trailingText = trailingText
+        self.badgeText = badgeText
+        self.emphasized = emphasized
+        self.showChevron = showChevron
+        self.action = action
+    }
+
+    public var body: some View {
+        Group {
+            if let action {
+                Button(action: action) { tileContent }
+                    .buttonStyle(.plain)
+            } else {
+                tileContent
+            }
+        }
+    }
+
+    private var tileContent: some View {
+        HStack(spacing: 12) {
+            FilmlyIconPlate(systemName: systemName, emphasized: emphasized, size: 32)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(t.textPrimary)
+                        .lineLimit(1)
+                    if let badgeText, !badgeText.isEmpty {
+                        FilmlyBadge(badgeText, tone: .gold)
+                    }
+                }
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if let trailingText, !trailingText.isEmpty {
+                Text(trailingText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(t.textMuted)
+                    .lineLimit(1)
+            }
+
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(t.textMuted)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+}
+
+/// 顶栏 34x34 圆形按钮（0.6px 细描边）。
+public struct FilmlyCircleButton: View {
+    @Environment(\.filmlyTokens) private var t
+
+    private let systemName: String
+    private let size: CGFloat
+    private let action: () -> Void
+
+    public init(systemName: String, size: CGFloat = 34, action: @escaping () -> Void) {
+        self.systemName = systemName
+        self.size = size
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.44, weight: .medium))
+                .foregroundStyle(t.textPrimary)
+                .frame(width: size, height: size)
+                .background(Circle().fill(t.surface1))
+                .overlay(Circle().strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 原版 `FilmlyChip` 胶囊标签按钮。
+public struct FilmlyChip: View {
+    @Environment(\.filmlyTokens) private var t
+
+    private let title: String
+    private let systemImage: String?
+    private let selected: Bool
+    private let action: () -> Void
+
+    public init(_ title: String, systemImage: String? = nil, selected: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.selected = selected
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? t.accent : t.textSecondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(selected ? t.accentSoft : t.surface1))
+            .overlay(
+                Capsule()
+                    .strokeBorder(selected ? t.accent.opacity(0.5) : t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 原版 `FilmlySearchField` 统一搜索输入框。
+public struct FilmlySearchField: View {
+    @Environment(\.filmlyTokens) private var t
+
+    @Binding private var text: String
+    private let placeholder: String
+    private let onSubmit: (() -> Void)?
+
+    public init(text: Binding<String>, placeholder: String = "搜索电影、剧集、演员或台词…", onSubmit: (() -> Void)? = nil) {
+        self._text = text
+        self.placeholder = placeholder
+        self.onSubmit = onSubmit
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5))
+                .foregroundStyle(t.textMuted)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(t.textPrimary)
+                .onSubmit { onSubmit?() }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(t.textMuted)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(t.surface1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+        )
+    }
+}
