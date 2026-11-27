@@ -12,6 +12,10 @@ public actor LocalHttpRangeProxyServer {
     private let source: RangeSource
     private var listener: NWListener?
     private var boundPort: UInt16?
+    /// 上一次成功绑定的端口。监听被系统回收（iOS 进后台后常见）再重启时优先复用，
+    /// 这样已经交给播放器的 `http://127.0.0.1:<port>/stream/…` 地址仍然有效。
+    private var lastBoundPort: UInt16?
+    private var startTask: Task<Void, Error>?
     private var counter: Int = 0
     private var pathByToken: [String: String] = [:]
     private var tokenByPath: [String: String] = [:]
@@ -26,47 +30,93 @@ public actor LocalHttpRangeProxyServer {
     public var port: UInt16? { boundPort }
     public var isRunning: Bool { listener != nil && boundPort != nil }
 
-    /// 启动本地环回监听端口（幂等）。
+    /// 启动本地环回监听端口（幂等）。监听若已被系统回收会自动重新绑定。
     public func start() async throws {
         if listener != nil, boundPort != nil { return }
+        // 并发调用（解析片源与解析字幕同时触发）共用同一次绑定，避免起两个监听。
+        if let pending = startTask {
+            try await pending.value
+            return
+        }
+        let task = Task { try await self.performStart() }
+        startTask = task
+        defer { startTask = nil }
+        try await task.value
+    }
 
+    private func performStart() async throws {
+        if listener != nil, boundPort != nil { return }
+        if let preferred = lastBoundPort, let port = NWEndpoint.Port(rawValue: preferred) {
+            // 旧监听刚被取消时端口可能还没释放，短暂重试几次再放弃。
+            for attempt in 0..<6 {
+                if let reused = try? await bind(on: port) {
+                    boundPort = reused
+                    return
+                }
+                if attempt < 5 {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                }
+            }
+        }
+        let fresh = try await bind(on: .any)
+        boundPort = fresh
+        lastBoundPort = fresh
+    }
+
+    private func bind(on port: NWEndpoint.Port) async throws -> UInt16 {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         params.requiredInterfaceType = .loopback
-        let nwListener = try NWListener(using: params, on: .any)
+        let nwListener = try NWListener(using: params, on: port)
         self.listener = nwListener
 
-        let startedPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let gate = OnceGate(continuation)
-            nwListener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if let assigned = nwListener.port?.rawValue, assigned > 0 {
-                        gate.resume(returning: assigned)
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                let gate = OnceGate(continuation)
+                nwListener.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .ready:
+                        if let assigned = nwListener.port?.rawValue, assigned > 0 {
+                            gate.resume(returning: assigned)
+                        }
+                    case .failed(let error):
+                        gate.resume(throwing: error)
+                        Task { await self?.listenerDidStop(nwListener) }
+                    case .cancelled:
+                        gate.resume(throwing: HTTPClientError.transport("代理监听已取消"))
+                        Task { await self?.listenerDidStop(nwListener) }
+                    case .waiting(let error):
+                        // 端口被占用等情况下监听停在 waiting：直接判失败，由上层换端口重试。
+                        gate.resume(throwing: error)
+                    default:
+                        break
                     }
-                case .failed(let error):
-                    gate.resume(throwing: error)
-                case .cancelled:
-                    gate.resume(throwing: HTTPClientError.transport("代理监听已取消"))
-                default:
-                    break
                 }
-            }
 
-            nwListener.newConnectionHandler = { [weak self] connection in
-                guard let self else {
-                    connection.cancel()
-                    return
+                nwListener.newConnectionHandler = { [weak self] connection in
+                    guard let self else {
+                        connection.cancel()
+                        return
+                    }
+                    Task {
+                        await self.acceptConnection(connection)
+                    }
                 }
-                Task {
-                    await self.acceptConnection(connection)
-                }
-            }
 
-            nwListener.start(queue: networkQueue)
+                nwListener.start(queue: networkQueue)
+            }
+        } catch {
+            nwListener.cancel()
+            if listener === nwListener { listener = nil }
+            throw error
         }
+    }
 
-        self.boundPort = startedPort
+    /// 监听在运行期失效时清掉状态，让下一次 `start()` 重新绑定。
+    private func listenerDidStop(_ stopped: NWListener) {
+        guard listener === stopped else { return }
+        listener = nil
+        boundPort = nil
     }
 
     public func stop() {
@@ -89,8 +139,7 @@ public actor LocalHttpRangeProxyServer {
         }
         let suffix: String
         if let displayName, !displayName.isEmpty {
-            let encoded = displayName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? displayName
-            suffix = "/\(encoded)"
+            suffix = "/\(Self.encodePathComponent(displayName))"
         } else {
             suffix = ""
         }
@@ -108,8 +157,14 @@ public actor LocalHttpRangeProxyServer {
         let token = "memory-\(counter)"
         let resolvedType = contentType ?? Self.guessContentType(for: displayName)
         memoryByToken[token] = (data, resolvedType)
-        let encoded = displayName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? displayName
-        return "http://127.0.0.1:\(boundPort)/stream/\(token)/\(encoded)"
+        return "http://127.0.0.1:\(boundPort)/stream/\(token)/\(Self.encodePathComponent(displayName))"
+    }
+
+    /// 只保留 RFC 3986 unreserved 字符，其余（含中文、空格、方括号、`'` 等）全部百分号编码。
+    static func encodePathComponent(_ raw: String) -> String {
+        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        allowed.insert(charactersIn: "-._~")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? "file"
     }
 
     // MARK: HTTP 流式连接处理
@@ -404,9 +459,11 @@ public actor LocalHttpRangeProxyServer {
         case "mov": return "video/quicktime"
         case "webm": return "video/webm"
         case "ts", "m2ts": return "video/mp2t"
+        case "avi": return "video/x-msvideo"
         case "srt": return "application/x-subrip; charset=utf-8"
         case "vtt": return "text/vtt; charset=utf-8"
         case "ass", "ssa": return "text/x-ssa; charset=utf-8"
+        case "sub": return "text/plain; charset=utf-8"
         default: return "application/octet-stream"
         }
     }

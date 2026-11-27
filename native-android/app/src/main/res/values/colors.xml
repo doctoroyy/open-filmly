@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 FilmlyPalettes 的 canvas 一致（仅供启动窗口背景使用）。 -->
+    <color name="filmly_canvas_dark">#FF0A0B0E</color>
+    <color name="filmly_canvas_light">#FFF5F0E7</color>
+</resources>

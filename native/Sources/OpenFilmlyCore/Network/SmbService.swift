@@ -734,6 +734,10 @@ public actor NetworkSmb2Session: SmbClientSession {
     private var negotiatedDialect: UInt16 = 0x0202
     private var maxReadSize: Int = 65_536
     private var connectedTrees: [String: UInt32] = [:]
+    /// 服务端已授予、尚未消耗的 credit 数（SMB 2.1+ 的多 credit 大块读取必须在额度内）。
+    private var availableCredits: Int = 1
+    /// 已确认不存在 / 无权访问的共享名（小写），避免每次读取都重复探测。
+    private var unavailableShares: Set<String> = []
     private var cachedFile: CachedOpenFile?
 
     // 非重入 FIFO 互斥队列
@@ -784,7 +788,7 @@ public actor NetworkSmb2Session: SmbClientSession {
 
     public func listDirectory(path: String) async throws -> [SmbFileEntry] {
         try await withReconnectRetry {
-            let (shareName, subpath) = SmbService.splitShareAndSubpath(path, defaultShare: self.config.share)
+            let (shareName, subpath) = await self.resolveShareLocked(path)
             guard !shareName.isEmpty else {
                 var discovered: [SmbFileEntry] = []
                 for candidate in SmbService.commonShareNames {
@@ -872,7 +876,9 @@ public actor NetworkSmb2Session: SmbClientSession {
 
             while result.count < totalWanted {
                 let remaining = totalWanted - result.count
-                let requestLen = UInt32(min(remaining, perReadCap))
+                // 多 credit 读取不能超过服务端当前授予的额度（每 64KB 消耗 1 个 credit）。
+                let affordable = multiCredit ? max(1, self.availableCredits) * 65_536 : 65_536
+                let requestLen = UInt32(min(remaining, perReadCap, affordable))
                 let readPkt = Smb2Header.buildReadPacket(
                     fileId: opened.fileId,
                     offset: UInt64(offset),
@@ -970,27 +976,55 @@ public actor NetworkSmb2Session: SmbClientSession {
         }
         let conn = NWConnection(host: NWEndpoint.Host(config.host), port: port, using: .tcp)
         self.connection = conn
+        let hostLabel = config.host
 
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let gate = OnceGate(cont)
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    gate.resume(returning: ())
-                case .failed(let error):
-                    gate.resume(throwing: SmbServiceError.connectionFailed(error.localizedDescription))
-                case .cancelled:
-                    gate.resume(throwing: SmbServiceError.connectionFailed("连接已取消"))
-                default:
-                    break
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = OnceGate(cont)
+                let queue = DispatchQueue(label: "com.openfilmly.smb2")
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        gate.resume(returning: ())
+                    case .failed(let error):
+                        gate.resume(throwing: SmbServiceError.connectionFailed(error.localizedDescription))
+                    case .waiting(let error):
+                        // NAS 关机 / 不可达 / 端口拒绝 / 本地网络权限被拒时，NWConnection 只会停在 waiting
+                        // 而不会进入 failed。这里必须主动判失败，否则起播会永远卡在加载圈。
+                        if conn.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                            gate.resume(throwing: SmbServiceError.connectionFailed(
+                                "系统未允许 Open Filmly 访问本地网络，请在「系统设置 › 隐私与安全性 › 本地网络」中开启后重试"
+                            ))
+                            return
+                        }
+                        let detail = error.localizedDescription
+                        queue.asyncAfter(deadline: .now() + Self.waitingGraceSeconds) {
+                            gate.resume(throwing: SmbServiceError.connectionFailed("无法连接到 \(hostLabel)（\(detail)）"))
+                        }
+                    case .cancelled:
+                        gate.resume(throwing: SmbServiceError.connectionFailed("连接已取消"))
+                    default:
+                        break
+                    }
+                }
+                conn.start(queue: queue)
+                queue.asyncAfter(deadline: .now() + Self.connectTimeoutSeconds) {
+                    gate.resume(throwing: SmbServiceError.connectionFailed("连接 \(hostLabel) 超时"))
                 }
             }
-            conn.start(queue: DispatchQueue(label: "com.openfilmly.smb2"))
+        } catch {
+            conn.stateUpdateHandler = nil
+            conn.cancel()
+            if self.connection === conn { self.connection = nil }
+            throw error
         }
+        conn.stateUpdateHandler = nil
 
         messageId = 0
         sessionId = 0
+        availableCredits = 1
         connectedTrees.removeAll()
+        unavailableShares.removeAll()
         cachedFile = nil
 
         // 1. SMB2 Negotiate
@@ -1057,8 +1091,37 @@ public actor NetworkSmb2Session: SmbClientSession {
         return header.treeId
     }
 
+    /// 解析路径所属的共享。
+    ///
+    /// 媒体库与播放链路里的路径恒为 `/share/dir/file`，所以路径首段只要是一个能连上的共享就优先采用；
+    /// 只有它连不上时，才把整条路径当作 `config.share` 下的相对路径。
+    /// （旧实现只要首段不等于默认共享就强行拼到默认共享下，同一会话内切换到另一个共享上的影片必然 404。）
+    private func resolveShareLocked(_ path: String) async -> (share: String, subpath: String) {
+        let defaultShare = config.share.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let pathFirst = SmbService.splitShareAndSubpath(path, defaultShare: "")
+        guard !defaultShare.isEmpty, !pathFirst.share.isEmpty,
+              pathFirst.share.caseInsensitiveCompare(defaultShare) != .orderedSame else {
+            return SmbService.splitShareAndSubpath(path, defaultShare: defaultShare)
+        }
+        let key = pathFirst.share.lowercased()
+        if connectedTrees[key] != nil { return pathFirst }
+        if unavailableShares.contains(key) {
+            return SmbService.splitShareAndSubpath(path, defaultShare: defaultShare)
+        }
+        do {
+            _ = try await ensureTreeConnectedLocked(shareName: pathFirst.share)
+            return pathFirst
+        } catch SmbServiceError.fileNotFound {
+            unavailableShares.insert(key)
+            return SmbService.splitShareAndSubpath(path, defaultShare: defaultShare)
+        } catch {
+            // 传输层异常：按路径首段返回，让后续请求抛错并触发重连重试。
+            return pathFirst
+        }
+    }
+
     private func openFileCachedLocked(path: String) async throws -> CachedOpenFile {
-        let (shareName, subpath) = SmbService.splitShareAndSubpath(path, defaultShare: config.share)
+        let (shareName, subpath) = await resolveShareLocked(path)
         guard !shareName.isEmpty, !subpath.isEmpty else {
             throw SmbServiceError.fileNotFound(path)
         }
@@ -1121,8 +1184,36 @@ public actor NetworkSmb2Session: SmbClientSession {
         return messageId
     }
 
+    /// 单次请求-响应往返的最长等待时间。NAS 休眠盘唤醒通常在 10–20 秒内完成；
+    /// 超时后主动断开连接，让上层走「重连 + 重试一次」，而不是让播放器永远卡在缓冲。
+    private static let roundTripTimeoutSeconds: TimeInterval = 30
+    /// TCP 建连总超时。
+    private static let connectTimeoutSeconds: TimeInterval = 10
+    /// 进入 waiting 后再等多久判定失败（给刚切换网络的瞬时抖动留余量）。
+    private static let waitingGraceSeconds: TimeInterval = 2.5
+
     private func sendPacketAndReceive(_ payload: Data) async throws -> Data {
         guard let connection else { throw SmbServiceError.notConnected }
+        let watchdog = DispatchWorkItem { connection.cancel() }
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + Self.roundTripTimeoutSeconds,
+            execute: watchdog
+        )
+        defer { watchdog.cancel() }
+        return try await sendPacketAndReceiveUnguarded(payload, on: connection)
+    }
+
+    private func sendPacketAndReceiveUnguarded(_ payload: Data, on connection: NWConnection) async throws -> Data {
+        // SMB 2.1+：CreditCharge 为 N 的请求会占用 N 个连续的 MessageId，下一条请求必须从 MessageId+N 开始。
+        // （`nextMessageId()` 在组包时已经前进了 1，这里补上剩余的 N-1。）
+        // 旧实现每次只前进 1：第一块 512KB 读取成功后，下一条请求的 MessageId 落在已占用区间内，
+        // Samba 会直接断开 TCP，于是每读 512KB 就要整套重连一次，流式播放几乎不可用。
+        let charge = (negotiatedDialect >= 0x0210 && payload.count >= Smb2Header.size)
+            ? max(1, Int(Smb2Header.readLE16(payload, 6)))
+            : 1
+        messageId += UInt64(charge - 1)
+        availableCredits -= charge
+
         let framed = Smb2Header.wrapNetBios(payload)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             connection.send(content: framed, completion: .contentProcessed { error in
@@ -1140,8 +1231,11 @@ public actor NetworkSmb2Session: SmbClientSession {
                 return Data()
             }
             let frame = try await receiveExact(connection, count: len)
+            let hdr = Smb2Header.decode(frame)
+            // 中间响应与最终响应都可能携带新授予的 credit。
+            availableCredits += Int(hdr?.credits ?? 0)
             // 若 NAS 磁盘唤醒中返回 STATUS_PENDING，继续等待真实响应包
-            if let hdr = Smb2Header.decode(frame),
+            if let hdr,
                hdr.status == Self.statusPending,
                (hdr.flags & 0x0000_0002) != 0 {
                 continue
@@ -1291,7 +1385,8 @@ public actor SmbService: RangeSource {
             candidates.append("/Volumes/\(parts.joined(separator: "/"))")
         }
         for candidate in candidates {
-            if FileManager.default.fileExists(atPath: candidate) {
+            // 用「可读」而不是「存在」判断：沙盒下挂载点可能看得见却读不了，那种情况应退回 SMB 流式读取。
+            if FileManager.default.isReadableFile(atPath: candidate) {
                 return candidate
             }
         }

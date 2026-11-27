@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+        启动窗口主题：背景取暗夜影院画布色（默认主题），系统栏透明。
+        运行期的窗口背景与系统栏图标深浅由壳层随主题切换（ui/AppShell.kt 的 ShellSystemChrome）。
+    -->
     <style name="Theme.OpenFilmly" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0A0B0E</item>
+        <item name="android:windowBackground">@color/filmly_canvas_dark</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

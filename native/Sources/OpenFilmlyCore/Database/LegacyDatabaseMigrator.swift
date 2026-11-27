@@ -36,6 +36,7 @@ public enum LegacyDatabaseMigrator {
         "nas.home.local",
         "https://nas.home.local:5006",
         "http://192.168.31.252:8096",
+        "http://emby.home.local:8096",
     ]
 
     /// 返回默认探测的旧版数据库候选路径列表（已按标准化路径去重）。

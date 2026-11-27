@@ -123,7 +123,8 @@ public final class TmdbMetadataService: Sendable {
     public static let defaultApiBaseUrl = "https://api.themoviedb.org/3"
     public static let defaultImageBaseUrl = "https://image.tmdb.org/t/p"
 
-    private let transport: HTTPTransport
+    /// 模块内可见：供 `TmdbMetadataService+Detail.swift` 的详情页扩展接口复用同一传输层。
+    let transport: HTTPTransport
     public let baseUri: URL
     public let imageBaseUrl: String
 
@@ -380,7 +381,7 @@ public final class TmdbMetadataService: Sendable {
             details: payload.detailsJson,
             fileHash: media.fileHash,
             dateAdded: media.dateAdded,
-            lastUpdated: FilmlyDateCoding.string(from: Date()),
+            lastUpdated: FilmlyDateCoding.libraryString(from: Date()),
             isFavorite: media.isFavorite
         )
     }

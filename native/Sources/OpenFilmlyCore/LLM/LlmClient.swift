@@ -31,11 +31,19 @@ public struct LlmToolCall: Codable, Hashable, Sendable {
     public let id: String
     public let name: String
     public let argumentsJson: String
+    /// Gemini 思考模型随 functionCall 返回的签名；回传历史时必须原样带回，其余服务商恒为 nil。
+    public let thoughtSignature: String?
 
-    public init(id: String = UUID().uuidString, name: String, argumentsJson: String) {
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        argumentsJson: String,
+        thoughtSignature: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.argumentsJson = argumentsJson
+        self.thoughtSignature = thoughtSignature
     }
 
     public func decodedArguments() -> [String: Any] {
@@ -109,17 +117,21 @@ public struct LlmMessage: Codable, Hashable, Sendable {
     public let text: String
     public let toolCallId: String?
     public let toolCalls: [LlmToolCall]
+    /// 当 `role == .tool` 时对应的工具名称（Gemini functionResponse 需要）。
+    public let toolName: String?
 
     public init(
         role: LlmRole,
         text: String,
         toolCallId: String? = nil,
-        toolCalls: [LlmToolCall] = []
+        toolCalls: [LlmToolCall] = [],
+        toolName: String? = nil
     ) {
         self.role = role
         self.text = text
         self.toolCallId = toolCallId
         self.toolCalls = toolCalls
+        self.toolName = toolName
     }
 }
 
@@ -197,10 +209,27 @@ public protocol LlmClient: Sendable {
 
     func complete(_ request: LlmRequest) async throws -> LlmResponse
     func streamComplete(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamDelta, Error>
+    /// 流式请求：实时产出文本增量、工具调用与完成事件（Agent ReAct 循环使用）。
+    func streamEvents(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>
     func testConnection() async throws -> LlmResponse
 }
 
 public extension LlmClient {
+    /// 默认实现：退化为一次非流式补全，再按统一事件协议回放。
+    func streamEvents(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        let resp = try await complete(request)
+        return AsyncThrowingStream { continuation in
+            if !resp.text.isEmpty {
+                continuation.yield(.textDelta(resp.text))
+            }
+            for call in resp.toolCalls {
+                continuation.yield(.toolCall(call))
+            }
+            continuation.yield(.done(resp))
+            continuation.finish()
+        }
+    }
+
     func streamComplete(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamDelta, Error> {
         let resp = try await complete(request)
         return AsyncThrowingStream { continuation in
@@ -215,8 +244,7 @@ public extension LlmClient {
     func testConnection() async throws -> LlmResponse {
         try await complete(
             LlmRequest(
-                messages: [LlmMessage(role: .user, text: "Reply with OK.")],
-                temperature: 0,
+                messages: [LlmMessage(role: .user, text: "OK")],
                 maxOutputTokens: 16
             )
         )

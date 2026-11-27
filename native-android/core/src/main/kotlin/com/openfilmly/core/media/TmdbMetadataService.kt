@@ -31,10 +31,50 @@ data class TmdbSearchMatch(
 )
 
 class TmdbMetadataService(
-    private val http: HttpTransport,
-    private val baseUrl: String = "https://api.themoviedb.org/3",
-    private val imageBaseUrl: String = "https://image.tmdb.org/t/p/w500"
+    internal val http: HttpTransport,
+    internal val baseUrl: String = "https://api.themoviedb.org/3",
+    internal val imageBaseUrl: String = "https://image.tmdb.org/t/p/w500"
 ) {
+    /**
+     * 不带尺寸档位的图片基址（如 `https://image.tmdb.org/t/p`）。
+     * 详情页接口（见 `TmdbMetadataServiceDetail.kt`）按 `"$imageRootUrl/<size><path>"` 拼接各档位图片地址。
+     */
+    val imageRootUrl: String = imageBaseUrl.trim().trimEnd('/').replace(Regex("/(?:w\\d+|original)$"), "")
+
+    companion object {
+        const val DEFAULT_API_BASE_URL = "https://api.themoviedb.org/3"
+        const val DEFAULT_IMAGE_BASE_URL = "https://image.tmdb.org/t/p"
+
+        /** 归一化 TMDB API 基址（自定义反代）；为空或不合法时回退官方默认基址。对应 Flutter `normalizeApiBaseUri`。 */
+        fun normalizeApiBaseUrl(raw: String?): String = normalizeHttpBase(raw) ?: DEFAULT_API_BASE_URL
+
+        /** 归一化 TMDB 图片基址（镜像）；为空或不合法时回退官方默认基址。对应 Flutter `normalizeImageBaseUrl`。 */
+        fun normalizeImageBaseUrl(raw: String?): String = normalizeHttpBase(raw) ?: DEFAULT_IMAGE_BASE_URL
+
+        private fun normalizeHttpBase(raw: String?): String? {
+            val normalized = raw?.trim().orEmpty().trimEnd('/')
+            if (normalized.isEmpty()) return null
+            val uri = runCatching { java.net.URI(normalized) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            if (uri.host.isNullOrEmpty()) return null
+            return normalized
+        }
+
+        /**
+         * 按应用配置（自定义 API 反代基址、图片镜像基址）构建客户端，对应 Flutter `tmdbMetadataProvider`。
+         */
+        fun configured(
+            http: HttpTransport,
+            apiBaseUrl: String? = null,
+            imageBaseUrl: String? = null
+        ): TmdbMetadataService = TmdbMetadataService(
+            http = http,
+            baseUrl = normalizeApiBaseUrl(apiBaseUrl),
+            imageBaseUrl = normalizeImageBaseUrl(imageBaseUrl) + "/w500"
+        )
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheMutex = Mutex()
     private val searchCache = mutableMapOf<String, TmdbSearchMatch?>()

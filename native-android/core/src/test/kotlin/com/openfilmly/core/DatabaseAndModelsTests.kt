@@ -56,6 +56,8 @@ class DatabaseAndModelsTests {
                 rating = "9.4",
                 overview = "库珀穿越虫洞寻找人类新家园的硬核科幻史诗。",
                 genres = listOf("科幻", "冒险"),
+                // 互斥货架口径：只有已匹配 TMDB 的条目才进「电影」货架。
+                tmdbId = 157336,
                 isFavorite = true
             )
             val tvShow = Media(

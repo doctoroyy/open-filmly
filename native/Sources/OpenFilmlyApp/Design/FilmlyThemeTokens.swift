@@ -157,12 +157,144 @@ public struct FilmlyThemeTokens: Sendable {
         colorScheme == .dark ? .cinemaDark : .editorialLight
     }
 
+    /// 卡片投影颜色（Flutter `cardShadow`：深 `0x3D000000` / 浅 `0x0D1A1714`）。
     public var cardShadowColor: Color {
-        isDark ? Color.black.opacity(0.28) : Color(rgb: 0x1A1714, opacity: 0.06)
+        isDark ? Color(argb: 0x3D00_0000) : Color(argb: 0x0D1A_1714)
     }
 
+    /// 浮层投影颜色（Flutter `floatingShadow`：深 `0x66000000` / 浅 `0x281A1714`）。
     public var floatingShadowColor: Color {
-        isDark ? Color.black.opacity(0.45) : Color(rgb: 0x1A1714, opacity: 0.16)
+        isDark ? Color(argb: 0x6600_0000) : Color(argb: 0x281A_1714)
+    }
+
+    /// 卡片投影模糊半径。Flutter `blurRadius`（深 16 / 浅 12）等于 2σ，SwiftUI `radius` 约等于 σ，故取一半。
+    public var cardShadowRadius: CGFloat { isDark ? 8 : 6 }
+    public var cardShadowY: CGFloat { isDark ? 6 : 3 }
+
+    /// 浮层投影模糊半径（Flutter 深 28 / 浅 24）。
+    public var floatingShadowRadius: CGFloat { isDark ? 14 : 12 }
+    public var floatingShadowY: CGFloat { 10 }
+}
+
+// MARK: - 语义装饰（对应 Flutter `cardDecoration` / `floatingDecoration` / `insetDecoration`）
+
+private struct FilmlyCardDecorationModifier: ViewModifier {
+    @Environment(\.filmlyTokens) private var t
+    let radius: CGFloat
+    let color: Color?
+    let withBorder: Bool
+    let withShadow: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(
+                shape
+                    .fill(color ?? t.surface1)
+                    .shadow(
+                        color: withShadow ? t.cardShadowColor : .clear,
+                        radius: withShadow ? t.cardShadowRadius : 0,
+                        x: 0,
+                        y: withShadow ? t.cardShadowY : 0
+                    )
+            )
+            .overlay(
+                shape.strokeBorder(withBorder ? t.borderSubtle : .clear, lineWidth: FilmlyThemeTokens.borderWidth)
+            )
+    }
+}
+
+private struct FilmlyFloatingDecorationModifier: ViewModifier {
+    @Environment(\.filmlyTokens) private var t
+    let radius: CGFloat
+    let color: Color?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(
+                shape
+                    .fill(color ?? t.surface1)
+                    .shadow(color: t.floatingShadowColor, radius: t.floatingShadowRadius, x: 0, y: t.floatingShadowY)
+            )
+            .overlay(shape.strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth))
+    }
+}
+
+private struct FilmlyInsetDecorationModifier: ViewModifier {
+    @Environment(\.filmlyTokens) private var t
+    let radius: CGFloat
+    let color: Color?
+
+    func body(content: Content) -> some View {
+        content.background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(color ?? t.surface2)
+        )
+    }
+}
+
+private struct FilmlyShadowModifier: ViewModifier {
+    @Environment(\.filmlyTokens) private var t
+    let floating: Bool
+
+    func body(content: Content) -> some View {
+        content.shadow(
+            color: floating ? t.floatingShadowColor : t.cardShadowColor,
+            radius: floating ? t.floatingShadowRadius : t.cardShadowRadius,
+            x: 0,
+            y: floating ? t.floatingShadowY : t.cardShadowY
+        )
+    }
+}
+
+public extension View {
+    /// 卡片容器装饰：surface1 底 + 0.6px 语义描边 + 轻柔卡片投影。
+    func filmlyCardDecoration(
+        radius: CGFloat = 16,
+        color: Color? = nil,
+        withBorder: Bool = true,
+        withShadow: Bool = true
+    ) -> some View {
+        modifier(
+            FilmlyCardDecorationModifier(radius: radius, color: color, withBorder: withBorder, withShadow: withShadow)
+        )
+    }
+
+    /// 悬浮输入栏、弹窗与独立浮层装饰。
+    func filmlyFloatingDecoration(radius: CGFloat = 18, color: Color? = nil) -> some View {
+        modifier(FilmlyFloatingDecorationModifier(radius: radius, color: color))
+    }
+
+    /// 内嵌输入框或卡片内子区块装饰。
+    func filmlyInsetDecoration(radius: CGFloat = 12, color: Color? = nil) -> some View {
+        modifier(FilmlyInsetDecorationModifier(radius: radius, color: color))
+    }
+
+    /// 仅叠加语义卡片投影。
+    func filmlyCardShadow() -> some View {
+        modifier(FilmlyShadowModifier(floating: false))
+    }
+
+    /// 仅叠加语义浮层投影。
+    func filmlyFloatingShadow() -> some View {
+        modifier(FilmlyShadowModifier(floating: true))
+    }
+}
+
+/// 桌面侧边栏布局标记：macOS 恒为 true；iPad 宽度 ≥ 840 且非手机时为 true；iPhone 为 false。
+/// 对应 Flutter `AppShell` 的 `useSidebar`，页面可据此选择桌面 / 移动分支。
+private struct FilmlyUsesSidebarLayoutKey: EnvironmentKey {
+    #if os(macOS)
+    static let defaultValue: Bool = true
+    #else
+    static let defaultValue: Bool = false
+    #endif
+}
+
+public extension EnvironmentValues {
+    var filmlyUsesSidebarLayout: Bool {
+        get { self[FilmlyUsesSidebarLayoutKey.self] }
+        set { self[FilmlyUsesSidebarLayoutKey.self] = newValue }
     }
 }
 

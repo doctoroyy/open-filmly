@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -65,65 +67,62 @@ class OpenFilmlyComposeUiTests {
             waitForTag("sources_rescan_btn")
             captureScreen("native_android_dark_sources.png")
 
-            // 4. 全库 FTS 检索与 Ask Filmly 界面
+            // 4. 全库 FTS 检索与「问 Filmly」快捷入口
             tapTag("dock_search")
-            waitForTag("ask_submit_btn")
+            waitForTag("fts_input_field")
+            waitForTag("search_mode_picker_ask")
             captureScreen("native_android_dark_search.png")
+            composeRule.onNodeWithTag("fts_input_field", useUnmergedTree = true).performTextInput("沙丘")
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("沙丘2", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.onNodeWithTag("fts_input_field", useUnmergedTree = true).performTextReplacement("")
+            composeRule.waitForIdle()
 
             // 5. 「我的」档案馆页
             tapTag("dock_me")
             waitForTag("me_config_btn")
             captureScreen("native_android_dark_me.png")
 
-            // 6. 暗色系统偏好设置页 & 11 家多模型 AI 服务商设置页
-            tapTag("me_config_btn")
+            // 6. 暗色系统偏好设置页 & 11 家多模型 AI 服务商设置页（顶部设置齿轮不受底部悬浮坞站遮挡）
+            tapTag("me_brand_settings_button")
             waitForTag("config_open_ai_settings")
             captureScreen("native_android_dark_config.png")
 
             tapTag("config_open_ai_settings")
-            waitForTag("provider_chip_deepseek")
-            tapTag("provider_chip_deepseek")
+            waitForTag("ai_provider_item_deepseek")
+            tapTag("ai_provider_item_deepseek")
             captureScreen("native_android_dark_ai_settings.png")
-            tapTag("ai_settings_back_btn")
+            tapTag("ai_settings_back_button")
 
-            // 7. AI Pro 付费墙 & 开发者调试免付费开关
-            waitForTag("me_config_btn")
-            tapTag("me_config_btn")
-            waitForTag("config_open_paywall")
-            tapTag("config_open_paywall")
-            waitForTag("paywall_dev_bypass_switch")
+            // 7. 开发者调试模拟锁 & AI Pro 付费墙弹层（已在设置页底部）
+            tapTag("dev_simulate_locked_switch")
+            tapTag("dev_preview_paywall_button")
+            waitForTag("paywall_close_button")
             captureScreen("native_android_dark_paywall.png")
-            tapTag("paywall_dev_bypass_switch")
-            tapTag("paywall_close_btn")
+            tapTag("paywall_close_button")
+            // 关闭模拟锁恢复调试解锁，以便下一步验证 Agent 对话
+            tapTag("dev_simulate_locked_switch")
+            tapTag("config_back_btn")
 
             // 8. 媒体库 Agent 管家与 /audit 体检执行
             waitForTag("me_agent_row")
             tapTag("me_agent_row")
             waitForTag("slash_audit")
             tapTag("slash_audit")
-            composeRule.waitUntil(8_000L) {
-                composeRule.onAllNodesWithText("体检完成", substring = true)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithText("媒体库只读体检完成", substring = true)
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             }
             captureScreen("native_android_dark_agent.png")
             tapTag("agent_back_btn")
 
-            // 8.5 开启调试模式后再次进入 Search 真实触发 Ask Filmly 召回并覆盖截图验证
-            tapTag("dock_search")
-            waitForTag("ask_submit_btn")
-            tapTag("ask_submit_btn")
-            composeRule.waitUntil(8_000L) {
-                composeRule.onAllNodesWithText("星际穿越", substring = true)
-                    .fetchSemanticsNodes()
-                    .isNotEmpty()
-            }
-            captureScreen("native_android_dark_search.png")
-            tapTag("dock_me")
-
             // 9. 切换「纸本暖阳」浅色主题并验证设置页 + 首页 + 浓缩黑咖悬浮坞站
-            waitForTag("me_config_btn")
-            tapTag("me_config_btn")
+            waitForTag("me_brand_settings_button")
+            tapTag("me_brand_settings_button")
             waitForTag("theme_segment_1")
             tapTag("theme_segment_1")
             composeRule.waitForIdle()

@@ -1,0 +1,852 @@
+import OpenFilmlyCore
+import SwiftUI
+
+// MARK: - 移动端控制层（Flutter `_mobileChrome`：统一手势层 + 顶底栏 + 锁屏 + 右侧磨砂抽屉）
+
+struct PlayerMobileChrome: View {
+    @Bindable var model: PlayerSessionModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let fullWidth = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
+            let fullHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            let drawerWidth = min(352, max(272, fullWidth * 0.44))
+            ZStack {
+                // 顶底渐变暗角，保证白色图标与文字在亮画面上依然清晰。
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.62), location: 0),
+                        .init(color: .clear, location: 0.26),
+                        .init(color: .clear, location: 0.64),
+                        .init(color: .black.opacity(0.78), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .opacity(model.controlsVisible && !model.screenLocked ? 1 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+                // 统一手势层：单击显隐、分区双击、水平 Seek、左侧亮度、右侧音量；锁屏后只保留单击。
+                PlayerMobileGestureLayer(model: model, width: fullWidth, height: fullHeight)
+                    .ignoresSafeArea()
+
+                if model.showsBufferingOverlay {
+                    PlayerBufferingOverlay(model: model)
+                }
+
+                // 左右双击快进 / 快退方向提示。
+                if model.doubleTapHint != .none {
+                    PlayerDoubleTapHintView(
+                        isBackward: model.doubleTapHint == .backward,
+                        seconds: model.doubleTapAccumSeconds
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(x: (model.doubleTapHint == .backward ? -0.31 : 0.31) * fullWidth)
+                    .allowsHitTesting(false)
+                }
+                // 水平拖动居中磨砂 Seek HUD。
+                if let target = model.dragSeekTargetMs, let origin = model.dragSeekOriginMs {
+                    PlayerSeekHud(targetMs: target, originMs: origin, durationMs: model.durationMs)
+                        .allowsHitTesting(false)
+                }
+                // 垂直拖动居中磨砂亮度 / 音量 HUD。
+                if model.verticalHudVisible, model.verticalGestureMode != .none {
+                    PlayerVerticalHud(
+                        isBrightness: model.verticalGestureMode == .brightness,
+                        brightness: model.screenBrightness,
+                        volume: model.volume
+                    )
+                    .allowsHitTesting(false)
+                }
+
+                if !model.anySidePanelOpen {
+                    // 左侧防误触锁屏按钮（抽屉打开时自动避让隐藏）。
+                    HStack {
+                        lockButton
+                            .padding(.leading, 14)
+                            .opacity(model.controlsVisible ? 1 : 0)
+                            .allowsHitTesting(model.controlsVisible)
+                        Spacer(minLength: 0)
+                    }
+
+                    if !model.screenLocked {
+                        VStack(spacing: 0) {
+                            topBar
+                            Spacer(minLength: 0)
+                            bottomBar
+                        }
+                        .opacity(model.controlsVisible ? 1 : 0)
+                        .allowsHitTesting(model.controlsVisible)
+                    }
+                }
+
+                if let toast = model.toast {
+                    PlayerToastOverlay(text: toast)
+                }
+
+                if !model.screenLocked {
+                    PlayerCornerActions(model: model)
+                }
+
+                if model.error != nil {
+                    PlayerErrorOverlay(model: model)
+                }
+
+                // 抽屉打开时的轻暗蒙层，点击空白立即关闭。
+                if model.anySidePanelOpen {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.closeAllSidePanels() }
+                        .accessibilityIdentifier("player_mobile_drawer_scrim")
+                        .transition(.opacity)
+                }
+
+                // 横屏右侧毛玻璃抽屉：选集 / 倍速 / 音轨 / 字幕。
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    ZStack(alignment: .trailing) {
+                        if model.sidePanel == .episodes, !model.episodes.isEmpty {
+                            PlayerMobileEpisodeDrawer(model: model, width: drawerWidth)
+                                .transition(.move(edge: .trailing))
+                        }
+                        if model.sidePanel == .speed {
+                            PlayerMobileSpeedDrawer(model: model, width: min(drawerWidth, 286))
+                                .transition(.move(edge: .trailing))
+                        }
+                        if model.sidePanel == .audio {
+                            PlayerMobileAudioDrawer(model: model, width: drawerWidth)
+                                .transition(.move(edge: .trailing))
+                        }
+                        if model.sidePanel == .subtitle {
+                            PlayerMobileSubtitleDrawer(model: model, width: drawerWidth)
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.22), value: model.controlsVisible)
+            .animation(.easeInOut(duration: 0.22), value: model.screenLocked)
+            .animation(.playerEaseOutCubic(0.18), value: model.sidePanel)
+            .animation(.easeOut(duration: 0.15), value: model.toast)
+        }
+    }
+
+    // MARK: 锁屏按钮
+
+    private var lockButton: some View {
+        Button {
+            model.toggleScreenLock()
+        } label: {
+            PlayerIcon(systemName: model.screenLocked ? "lock.fill" : "lock.open.fill", size: 19)
+                .frame(width: 42, height: 42)
+                .background(
+                    Circle().fill(model.screenLocked ? PlayerPalette.accent.opacity(0.84) : PlayerPalette.card.opacity(0.65))
+                )
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PlayerPressStyle())
+        .accessibilityIdentifier("player_lock_button")
+        .accessibilityLabel(model.screenLocked ? "解锁屏幕" : "锁定屏幕")
+    }
+
+    // MARK: 顶栏
+
+    private var topBar: some View {
+        let rateLabel = model.isNetworkSource ? model.transferRateLabel : ""
+        return HStack(spacing: 0) {
+            PlayerIconButton(systemName: "chevron.left", size: 20, help: "返回", identifier: "player_close_button") {
+                Task { await model.handleBack() }
+            }
+            Text(model.title)
+                .filmlyText(size: 16.5, weight: .semibold, kerning: -0.2)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+            if !rateLabel.isEmpty {
+                Text(rateLabel)
+                    .filmlyText(size: 11.5, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.14)))
+                    .playerBorder(radius: 12, color: Color.white.opacity(0.12))
+                    .padding(.leading, 8)
+            }
+            if model.hasPrevEpisode {
+                PlayerIconButton(systemName: "backward.end.fill", size: 24, help: "上一集", identifier: "player_prev_episode") {
+                    Task { await model.playAdjacentEpisode(-1) }
+                }
+            }
+            if model.hasNextEpisode {
+                PlayerIconButton(systemName: "forward.end.fill", size: 24, help: "下一集", identifier: "player_next_episode") {
+                    Task { await model.playAdjacentEpisode(1) }
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
+    }
+
+    // MARK: 底栏
+
+    private var bottomBar: some View {
+        let total = Double(model.durationMs)
+        let current = total <= 0 ? 0 : min(Double(model.positionMs), total)
+        let buffered = total <= 0 ? 0 : min(Double(model.bufferMs), total)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text(PlayerFormatting.formatDuration(milliseconds: model.positionMs))
+                    .filmlyText(size: 12, weight: .medium)
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(width: 54, alignment: .leading)
+                PlayerSlider(
+                    value: current,
+                    secondaryValue: buffered,
+                    range: 0...(total <= 0 ? 1 : total),
+                    trackHeight: 3.2,
+                    thumbRadius: 6.5,
+                    overlayRadius: 15,
+                    height: 44,
+                    activeColor: PlayerPalette.accent,
+                    secondaryColor: PlayerPalette.white38,
+                    inactiveColor: PlayerPalette.white24,
+                    accessibilityName: "播放进度",
+                    accessibilityText: "\(PlayerFormatting.formatDuration(milliseconds: model.positionMs)) / \(PlayerFormatting.formatDuration(milliseconds: model.durationMs))",
+                    onEditingBegan: { model.sliderDragBegan() },
+                    onChanged: { model.sliderDragChanged($0) },
+                    onEditingEnded: { model.sliderDragEnded($0) }
+                )
+                .accessibilityIdentifier("player_progress_slider")
+                Text(PlayerFormatting.formatDuration(milliseconds: model.durationMs))
+                    .filmlyText(size: 12, weight: .medium)
+                    .monospacedDigit()
+                    .foregroundStyle(PlayerPalette.white70)
+                    .frame(width: 54, alignment: .trailing)
+            }
+            HStack(spacing: 0) {
+                PlayerIconButton(
+                    systemName: model.playing ? "pause.circle.fill" : "play.circle.fill",
+                    size: 38,
+                    minSide: 42,
+                    help: model.playing ? "暂停" : "播放",
+                    identifier: "player_play_pause_button"
+                ) {
+                    model.togglePlay()
+                }
+                .frame(width: 42, height: 42)
+                .padding(.trailing, 4)
+                PlayerIconButton(
+                    systemName: model.muted || model.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    size: 21,
+                    color: PlayerPalette.white70,
+                    help: model.muted || model.volume == 0 ? "取消静音" : "静音"
+                ) {
+                    model.toggleMute()
+                }
+                PlayerIconButton(
+                    systemName: "sparkles",
+                    size: 20,
+                    color: PlayerPalette.white70,
+                    help: "影音伴看",
+                    identifier: "player_companion_button"
+                ) {
+                    model.openCompanion()
+                }
+                Spacer(minLength: 8)
+                // 放得下时靠右排列；放不下时变成可横向滚动（初始停在最右侧）。
+                ViewThatFits(in: .horizontal) {
+                    pillRow
+                    ScrollView(.horizontal, showsIndicators: false) { pillRow }
+                        .defaultScrollAnchor(.trailing)
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+    }
+
+    private var pillRow: some View {
+        HStack(spacing: 6) {
+            if !model.episodes.isEmpty {
+                PlayerMobilePill(
+                    label: "选集",
+                    systemImage: "list.triangle",
+                    active: model.sidePanel == .episodes,
+                    identifier: "player_mobile_episodes_button"
+                ) {
+                    model.openEpisodePanel()
+                }
+            }
+            PlayerMobilePill(
+                label: PlayerFormatting.formatRate(model.rate),
+                active: model.sidePanel == .speed || abs(model.rate - 1.0) > 0.01,
+                identifier: "player_mobile_speed_button"
+            ) {
+                model.openMobileSpeedPanel()
+            }
+            PlayerMobilePill(
+                label: "音轨",
+                systemImage: "waveform",
+                active: model.sidePanel == .audio,
+                identifier: "player_mobile_audio_button"
+            ) {
+                model.openAudioPanel()
+            }
+            PlayerMobilePill(
+                label: "字幕",
+                systemImage: "captions.bubble.fill",
+                active: model.sidePanel == .subtitle,
+                identifier: "player_mobile_subtitle_button"
+            ) {
+                model.openSubtitlePanel()
+            }
+        }
+    }
+}
+
+// MARK: - 手势层
+
+private struct PlayerMobileGestureLayer: View {
+    let model: PlayerSessionModel
+    let width: CGFloat
+    let height: CGFloat
+
+    private enum DragAxis {
+        case horizontal, vertical
+    }
+
+    @State private var axis: DragAxis?
+    @State private var lastTranslation: CGSize = .zero
+
+    var body: some View {
+        let blocked = model.gesturesBlocked
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(blocked ? nil : doubleTap)
+            .onTapGesture { model.surfaceTapped() }
+            .simultaneousGesture(blocked ? nil : drag)
+            .accessibilityIdentifier("player_mobile_gesture_layer")
+    }
+
+    private var doubleTap: some Gesture {
+        SpatialTapGesture(count: 2).onEnded { tap in
+            model.handleMobileDoubleTap(x: tap.location.x, width: width)
+        }
+    }
+
+    private var drag: some Gesture {
+        // 18pt 触发阈值与 Flutter 的 touch slop 一致；先越过阈值的方向决定是 Seek 还是亮度 / 音量。
+        DragGesture(minimumDistance: 18)
+            .onChanged { value in
+                if axis == nil {
+                    let horizontal = abs(value.translation.width) >= abs(value.translation.height)
+                    axis = horizontal ? .horizontal : .vertical
+                    lastTranslation = value.translation
+                    if horizontal {
+                        model.horizontalDragBegan()
+                    } else {
+                        model.verticalDragBegan(isLeftHalf: value.startLocation.x < width * 0.5)
+                    }
+                    return
+                }
+                switch axis {
+                case .horizontal:
+                    model.horizontalDragChanged(totalDx: value.translation.width - lastTranslation.width, screenWidth: width)
+                case .vertical:
+                    let deltaY = value.translation.height - lastTranslation.height
+                    lastTranslation = value.translation
+                    model.verticalDragChanged(deltaY: deltaY, screenHeight: height)
+                case nil:
+                    break
+                }
+            }
+            .onEnded { _ in
+                switch axis {
+                case .horizontal: model.horizontalDragEnded()
+                case .vertical: model.verticalDragEnded()
+                case nil: break
+                }
+                axis = nil
+                lastTranslation = .zero
+            }
+    }
+}
+
+// MARK: - HUD
+
+private struct PlayerDoubleTapHintView: View {
+    let isBackward: Bool
+    let seconds: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isBackward {
+                PlayerIcon(systemName: "backward.fill", size: 20)
+            }
+            Text(isBackward ? "快退 \(seconds)s" : "快进 \(seconds)s")
+                .filmlyText(size: 13.5, weight: .bold)
+                .monospacedDigit()
+                .foregroundStyle(.white)
+            if !isBackward {
+                PlayerIcon(systemName: "forward.fill", size: 20)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .playerGlass(radius: 28, tintOpacity: 0.76, borderOpacity: 0.16)
+        .accessibilityIdentifier(isBackward ? "player_double_tap_backward_hint" : "player_double_tap_forward_hint")
+    }
+}
+
+private struct PlayerSeekHud: View {
+    let targetMs: Int
+    let originMs: Int
+    let durationMs: Int
+
+    var body: some View {
+        let diff = (targetMs - originMs) / 1000
+        let progress = durationMs > 0 ? min(1, max(0, Double(targetMs) / Double(durationMs))) : 0
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                PlayerIcon(systemName: diff >= 0 ? "forward.fill" : "backward.fill", size: 18, color: PlayerPalette.hudBlue)
+                Text("\(diff >= 0 ? "+" : "")\(diff)s")
+                    .filmlyText(size: 13, weight: .bold)
+                    .monospacedDigit()
+                    .foregroundStyle(PlayerPalette.hudBlue)
+            }
+            Text("\(PlayerFormatting.formatDuration(milliseconds: targetMs)) / \(PlayerFormatting.formatDuration(milliseconds: durationMs))")
+                .filmlyText(size: 15, weight: .bold)
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.top, 4)
+            PlayerLinearProgress(value: progress, height: 3.5, color: PlayerPalette.hudBlue)
+                .padding(.top, 10)
+        }
+        .padding(EdgeInsets(top: 13, leading: 18, bottom: 14, trailing: 18))
+        .frame(width: 196)
+        .playerGlass(radius: 16, tintOpacity: 0.8, borderOpacity: 0.14)
+        .accessibilityIdentifier("player_seek_hud")
+    }
+}
+
+private struct PlayerVerticalHud: View {
+    let isBrightness: Bool
+    let brightness: Double
+    let volume: Double
+
+    var body: some View {
+        let normalized = isBrightness
+            ? min(1, max(0, (brightness - 0.15) / 0.85))
+            : min(1, max(0, volume / 100))
+        let percent = Int((normalized * 100).rounded())
+        HStack(spacing: 10) {
+            PlayerIcon(systemName: iconName(normalized: normalized, percent: percent), size: 20)
+            PlayerLinearProgress(
+                value: normalized,
+                height: 4,
+                color: isBrightness ? PlayerPalette.hudAmber : PlayerPalette.hudBlue
+            )
+            Text("\(percent)%")
+                .filmlyText(size: 12.5, weight: .bold)
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .frame(width: 38, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(width: 188)
+        .playerGlass(radius: 16, tintOpacity: 0.8, borderOpacity: 0.14)
+        .accessibilityIdentifier(isBrightness ? "player_brightness_hud" : "player_volume_hud")
+    }
+
+    private func iconName(normalized: Double, percent: Int) -> String {
+        if isBrightness {
+            if normalized < 0.34 { return "sun.min.fill" }
+            if normalized < 0.68 { return "sun.max" }
+            return "sun.max.fill"
+        }
+        if percent == 0 { return "speaker.slash.fill" }
+        if percent < 50 { return "speaker.wave.1.fill" }
+        return "speaker.wave.2.fill"
+    }
+}
+
+// MARK: - 底栏胶囊按钮
+
+private struct PlayerMobilePill: View {
+    let label: String
+    var systemImage: String?
+    var active = false
+    var identifier: String?
+    let action: () -> Void
+
+    var body: some View {
+        let tint = active ? PlayerPalette.activeBlue : Color.white
+        Button {
+            PlayerPlatform.selectionHaptic()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    PlayerIcon(systemName: systemImage, size: 15, color: tint)
+                }
+                Text(label)
+                    .filmlyText(size: 12.5, weight: .semibold)
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(active ? PlayerPalette.accent.opacity(0.28) : Color.white.opacity(0.12))
+            )
+            .playerBorder(radius: 16, color: active ? PlayerPalette.accent.opacity(0.72) : Color.white.opacity(0.12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlayerPressStyle())
+        .modifier(PlayerOptionalIdentifier(identifier: identifier))
+    }
+}
+
+// MARK: - 右侧磨砂抽屉
+
+/// 抽屉容器：避让右侧灵动岛，绝不挤压底部安全区。
+private struct PlayerMobileDrawer<Content: View>: View {
+    let width: CGFloat
+    let identifier: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .frame(width: width)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.ultraThinMaterial)
+                    PlayerPalette.card.opacity(0.86)
+                    Rectangle().fill(Color.white.opacity(0.12)).frame(width: 0.8)
+                }
+                .environment(\.colorScheme, .dark)
+                .ignoresSafeArea()
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct PlayerMobileDrawerHeader<Trailing: View>: View {
+    let model: PlayerSessionModel
+    let title: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .filmlyText(size: 15.5, weight: .bold)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+            PlayerIconButton(systemName: "xmark", size: 19, color: PlayerPalette.white70, minSide: 40, help: "关闭") {
+                model.closeAllSidePanels()
+            }
+        }
+        .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 10))
+    }
+}
+
+private struct PlayerMobileOptionTile: View {
+    let label: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            PlayerPlatform.selectionHaptic()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Text(label)
+                    .filmlyText(size: 13.5, weight: selected ? .bold : .medium)
+                    .foregroundStyle(selected ? Color.white : PlayerPalette.white70)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if selected {
+                    PlayerIcon(systemName: "checkmark", size: 18, color: PlayerPalette.activeBlue, weight: .bold)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? PlayerPalette.accent.opacity(0.24) : Color.white.opacity(0.08))
+            )
+            .playerBorder(radius: 12, color: selected ? PlayerPalette.accent : Color.white.opacity(0.08))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlayerPressStyle())
+    }
+}
+
+private struct PlayerMobileSpeedDrawer: View {
+    let model: PlayerSessionModel
+    let width: CGFloat
+
+    var body: some View {
+        PlayerMobileDrawer(width: width, identifier: "player_mobile_speed_drawer") {
+            VStack(spacing: 0) {
+                PlayerMobileDrawerHeader(model: model, title: "播放倍速") { EmptyView() }
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(PlayerFormatting.speedPresets, id: \.self) { preset in
+                            PlayerMobileOptionTile(
+                                label: PlayerFormatting.formatRate(preset),
+                                selected: abs(model.rate - preset) < 0.01
+                            ) {
+                                model.setRate(preset)
+                                model.closeAllSidePanels()
+                            }
+                        }
+                    }
+                    .padding(EdgeInsets(top: 4, leading: 14, bottom: 16, trailing: 14))
+                }
+            }
+        }
+    }
+}
+
+private struct PlayerMobileAudioDrawer: View {
+    let model: PlayerSessionModel
+    let width: CGFloat
+
+    var body: some View {
+        PlayerMobileDrawer(width: width, identifier: "player_mobile_audio_drawer") {
+            VStack(spacing: 0) {
+                PlayerMobileDrawerHeader(model: model, title: "音轨选择") { EmptyView() }
+                if model.audioTracks.isEmpty {
+                    Text("未检测到可切换的音轨")
+                        .filmlyText(size: 13)
+                        .foregroundStyle(PlayerPalette.white54)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(model.audioTracks) { track in
+                                PlayerMobileOptionTile(
+                                    label: PlayerFormatting.trackLabel(track, fallbackPrefix: "音轨"),
+                                    selected: track.id == model.selectedAudioId
+                                ) {
+                                    model.selectAudioTrack(track)
+                                    model.showToast("已切换音轨")
+                                    model.closeAllSidePanels()
+                                }
+                            }
+                        }
+                        .padding(EdgeInsets(top: 4, leading: 14, bottom: 16, trailing: 14))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PlayerMobileSubtitleDrawer: View {
+    let model: PlayerSessionModel
+    let width: CGFloat
+
+    var body: some View {
+        let embedded = model.embeddedSubtitleTracks
+        let externals = model.uniqueExternalSubs
+        PlayerMobileDrawer(width: width, identifier: "player_mobile_subtitle_drawer") {
+            VStack(spacing: 0) {
+                PlayerMobileDrawerHeader(model: model, title: "字幕选择") {
+                    PlayerTextButton(title: "+ 外挂", color: PlayerPalette.activeBlue, weight: .semibold, horizontalPadding: 12) {
+                        model.closeAllSidePanels()
+                        model.requestSubtitleImport()
+                    }
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        PlayerMobileOptionTile(label: "关闭字幕", selected: model.subtitlesOff) {
+                            model.disableSubtitles()
+                            model.showToast("字幕已关闭")
+                            model.closeAllSidePanels()
+                        }
+                        if !embedded.isEmpty {
+                            sectionLabel("内嵌字幕")
+                                .padding(EdgeInsets(top: 14, leading: 4, bottom: 8, trailing: 4))
+                            ForEach(embedded) { track in
+                                PlayerMobileOptionTile(
+                                    label: PlayerFormatting.trackLabel(track, fallbackPrefix: "字幕"),
+                                    selected: model.isEmbeddedSubtitleSelected(track)
+                                ) {
+                                    model.selectEmbeddedSubtitle(track)
+                                    model.showToast("已切换字幕")
+                                    model.closeAllSidePanels()
+                                }
+                                .padding(.bottom, 8)
+                            }
+                        }
+                        if !externals.isEmpty {
+                            sectionLabel("外挂字幕")
+                                .padding(EdgeInsets(top: 10, leading: 4, bottom: 8, trailing: 4))
+                            ForEach(externals) { subtitle in
+                                PlayerMobileOptionTile(
+                                    label: subtitle.title,
+                                    selected: model.selectedExternalSubtitleUri == subtitle.uri
+                                ) {
+                                    model.selectExternalSubtitle(subtitle)
+                                    model.showToast("已加载外挂字幕")
+                                    model.closeAllSidePanels()
+                                }
+                                .padding(.bottom, 8)
+                            }
+                        }
+                        if embedded.isEmpty, externals.isEmpty {
+                            Text("暂未检测到内嵌或同目录字幕，可点击右上角“+ 外挂”导入。")
+                                .filmlyText(size: 12.5, lineHeight: 1.45)
+                                .foregroundStyle(PlayerPalette.white54)
+                                .padding(.top, 16)
+                        }
+                    }
+                    .padding(EdgeInsets(top: 4, leading: 14, bottom: 16, trailing: 14))
+                }
+            }
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .filmlyText(size: 12, weight: .semibold)
+            .foregroundStyle(PlayerPalette.white54)
+    }
+}
+
+private struct PlayerMobileEpisodeDrawer: View {
+    @Bindable var model: PlayerSessionModel
+    let width: CGFloat
+
+    var body: some View {
+        let layout = model.episodePanelLayout
+        PlayerMobileDrawer(width: width, identifier: "player_mobile_episode_drawer") {
+            VStack(spacing: 0) {
+                PlayerMobileDrawerHeader(model: model, title: "选集（共 \(layout.seasonEpisodes.count) 集）") { EmptyView() }
+
+                if layout.seasonNumbers.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(layout.seasonNumbers, id: \.self) { season in
+                                let selected = season == layout.panelSeason
+                                Button {
+                                    model.selectPanelSeason(season, keepPlayingPage: false)
+                                } label: {
+                                    Text("第 \(season) 季")
+                                        .filmlyText(size: 12, weight: .semibold)
+                                        .foregroundStyle(selected ? Color.white : PlayerPalette.white70)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .fill(selected ? PlayerPalette.accent : Color.white.opacity(0.1))
+                                        )
+                                }
+                                .buttonStyle(PlayerPressStyle())
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                    .frame(height: 34)
+                }
+
+                if layout.pageCount > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(0..<layout.pageCount, id: \.self) { page in
+                                let selected = page == layout.page
+                                Button {
+                                    model.episodePageIndex = page
+                                } label: {
+                                    Text(layout.pageLabel(page))
+                                        .filmlyText(size: 11.5, weight: .semibold)
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? Color.white : PlayerPalette.white60)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(Color.white.opacity(selected ? 0.22 : 0.06))
+                                        )
+                                }
+                                .buttonStyle(PlayerPressStyle())
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                    .frame(height: 30)
+                    .padding(.top, 8)
+                }
+
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(layout.pageEpisodes) { episode in
+                            episodeRow(episode)
+                        }
+                    }
+                    .padding(EdgeInsets(top: 2, leading: 14, bottom: 16, trailing: 14))
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    private func episodeRow(_ episode: Episode) -> some View {
+        let globalIndex = model.globalIndex(of: episode)
+        let isCurrent = globalIndex == model.episodeIndex
+        let trimmed = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button {
+            if globalIndex >= 0, globalIndex != model.episodeIndex {
+                Task { await model.playEpisode(at: globalIndex) }
+            }
+            model.closeAllSidePanels()
+        } label: {
+            HStack(spacing: 0) {
+                Text(String(format: "E%02d", episode.episodeNumber))
+                    .filmlyText(size: 11.5, weight: .bold)
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isCurrent ? PlayerPalette.accent : Color.white.opacity(0.14))
+                    )
+                Text(trimmed.isEmpty ? "第 \(episode.episodeNumber) 集" : trimmed)
+                    .filmlyText(size: 13.5, weight: isCurrent ? .semibold : .medium)
+                    .foregroundStyle(isCurrent ? Color.white : PlayerPalette.white70)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                if isCurrent {
+                    PlayerIcon(systemName: "waveform", size: 16, color: PlayerPalette.activeBlue)
+                        .padding(.leading, 8)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isCurrent ? PlayerPalette.accent.opacity(0.24) : Color.white.opacity(0.08))
+            )
+            .playerBorder(radius: 12, color: isCurrent ? PlayerPalette.accent : Color.white.opacity(0.08))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlayerPressStyle())
+        .accessibilityIdentifier("player_mobile_episode_\(episode.id)")
+    }
+}

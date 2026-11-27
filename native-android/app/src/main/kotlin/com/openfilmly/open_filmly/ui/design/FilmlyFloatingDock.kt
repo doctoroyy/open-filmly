@@ -1,25 +1,38 @@
 package com.openfilmly.open_filmly.ui.design
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,32 +41,47 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /**
- * 底部胶囊悬浮导航目标（1:1 对齐 Flutter / iOS：媒体库、资源、搜索、我的）。
+ * 底部悬浮坞站的 4 个一级 Tab（Flutter `FilmlyFloatingDock.defaultItems`：媒体库 / 资源 / 搜索 / 我的）。
+ *
+ * @param icon 未选中图标
+ * @param activeIcon 选中图标
+ * @param path Flutter 路由地址
  */
 enum class FilmlyDockTab(
     val id: String,
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val activeIcon: ImageVector,
+    val path: String
 ) {
-    HOME("home", "媒体库", Icons.Rounded.PlayCircle),
-    SOURCES("sources", "资源", Icons.Rounded.Folder),
-    SEARCH("search", "搜索", Icons.Rounded.Search),
-    ME("me", "我的", Icons.Rounded.Person)
+    HOME("home", "媒体库", Icons.Rounded.PlayCircleOutline, Icons.Rounded.PlayCircle, "/"),
+    SOURCES("sources", "资源", Icons.Outlined.Folder, Icons.Rounded.Folder, "/sources"),
+    SEARCH("search", "搜索", Icons.Rounded.Search, Icons.Rounded.Search, "/search"),
+    ME("me", "我的", Icons.Rounded.PersonOutline, Icons.Rounded.Person, "/me")
 }
 
 /**
- * 定制悬浮胶囊导航坞站（Floating Capsule Dock，62dp 高，31dp 圆角）。
+ * Open Filmly 自研悬浮胶囊底栏（Flutter `FilmlyFloatingDock`）：完全替代系统导航栏，双主题自适应。
+ *
+ * 度量：左右外边距 20、距安全区底部 10；胶囊高 62、圆角 31、0.75 描边 + 悬浮投影；
+ * 内部水平内边距 6，每个 Tab 等分宽度，选中胶囊外边距 3×6、圆角 25。
+ *
+ * 底部安全区取系统导航栏（手势条 / 三键导航）与刘海的并集，不含输入法：
+ * 键盘弹出时坞站留在屏幕底部被键盘遮住，与 Flutter `Scaffold.bottomNavigationBar` 的行为一致。
  */
 @Composable
 fun FilmlyFloatingDock(
@@ -62,72 +90,111 @@ fun FilmlyFloatingDock(
     modifier: Modifier = Modifier
 ) {
     val c = FilmlyTheme.colors
+    val view = LocalView.current
+    val shape = RoundedCornerShape(31.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+            .windowInsetsPadding(
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+            )
+            .padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
-                .shadow(
-                    elevation = 18.dp,
-                    shape = RoundedCornerShape(31.dp),
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.45f)
-                )
-                .clip(RoundedCornerShape(31.dp))
-                .background(c.dockBackground)
-                .border(0.8.dp, c.dockBorder, RoundedCornerShape(31.dp))
-                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .filmlyShadow(c.floatingShadow, shape)
+                .background(c.dockBackground, shape)
+                .border(0.75.dp, c.dockBorder, shape)
+                .padding(horizontal = 6.dp)
                 .semantics { testTag = "floating_dock" },
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilmlyDockTab.entries.forEach { tab ->
-                val selected = tab == selectedTab
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) c.accent.copy(alpha = 0.18f) else Color.Transparent,
-                    label = "dockBg"
-                )
-                val fgColor by animateColorAsState(
-                    targetValue = if (selected) c.accent else c.dockInactiveInk,
-                    label = "dockFg"
-                )
-
-                Column(
+                FilmlyDockTabButton(
+                    tab = tab,
+                    active = tab == selectedTab,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(25.dp))
-                        .background(pillBg)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelectTab(tab) }
-                        .padding(vertical = 5.dp)
-                        .semantics { testTag = "dock_${tab.id}" },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = fgColor,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        color = fgColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
+                        .fillMaxHeight(),
+                    onTap = {
+                        FilmlyHaptics.selectionClick(view)
+                        onSelectTab(tab)
+                    }
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun FilmlyDockTabButton(
+    tab: FilmlyDockTab,
+    active: Boolean,
+    modifier: Modifier,
+    onTap: () -> Unit
+) {
+    val c = FilmlyTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = tween(110, easing = FilmlyEaseOutCubic),
+        label = "dockPress"
+    )
+    val fill by animateColorAsState(
+        targetValue = if (active) c.dockActiveFill else Color.Transparent,
+        animationSpec = tween(220, easing = FilmlyEaseOutCubic),
+        label = "dockFill"
+    )
+    val fg = if (active) c.dockActiveForeground else c.dockInactiveForeground
+
+    Box(
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                testTag = "dock_${tab.id}"
+                selected = active
+                contentDescription = tab.label
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Tab,
+                onClick = onTap
+            )
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .padding(horizontal = 3.dp, vertical = 6.dp)
+            .background(fill, RoundedCornerShape(25.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = if (active) tab.activeIcon else tab.icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = tab.label,
+                color = fg,
+                style = filmlyTextStyle(
+                    10.5,
+                    if (active) FontWeight.Bold else FontWeight.Medium,
+                    lineHeight = 1.1,
+                    letterSpacing = -0.1
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

@@ -80,11 +80,16 @@ data class Media(
                 runCatching {
                     val obj = lenientJson.parseToJsonElement(details).jsonObject
                     val tmdbEl = obj["tmdbId"] as? JsonPrimitive
-                    tmdbId = tmdbEl?.intOrNull ?: tmdbEl?.contentOrNull?.toIntOrNull()
-                    overview = (obj["overview"] as? JsonPrimitive)?.contentOrNull
-                    backdropPath = ((obj["backdropPath"] ?: obj["backdrop_path"]) as? JsonPrimitive)?.contentOrNull
-                        ?.takeIf { it.isNotBlank() }
-                    releaseDate = ((obj["releaseDate"] ?: obj["release_date"]) as? JsonPrimitive)?.contentOrNull
+                    // 兼容数字、数字字符串与 `66732.0` 这类浮点写法。
+                    tmdbId = tmdbEl?.intOrNull
+                        ?: tmdbEl?.contentOrNull?.trim()?.let { raw ->
+                            raw.toIntOrNull() ?: raw.toDoubleOrNull()?.takeIf { it.isFinite() && it % 1.0 == 0.0 }?.toInt()
+                        }
+                    fun text(vararg keys: String): String? =
+                        keys.firstNotNullOfOrNull { key -> (obj[key] as? JsonPrimitive)?.contentOrNull }
+                    overview = text("overview")
+                    backdropPath = text("backdropPath", "backdrop_path")?.takeIf { it.isNotBlank() }
+                    releaseDate = text("releaseDate", "release_date")
                     val rawGenres = obj["genres"] as? JsonArray
                     if (rawGenres != null) {
                         genres = rawGenres.mapNotNull { el ->
@@ -206,9 +211,9 @@ data class PlaybackProgress(
             val minutes = (totalSeconds % 3600) / 60
             val seconds = totalSeconds % 60
             return if (hours > 0) {
-                "%d:%02d:%02d".format(hours, minutes, seconds)
+                "%d:%02d:%02d".format(java.util.Locale.ROOT, hours, minutes, seconds)
             } else {
-                "%02d:%02d".format(minutes, seconds)
+                "%02d:%02d".format(java.util.Locale.ROOT, minutes, seconds)
             }
         }
     }

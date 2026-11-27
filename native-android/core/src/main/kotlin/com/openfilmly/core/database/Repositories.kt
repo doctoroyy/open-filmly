@@ -1,11 +1,13 @@
 package com.openfilmly.core.database
 
 import com.openfilmly.core.media.LibraryShelfClassifier
+import com.openfilmly.core.media.MediaLibraryBrowser
 import com.openfilmly.core.models.AppConfig
 import com.openfilmly.core.models.ContinueWatchingItem
 import com.openfilmly.core.models.Episode
 import com.openfilmly.core.models.FilmlyDateCoding
 import com.openfilmly.core.models.LlmProviderConfig
+import com.openfilmly.core.models.LlmProviderPresets
 import com.openfilmly.core.models.LlmSettings
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaLibraryQuery
@@ -13,15 +15,23 @@ import com.openfilmly.core.models.MediaType
 import com.openfilmly.core.models.PlaybackProgress
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 private val repositoryJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
+    coerceInputValues = true
 }
 
 /**
- * 媒体主表仓库：负责持久化、迁移查询、FTS 全文检索与海报/收藏更新。
+ * 媒体主表仓库：负责持久化、查询、全文检索与海报/收藏更新。
+ *
+ * `media` 表沿用 Flutter 版的列（元数据整体存放在 `details` JSON 里），
+ * 模型上的 `overview / backdropPath / releaseDate / genres / tmdbId` 都从 `details` 解析而来。
  */
 class MediaRepository(private val database: AppDatabase) {
 
@@ -41,29 +51,34 @@ class MediaRepository(private val database: AppDatabase) {
     }
 
     private suspend fun upsertInTx(tx: SqlTransaction, media: Media) {
-        val genresJson = repositoryJson.encodeToString(media.genres)
+        val details = resolvedDetailsJson(media)
+        val now = FilmlyDateCoding.libraryString()
+        val dateAdded = if (media.dateAdded.isBlank()) {
+            now
+        } else {
+            FilmlyDateCoding.normalizedLibraryTimestamp(media.dateAdded)
+        }
+        val lastUpdated = if (media.lastUpdated.isBlank()) {
+            now
+        } else {
+            FilmlyDateCoding.normalizedLibraryTimestamp(media.lastUpdated)
+        }
         tx.execute(
             """
             INSERT INTO media (
-                id, title, year, type, path, full_path, poster_path, rating,
-                details_json, overview, backdrop_path, release_date, genres,
-                tmdb_id, file_hash, date_added, last_updated, is_favorite
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, title, year, type, path, full_path, poster_path,
+                rating, details, file_hash, date_added, last_updated, is_favorite
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 year = excluded.year,
                 type = excluded.type,
                 path = excluded.path,
                 full_path = excluded.full_path,
-                poster_path = COALESCE(excluded.poster_path, media.poster_path),
-                rating = COALESCE(excluded.rating, media.rating),
-                details_json = COALESCE(excluded.details_json, media.details_json),
-                overview = COALESCE(excluded.overview, media.overview),
-                backdrop_path = COALESCE(excluded.backdrop_path, media.backdrop_path),
-                release_date = COALESCE(excluded.release_date, media.release_date),
-                genres = excluded.genres,
-                tmdb_id = COALESCE(excluded.tmdb_id, media.tmdb_id),
-                file_hash = COALESCE(excluded.file_hash, media.file_hash),
+                poster_path = excluded.poster_path,
+                rating = excluded.rating,
+                details = excluded.details,
+                file_hash = excluded.file_hash,
                 last_updated = excluded.last_updated,
                 is_favorite = excluded.is_favorite;
             """.trimIndent(),
@@ -76,52 +91,25 @@ class MediaRepository(private val database: AppDatabase) {
                 SqlValue.of(media.fullPath),
                 SqlValue.of(media.posterPath),
                 SqlValue.of(media.rating),
-                SqlValue.of(media.detailsJson),
-                SqlValue.of(media.overview),
-                SqlValue.of(media.backdropPath),
-                SqlValue.of(media.releaseDate),
-                SqlValue.of(genresJson),
-                SqlValue.of(media.tmdbId),
+                SqlValue.of(details),
                 SqlValue.of(media.fileHash),
-                SqlValue.of(media.dateAdded.ifBlank { FilmlyDateCoding.nowString() }),
-                SqlValue.of(media.lastUpdated.ifBlank { FilmlyDateCoding.nowString() }),
+                SqlValue.of(dateAdded),
+                SqlValue.of(lastUpdated),
                 SqlValue.of(media.isFavorite)
             )
         )
 
-        val genresText = media.genres.joinToString(" ")
-        val searchable = listOfNotNull(media.title, media.overview, genresText, media.year)
-            .joinToString(" ")
-            .lowercase()
-
+        val ftsTable = database.ftsTableName ?: return
+        tx.execute("DELETE FROM $ftsTable WHERE id = ?", listOf(SqlValue.of(media.id)))
         tx.execute(
-            "INSERT OR REPLACE INTO media_search_index (media_id, searchable) VALUES (?, ?)",
-            listOf(SqlValue.of(media.id), SqlValue.of(searchable))
+            "INSERT INTO $ftsTable (id, title, year, details) VALUES (?, ?, ?, ?)",
+            listOf(
+                SqlValue.of(media.id),
+                SqlValue.of(media.title),
+                SqlValue.of(media.year),
+                SqlValue.of(buildFtsDetailsText(media, details))
+            )
         )
-
-        if (database.supportsFts5) {
-            tx.execute("DELETE FROM media_fts WHERE media_id = ?", listOf(SqlValue.of(media.id)))
-            tx.execute(
-                "INSERT INTO media_fts (media_id, title, overview, genres) VALUES (?, ?, ?, ?)",
-                listOf(
-                    SqlValue.of(media.id),
-                    SqlValue.of(media.title),
-                    SqlValue.of(media.overview.orEmpty()),
-                    SqlValue.of(genresText)
-                )
-            )
-        } else if (database.supportsFts4) {
-            tx.execute("DELETE FROM media_fts4 WHERE media_id = ?", listOf(SqlValue.of(media.id)))
-            tx.execute(
-                "INSERT INTO media_fts4 (media_id, title, overview, genres) VALUES (?, ?, ?, ?)",
-                listOf(
-                    SqlValue.of(media.id),
-                    SqlValue.of(media.title),
-                    SqlValue.of(media.overview.orEmpty()),
-                    SqlValue.of(genresText)
-                )
-            )
-        }
     }
 
     suspend fun findById(id: String): Media? {
@@ -138,21 +126,31 @@ class MediaRepository(private val database: AppDatabase) {
 
     suspend fun findByTmdbId(tmdbId: Int, type: MediaType? = null): Media? {
         database.ensureInitialized()
-        val rows = if (type != null) {
-            database.driver.query(
-                "SELECT * FROM media WHERE tmdb_id = ? AND type = ? LIMIT 1",
-                listOf(SqlValue.of(tmdbId), SqlValue.of(type.rawValue))
-            )
-        } else {
-            database.driver.query(
-                "SELECT * FROM media WHERE tmdb_id = ? LIMIT 1",
-                listOf(SqlValue.of(tmdbId))
-            )
-        }
-        return rows.firstOrNull()?.let(::rowToMedia)
+        // tmdbId 存在 details JSON 里：先用 LIKE 粗筛，再按解析结果精确比对。
+        val rows = database.driver.query(
+            "SELECT * FROM media WHERE details LIKE ?",
+            listOf(SqlValue.of("%\"tmdbId\"%$tmdbId%"))
+        )
+        return rows.asSequence()
+            .map(::rowToMedia)
+            .firstOrNull { it.tmdbId == tmdbId && (type == null || it.type == type) }
     }
 
-    suspend fun all(): List<Media> = query(MediaLibraryQuery(limit = 5000, offset = 0))
+    /** 全部条目，最近更新的在前。 */
+    suspend fun all(): List<Media> {
+        database.ensureInitialized()
+        return database.driver.query("SELECT * FROM media ORDER BY last_updated DESC, title ASC")
+            .map(::rowToMedia)
+    }
+
+    /**
+     * 全部条目，按入库（rowid）顺序、不做任何排序 / 截断。
+     * 对应 Flutter `MediaRepository._loadAllRaw()`，是 [com.openfilmly.core.media.LibrarySnapshot] 的输入。
+     */
+    suspend fun fetchAllRaw(): List<Media> {
+        database.ensureInitialized()
+        return database.driver.query("SELECT * FROM media ORDER BY rowid ASC").map(::rowToMedia)
+    }
 
     suspend fun query(query: MediaLibraryQuery = MediaLibraryQuery()): List<Media> {
         database.ensureInitialized()
@@ -172,15 +170,13 @@ class MediaRepository(private val database: AppDatabase) {
             conditions += "is_favorite = 1"
         }
         if (trimmedSearch.isNotEmpty()) {
-            val like = "%${trimmedSearch.lowercase()}%"
-            conditions += "(LOWER(title) LIKE ? OR LOWER(COALESCE(overview,'')) LIKE ? OR LOWER(genres) LIKE ?)"
-            args += SqlValue.of(like)
-            args += SqlValue.of(like)
-            args += SqlValue.of(like)
+            val like = "%$trimmedSearch%"
+            conditions += "(title LIKE ? OR year LIKE ? OR COALESCE(details, '') LIKE ? OR path LIKE ?)"
+            repeat(4) { args += SqlValue.of(like) }
         }
 
         val whereClause = if (conditions.isEmpty()) "" else "WHERE ${conditions.joinToString(" AND ")}"
-        val fetchLimit = if (query.shelf != null) maxOf(query.limit * 3, 500) else query.limit
+        val fetchLimit = if (query.shelf != null) -1 else query.limit
         val fetchOffset = if (query.shelf != null) 0 else query.offset
         args += SqlValue.of(fetchLimit)
         args += SqlValue.of(fetchOffset)
@@ -199,59 +195,66 @@ class MediaRepository(private val database: AppDatabase) {
         }
     }
 
+    /** 全文检索，并辅以 LIKE 子串兜底，保证中文与部分年份匹配稳定命中。 */
     suspend fun searchFts(rawQuery: String, limit: Int = 40): List<Media> {
         database.ensureInitialized()
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
+        val safeLimit = maxOf(1, limit)
+
+        val ordered = LinkedHashMap<String, Media>()
 
         val sanitizedTokens = trimmed
             .replace(Regex("""["'*\(\):^]"""), " ")
             .trim()
             .split(Regex("""\s+"""))
             .filter { it.isNotBlank() }
-
-        if ((database.supportsFts5 || database.supportsFts4) && sanitizedTokens.isNotEmpty()) {
-            val tableName = if (database.supportsFts5) "media_fts" else "media_fts4"
+        val ftsTable = database.ftsTableName
+        if (ftsTable != null && sanitizedTokens.isNotEmpty()) {
             val ftsExpr = sanitizedTokens.joinToString(" ") { "\"$it\"*" }
             val ftsRows = runCatching {
                 database.driver.query(
                     """
                     SELECT m.* FROM media m
-                    INNER JOIN $tableName f ON f.media_id = m.id
-                    WHERE $tableName MATCH ?
+                    INNER JOIN $ftsTable f ON f.id = m.id
+                    WHERE $ftsTable MATCH ?
                     ORDER BY m.last_updated DESC
                     LIMIT ?
                     """.trimIndent(),
-                    listOf(SqlValue.of(ftsExpr), SqlValue.of(limit))
+                    listOf(SqlValue.of(ftsExpr), SqlValue.of(safeLimit))
                 )
-            }.getOrNull()
-
-            if (!ftsRows.isNullOrEmpty()) {
-                return ftsRows.map(::rowToMedia)
+            }.getOrNull().orEmpty()
+            for (row in ftsRows) {
+                val media = rowToMedia(row)
+                ordered.putIfAbsent(media.id, media)
             }
         }
 
-        val like = "%${trimmed.lowercase()}%"
-        val fallbackRows = database.driver.query(
-            """
-            SELECT m.* FROM media m
-            LEFT JOIN media_search_index s ON s.media_id = m.id
-            WHERE COALESCE(s.searchable, LOWER(m.title)) LIKE ?
-               OR LOWER(m.title) LIKE ?
-               OR LOWER(COALESCE(m.overview, '')) LIKE ?
-            ORDER BY m.last_updated DESC, m.title ASC
-            LIMIT ?
-            """.trimIndent(),
-            listOf(SqlValue.of(like), SqlValue.of(like), SqlValue.of(like), SqlValue.of(limit))
-        )
-        return fallbackRows.map(::rowToMedia)
+        if (ordered.size < safeLimit) {
+            val like = "%$trimmed%"
+            val likeRows = database.driver.query(
+                """
+                SELECT * FROM media
+                WHERE title LIKE ? OR year LIKE ? OR COALESCE(details, '') LIKE ? OR path LIKE ?
+                ORDER BY last_updated DESC, title ASC
+                LIMIT ?
+                """.trimIndent(),
+                listOf(SqlValue.of(like), SqlValue.of(like), SqlValue.of(like), SqlValue.of(like), SqlValue.of(safeLimit))
+            )
+            for (row in likeRows) {
+                if (ordered.size >= safeLimit) break
+                val media = rowToMedia(row)
+                ordered.putIfAbsent(media.id, media)
+            }
+        }
+        return ordered.values.toList()
     }
 
     suspend fun setFavorite(id: String, favorite: Boolean) {
         database.ensureInitialized()
         database.driver.execute(
             "UPDATE media SET is_favorite = ?, last_updated = ? WHERE id = ?",
-            listOf(SqlValue.of(favorite), SqlValue.of(FilmlyDateCoding.nowString()), SqlValue.of(id))
+            listOf(SqlValue.of(favorite), SqlValue.of(FilmlyDateCoding.libraryString()), SqlValue.of(id))
         )
     }
 
@@ -259,20 +262,31 @@ class MediaRepository(private val database: AppDatabase) {
         database.ensureInitialized()
         database.driver.execute(
             "UPDATE media SET poster_path = ?, last_updated = ? WHERE id = ?",
-            listOf(SqlValue.of(posterPath), SqlValue.of(FilmlyDateCoding.nowString()), SqlValue.of(id))
+            listOf(SqlValue.of(posterPath), SqlValue.of(FilmlyDateCoding.libraryString()), SqlValue.of(id))
         )
     }
 
     suspend fun deleteById(id: String) {
         database.ensureInitialized()
+        val ftsTable = database.ftsTableName
         database.driver.withTransaction { tx ->
-            tx.execute("DELETE FROM media WHERE id = ?", listOf(SqlValue.of(id)))
-            tx.execute("DELETE FROM media_search_index WHERE media_id = ?", listOf(SqlValue.of(id)))
-            if (database.supportsFts5) {
-                tx.execute("DELETE FROM media_fts WHERE media_id = ?", listOf(SqlValue.of(id)))
-            } else if (database.supportsFts4) {
-                tx.execute("DELETE FROM media_fts4 WHERE media_id = ?", listOf(SqlValue.of(id)))
+            // 旧 Flutter 库的 episodes 外键没有 ON DELETE CASCADE，这里先显式删分集。
+            tx.execute("DELETE FROM episodes WHERE show_id = ?", listOf(SqlValue.of(id)))
+            if (ftsTable != null) {
+                tx.execute("DELETE FROM $ftsTable WHERE id = ?", listOf(SqlValue.of(id)))
             }
+            tx.execute("DELETE FROM media WHERE id = ?", listOf(SqlValue.of(id)))
+        }
+    }
+
+    /** 清空全部媒体与分集（全量重扫前使用）。 */
+    suspend fun deleteAll() {
+        database.ensureInitialized()
+        val ftsTable = database.ftsTableName
+        database.driver.withTransaction { tx ->
+            tx.execute("DELETE FROM episodes")
+            if (ftsTable != null) tx.execute("DELETE FROM $ftsTable")
+            tx.execute("DELETE FROM media")
         }
     }
 
@@ -294,34 +308,68 @@ class MediaRepository(private val database: AppDatabase) {
             .firstOrNull()?.int("cnt") ?: 0
     }
 
-    private fun rowToMedia(row: SqlRow): Media {
-        val base = Media.fromStored(
-            id = row.requiredString("id"),
-            title = row.requiredString("title"),
-            year = row.requiredString("year"),
-            type = row.requiredString("type", "unknown"),
-            path = row.requiredString("path"),
-            fullPath = row.string("full_path"),
-            posterPath = row.string("poster_path"),
-            rating = row.string("rating"),
-            details = row.string("details_json"),
-            fileHash = row.string("file_hash"),
-            dateAdded = row.requiredString("date_added"),
-            lastUpdated = row.requiredString("last_updated"),
-            isFavorite = row.bool("is_favorite")
-        )
-        val colGenres = runCatching {
-            val raw = row.string("genres").orEmpty()
-            if (raw.isBlank()) emptyList() else repositoryJson.decodeFromString<List<String>>(raw)
-        }.getOrDefault(emptyList())
+    private fun rowToMedia(row: SqlRow): Media = Media.fromStored(
+        id = row.requiredString("id"),
+        title = row.requiredString("title"),
+        year = row.requiredString("year"),
+        type = row.requiredString("type", "unknown"),
+        path = row.requiredString("path"),
+        fullPath = row.string("full_path"),
+        posterPath = row.string("poster_path"),
+        rating = row.string("rating"),
+        details = row.string("details"),
+        fileHash = row.string("file_hash"),
+        dateAdded = row.requiredString("date_added"),
+        lastUpdated = row.requiredString("last_updated"),
+        isFavorite = row.bool("is_favorite")
+    )
 
-        return base.copy(
-            overview = row.string("overview") ?: base.overview,
-            backdropPath = row.string("backdrop_path") ?: base.backdropPath,
-            releaseDate = row.string("release_date") ?: base.releaseDate,
-            genres = if (colGenres.isNotEmpty()) colGenres else base.genres,
-            tmdbId = row.int("tmdb_id") ?: base.tmdbId
-        )
+    companion object {
+        /**
+         * 计算要写入 `details` 列的 JSON：
+         * - 模型字段与 `detailsJson` 解析结果一致时原样写回（保持旧库字节级无损，保留 `source` 等未建模的键）；
+         * - 调用方通过 `copy(overview = …, genres = …, tmdbId = …)` 改过字段时，把改动叠加进原 JSON；
+         * - 没有任何元数据时返回 `null`。
+         */
+        internal fun resolvedDetailsJson(media: Media): String? {
+            val raw = media.detailsJson?.takeIf { it.isNotBlank() }
+            val base = raw?.let { runCatching { repositoryJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            // 不是 JSON 对象：原样保留。
+            if (raw != null && base == null) return raw
+            if (raw != null) {
+                val parsed = Media.fromStored(id = "", title = "", type = "", path = "", details = raw)
+                val unchanged = parsed.overview == media.overview &&
+                    parsed.backdropPath == media.backdropPath &&
+                    parsed.releaseDate == media.releaseDate &&
+                    parsed.genres == media.genres &&
+                    parsed.tmdbId == media.tmdbId
+                if (unchanged) return raw
+            }
+
+            val out = LinkedHashMap<String, JsonElement>()
+            if (base != null) out.putAll(base)
+            fun keyFor(camel: String, snake: String) = if (snake in out && camel !in out) snake else camel
+            media.tmdbId?.let { out["tmdbId"] = JsonPrimitive(it) }
+            media.overview?.takeIf { it.isNotEmpty() }?.let { out["overview"] = JsonPrimitive(it) }
+            media.backdropPath?.takeIf { it.isNotEmpty() }?.let {
+                out[keyFor("backdropPath", "backdrop_path")] = JsonPrimitive(it)
+            }
+            media.releaseDate?.takeIf { it.isNotEmpty() }?.let {
+                out[keyFor("releaseDate", "release_date")] = JsonPrimitive(it)
+            }
+            if (media.genres.isNotEmpty()) {
+                out["genres"] = JsonArray(media.genres.map { JsonPrimitive(it) })
+            }
+            return if (out.isEmpty()) null else JsonObject(out).toString()
+        }
+
+        private fun buildFtsDetailsText(media: Media, rawDetails: String?): String {
+            val parts = mutableListOf<String>()
+            media.overview?.takeIf { it.isNotEmpty() }?.let { parts += it }
+            if (media.genres.isNotEmpty()) parts += media.genres.joinToString(" ")
+            rawDetails?.takeIf { it.isNotEmpty() }?.let { parts += it }
+            return parts.joinToString(" ")
+        }
     }
 }
 
@@ -337,8 +385,14 @@ class EpisodeRepository(private val database: AppDatabase) {
     suspend fun upsertAll(items: List<Episode>) {
         if (items.isEmpty()) return
         database.ensureInitialized()
+        val now = FilmlyDateCoding.libraryString()
         database.driver.withTransaction { tx ->
             items.forEach { ep ->
+                val dateAdded = if (ep.dateAdded.isBlank()) {
+                    now
+                } else {
+                    FilmlyDateCoding.normalizedLibraryTimestamp(ep.dateAdded)
+                }
                 tx.execute(
                     """
                     INSERT INTO episodes (id, show_id, season_number, episode_number, title, path, full_path, date_added)
@@ -359,7 +413,7 @@ class EpisodeRepository(private val database: AppDatabase) {
                         SqlValue.of(ep.title),
                         SqlValue.of(ep.path),
                         SqlValue.of(ep.fullPath),
-                        SqlValue.of(ep.dateAdded.ifBlank { FilmlyDateCoding.nowString() })
+                        SqlValue.of(dateAdded)
                     )
                 )
             }
@@ -458,24 +512,28 @@ fun maskSecret(raw: String): String {
 }
 
 /**
- * 应用配置仓库：将明文参数写入 app_config 表，将 API Key 与密码拆分存入 SecretStore。
+ * 应用配置仓库：将明文参数写入 `config` 键值表的 `app_config` 键（与 Flutter 版同一份 JSON 协议），
+ * 将 API Key 与密码拆分存入 SecretStore。旧库里以明文保存的凭据在首次保存时自动迁入 SecretStore。
  */
 class ConfigRepository(
     private val database: AppDatabase,
     private val secretStore: SecretStore
 ) {
     companion object {
-        private const val CONFIG_KEY = "app_config_json"
+        const val CONFIG_KEY = "app_config"
         private const val SECRET_TMDB = "filmly.secret.tmdb_api_key"
         private const val SECRET_LLM_PREFIX = "filmly.secret.llm."
         private const val SECRET_SOURCE_PREFIX = "filmly.secret.source."
         private const val SECRET_PREFERRED_PLAYER = "filmly.pref.player"
+        private const val SECRET_LEGACY_SMB = "filmly.secret.legacy.smb_password"
+        private const val SECRET_LEGACY_WEBDAV = "filmly.secret.legacy.webdav_password"
+        private const val SECRET_LEGACY_EMBY = "filmly.secret.legacy.emby_password"
     }
 
     suspend fun loadConfig(): AppConfig {
         database.ensureInitialized()
         val jsonText = database.driver.query(
-            "SELECT value FROM app_config WHERE key = ? LIMIT 1",
+            "SELECT value FROM config WHERE key = ? LIMIT 1",
             listOf(SqlValue.of(CONFIG_KEY))
         ).firstOrNull()?.string("value")
 
@@ -509,6 +567,9 @@ class ConfigRepository(
 
         val restoredLlm = currentLlm.copy(providers = restoredProviders)
         return sanitized.copy(
+            smbPassword = secretStore.getSecret(SECRET_LEGACY_SMB) ?: sanitized.smbPassword,
+            webdavPassword = secretStore.getSecret(SECRET_LEGACY_WEBDAV) ?: sanitized.webdavPassword,
+            embyPassword = secretStore.getSecret(SECRET_LEGACY_EMBY) ?: sanitized.embyPassword,
             tmdbApiKey = restoredTmdbKey,
             resourceSources = restoredSources,
             llm = restoredLlm,
@@ -520,14 +581,19 @@ class ConfigRepository(
         database.ensureInitialized()
 
         secretStore.setSecret(SECRET_TMDB, config.tmdbApiKey)
+        // 旧版（Flutter）顶层的单来源密码同样移出数据库，避免首次保存时被脱敏逻辑清空而丢失。
+        secretStore.setSecret(SECRET_LEGACY_SMB, config.smbPassword)
+        secretStore.setSecret(SECRET_LEGACY_WEBDAV, config.webdavPassword)
+        secretStore.setSecret(SECRET_LEGACY_EMBY, config.embyPassword)
 
         config.resourceSources.forEach { source ->
             secretStore.setSecret("$SECRET_SOURCE_PREFIX${source.id}", source.password)
         }
 
         val effectiveLlm = config.effectiveLlmSettings
-        effectiveLlm.providers.forEach { (providerId, providerCfg) ->
-            secretStore.setSecret("$SECRET_LLM_PREFIX$providerId", providerCfg.apiKey)
+        val allKnownLlmIds = (effectiveLlm.providers.keys + LlmProviderPresets.all.map { it.id }).toSet()
+        for (providerId in allKnownLlmIds) {
+            secretStore.setSecret("$SECRET_LLM_PREFIX$providerId", effectiveLlm.providers[providerId]?.apiKey)
         }
 
         val redactedProviders = effectiveLlm.providers.mapValues { (_, cfg) ->
@@ -545,7 +611,7 @@ class ConfigRepository(
         val payload = repositoryJson.encodeToString(redactedConfig)
 
         database.driver.execute(
-            "INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)",
+            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
             listOf(SqlValue.of(CONFIG_KEY), SqlValue.of(payload))
         )
     }
@@ -553,9 +619,51 @@ class ConfigRepository(
     suspend fun readRawStoredJson(): String? {
         database.ensureInitialized()
         return database.driver.query(
-            "SELECT value FROM app_config WHERE key = ? LIMIT 1",
+            "SELECT value FROM config WHERE key = ? LIMIT 1",
             listOf(SqlValue.of(CONFIG_KEY))
         ).firstOrNull()?.string("value")
+    }
+
+    // ── 通用键值（`tmdb_credits:*` / `tmdb_season:*` 等缓存键与 Flutter 版共用）──
+
+    suspend fun getString(key: String): String? {
+        database.ensureInitialized()
+        return database.driver.query(
+            "SELECT value FROM config WHERE key = ? LIMIT 1",
+            listOf(SqlValue.of(key))
+        ).firstOrNull()?.string("value")
+    }
+
+    suspend fun setString(key: String, value: String) {
+        database.ensureInitialized()
+        database.driver.execute(
+            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
+            listOf(SqlValue.of(key), SqlValue.of(value))
+        )
+    }
+
+    suspend fun remove(key: String) {
+        database.ensureInitialized()
+        database.driver.execute("DELETE FROM config WHERE key = ?", listOf(SqlValue.of(key)))
+    }
+
+    /** 以 [prefix] 开头的全部键值。 */
+    suspend fun entriesWithPrefix(prefix: String): Map<String, String> {
+        database.ensureInitialized()
+        val result = LinkedHashMap<String, String>()
+        for (row in database.driver.query("SELECT key, value FROM config")) {
+            val key = row.string("key") ?: continue
+            if (key.startsWith(prefix)) result[key] = row.string("value").orEmpty()
+        }
+        return result
+    }
+
+    suspend fun removeWithPrefix(prefix: String) {
+        val keys = entriesWithPrefix(prefix).keys
+        if (keys.isEmpty()) return
+        database.driver.withTransaction { tx ->
+            keys.forEach { tx.execute("DELETE FROM config WHERE key = ?", listOf(SqlValue.of(it))) }
+        }
     }
 
     suspend fun saveThemeMode(mode: String) {
@@ -566,7 +674,7 @@ class ConfigRepository(
     suspend fun getPreferredPlayer(): String {
         database.ensureInitialized()
         return database.driver.query(
-            "SELECT value FROM app_config WHERE key = ? LIMIT 1",
+            "SELECT value FROM config WHERE key = ? LIMIT 1",
             listOf(SqlValue.of(SECRET_PREFERRED_PLAYER))
         ).firstOrNull()?.string("value") ?: "exoplayer"
     }
@@ -574,7 +682,7 @@ class ConfigRepository(
     suspend fun savePreferredPlayer(player: String) {
         database.ensureInitialized()
         database.driver.execute(
-            "INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)",
+            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
             listOf(SqlValue.of(SECRET_PREFERRED_PLAYER), SqlValue.of(player))
         )
     }
@@ -587,82 +695,103 @@ class ConfigRepository(
 
 /**
  * 播放进度仓库：保存断点位置并生成「继续观看」队列。
+ *
+ * 与 Flutter 版一致，进度存放在 `config` 键值表的 `playback_progress:<mediaId>` 键下，
+ * 值为 `{"positionMs", "durationMs", "updatedAt", "completed"}` JSON，旧库的记录可以直接读取。
  */
 class PlaybackProgressRepository(private val database: AppDatabase) {
+
+    companion object {
+        const val KEY_PREFIX = "playback_progress:"
+
+        private fun encode(progress: PlaybackProgress): String = progress.flutterCompatibleJson()
+
+        /** 解码单条进度；兼容 Flutter 写出的无时区微秒时间戳（按本地时区解释）。 */
+        internal fun decode(mediaId: String, raw: String): PlaybackProgress? {
+            val obj = runCatching { repositoryJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            fun number(key: String): Int {
+                val primitive = obj[key] as? JsonPrimitive ?: return 0
+                val value = primitive.content.toDoubleOrNull() ?: return 0
+                return value.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+            }
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.content.orEmpty()
+            val completed = (obj["completed"] as? JsonPrimitive)?.content == "true"
+            return PlaybackProgress(
+                mediaId = mediaId,
+                positionMs = number("positionMs"),
+                durationMs = number("durationMs"),
+                updatedAtEpochMs = MediaLibraryBrowser.parseDateMillis(updatedAt),
+                completed = completed
+            )
+        }
+    }
 
     suspend fun upsert(progress: PlaybackProgress) {
         database.ensureInitialized()
         database.driver.execute(
-            """
-            INSERT INTO playback_progress (media_id, position_ms, duration_ms, updated_at_ms, completed)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(media_id) DO UPDATE SET
-                position_ms = excluded.position_ms,
-                duration_ms = excluded.duration_ms,
-                updated_at_ms = excluded.updated_at_ms,
-                completed = excluded.completed;
-            """.trimIndent(),
-            listOf(
-                SqlValue.of(progress.mediaId),
-                SqlValue.of(progress.positionMs),
-                SqlValue.of(progress.durationMs),
-                SqlValue.of(progress.updatedAtEpochMs),
-                SqlValue.of(progress.completed)
-            )
+            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
+            listOf(SqlValue.of(KEY_PREFIX + progress.mediaId), SqlValue.of(encode(progress)))
         )
     }
 
     suspend fun get(mediaId: String): PlaybackProgress? {
         database.ensureInitialized()
         return database.driver.query(
-            "SELECT * FROM playback_progress WHERE media_id = ? LIMIT 1",
-            listOf(SqlValue.of(mediaId))
-        ).firstOrNull()?.let { row ->
-            PlaybackProgress(
-                mediaId = row.requiredString("media_id"),
-                positionMs = row.requiredInt("position_ms"),
-                durationMs = row.requiredInt("duration_ms"),
-                updatedAtEpochMs = row.requiredLong("updated_at_ms"),
-                completed = row.bool("completed")
-            )
+            "SELECT value FROM config WHERE key = ? LIMIT 1",
+            listOf(SqlValue.of(KEY_PREFIX + mediaId))
+        ).firstOrNull()?.string("value")?.let { decode(mediaId, it) }
+    }
+
+    /** 全部进度记录（mediaId → 进度），含已看完的。 */
+    suspend fun getAll(): Map<String, PlaybackProgress> {
+        database.ensureInitialized()
+        val rows = database.driver.query(
+            "SELECT key, value FROM config WHERE key LIKE ?",
+            listOf(SqlValue.of("$KEY_PREFIX%"))
+        )
+        val result = LinkedHashMap<String, PlaybackProgress>()
+        for (row in rows) {
+            val key = row.string("key") ?: continue
+            if (!key.startsWith(KEY_PREFIX)) continue
+            val mediaId = key.substring(KEY_PREFIX.length)
+            val decoded = decode(mediaId, row.string("value").orEmpty()) ?: continue
+            result[mediaId] = decoded
         }
+        return result
     }
 
     suspend fun delete(mediaId: String) {
         database.ensureInitialized()
         database.driver.execute(
-            "DELETE FROM playback_progress WHERE media_id = ?",
-            listOf(SqlValue.of(mediaId))
+            "DELETE FROM config WHERE key = ?",
+            listOf(SqlValue.of(KEY_PREFIX + mediaId))
         )
     }
 
+    suspend fun clearAll() {
+        database.ensureInitialized()
+        val keys = getAll().keys
+        database.driver.withTransaction { tx ->
+            keys.forEach { tx.execute("DELETE FROM config WHERE key = ?", listOf(SqlValue.of(KEY_PREFIX + it))) }
+        }
+    }
+
+    /**
+     * 「继续观看」队列：未看完且进度 ≥ 30 秒，按最近观看倒序，跳过媒体库里找不到的条目后取前 [limit] 条。
+     * 首页货架与最近播放页请用 [com.openfilmly.core.media.fetchResumeShelf]（与 Flutter 的截取顺序一致）。
+     */
     suspend fun listContinueWatching(
         mediaRepository: MediaRepository,
         limit: Int = 20
     ): List<ContinueWatchingItem> {
-        database.ensureInitialized()
-        val rows = database.driver.query(
-            """
-            SELECT * FROM playback_progress
-            WHERE completed = 0 AND position_ms > 0
-            ORDER BY updated_at_ms DESC
-            LIMIT ?
-            """.trimIndent(),
-            listOf(SqlValue.of(limit * 2))
-        )
+        val sorted = getAll().values
+            .filter { it.shouldSurface }
+            .sortedWith(compareByDescending<PlaybackProgress> { it.updatedAtEpochMs }.thenBy { it.mediaId })
         val result = mutableListOf<ContinueWatchingItem>()
-        for (row in rows) {
-            val progress = PlaybackProgress(
-                mediaId = row.requiredString("media_id"),
-                positionMs = row.requiredInt("position_ms"),
-                durationMs = row.requiredInt("duration_ms"),
-                updatedAtEpochMs = row.requiredLong("updated_at_ms"),
-                completed = row.bool("completed")
-            )
-            if (!progress.shouldSurface) continue
+        for (progress in sorted) {
+            if (result.size >= limit) break
             val media = mediaRepository.findById(progress.mediaId) ?: continue
             result += ContinueWatchingItem(media = media, progress = progress)
-            if (result.size >= limit) break
         }
         return result
     }
@@ -671,7 +800,7 @@ class PlaybackProgressRepository(private val database: AppDatabase) {
 /**
  * 数据库导出与导入迁移服务：备份与恢复后自动校验 Schema 并触发旧版数据升级。
  */
-class DatabaseTransferService(private val database: AppDatabase) {
+class DatabaseTransferService(internal val database: AppDatabase) {
     suspend fun exportDatabase(destinationPath: String) {
         database.ensureInitialized()
         database.driver.backupTo(destinationPath)

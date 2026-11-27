@@ -203,7 +203,7 @@ public enum TitleCleanup {
 
             let episodeId = stableId(prefix: "ep", key: filePath.lowercased())
             let episodeTitle = extractEpisodeSubtitle(from: stem, season: se.season, episode: se.episode)
-            let now = FilmlyDateCoding.string(from: Date())
+            let now = FilmlyDateCoding.libraryString(from: Date())
 
             let show = Media(
                 id: showId,
@@ -233,7 +233,7 @@ public enum TitleCleanup {
         let year = extractYear(from: stem).isEmpty
             ? extractYear(from: pathComponents.last ?? "")
             : extractYear(from: stem)
-        let now = FilmlyDateCoding.string(from: Date())
+        let now = FilmlyDateCoding.libraryString(from: Date())
         let movieId = stableId(prefix: "mov", key: filePath.lowercased())
 
         let movie = Media(

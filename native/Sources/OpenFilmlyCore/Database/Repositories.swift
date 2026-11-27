@@ -20,7 +20,12 @@ public enum FilmlyDateCoding {
         }
         let standard = ISO8601DateFormatter()
         standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: string)
+        if let parsed = standard.date(from: string) {
+            return parsed
+        }
+        // 媒体库里与 Flutter 共用的格式：本地时间、不带时区（见 `LibraryTimestamps.swift`）。
+        let millis = MediaLibraryBrowser.parseDateMillis(string)
+        return millis == 0 ? nil : Date(timeIntervalSince1970: Double(millis) / 1000)
     }
 }
 
@@ -49,12 +54,15 @@ public final class MediaRepository: Sendable {
     /// 批量写入媒体记录并同步刷新 `media_fts` 索引。
     public func upsertAllMedia(_ items: [Media]) async throws {
         guard !items.isEmpty else { return }
-        let now = FilmlyDateCoding.string(from: Date())
+        // 时间戳与 Flutter 版同一种格式（本地时间、无时区）；调用方传进来的旧式 UTC `Z` 值在落库前统一转换。
+        let now = FilmlyDateCoding.libraryString(from: Date())
 
         try await db.inTransaction { tx in
             for item in items {
-                let dateAdded = item.dateAdded.isEmpty ? now : item.dateAdded
-                let lastUpdated = item.lastUpdated.isEmpty ? now : item.lastUpdated
+                let dateAdded = item.dateAdded.isEmpty
+                    ? now : FilmlyDateCoding.normalizedLibraryTimestamp(item.dateAdded)
+                let lastUpdated = item.lastUpdated.isEmpty
+                    ? now : FilmlyDateCoding.normalizedLibraryTimestamp(item.lastUpdated)
                 let details = Self.resolvedDetailsJson(for: item)
 
                 try tx.execute(
@@ -239,7 +247,7 @@ public final class MediaRepository: Sendable {
     }
 
     public func setFavorite(id: String, isFavorite: Bool) async throws {
-        let now = FilmlyDateCoding.string(from: Date())
+        let now = FilmlyDateCoding.libraryString(from: Date())
         try await db.execute(
             "UPDATE media SET is_favorite = ?, last_updated = ? WHERE id = ?;",
             arguments: [.integer(isFavorite ? 1 : 0), .text(now), .text(id)]
@@ -368,11 +376,12 @@ public final class EpisodeRepository: Sendable {
 
     public func upsertEpisodes(_ episodes: [Episode]) async throws {
         guard !episodes.isEmpty else { return }
-        let now = FilmlyDateCoding.string(from: Date())
+        let now = FilmlyDateCoding.libraryString(from: Date())
 
         try await db.inTransaction { tx in
             for ep in episodes {
-                let dateAdded = ep.dateAdded.isEmpty ? now : ep.dateAdded
+                let dateAdded = ep.dateAdded.isEmpty
+                    ? now : FilmlyDateCoding.normalizedLibraryTimestamp(ep.dateAdded)
                 try tx.execute(
                     """
                     INSERT INTO episodes (
@@ -642,9 +651,8 @@ public actor PlaybackProgressRepository {
 
     public func upsertProgress(_ progress: PlaybackProgress) async throws {
         try await ensureLoaded()
-        let encoder = Self.makeEncoder()
-        let data = try encoder.encode(progress)
-        guard let json = String(data: data, encoding: .utf8) else { return }
+        // 与 Flutter `PlaybackProgress.toJson()` 同一种 JSON：本地时间的 `updatedAt`，`mediaId` 由键承载。
+        let json = progress.flutterCompatibleJson()
 
         let key = "\(Self.keyPrefix)\(progress.mediaId)"
         try await db.execute(
@@ -722,12 +730,6 @@ public actor PlaybackProgressRepository {
             }
         }
         return items
-    }
-
-    private static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
     }
 
     private static func makeDecoder() -> JSONDecoder {

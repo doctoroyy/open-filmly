@@ -8,7 +8,7 @@ public final class AnthropicLlmClient: LlmClient, Sendable {
     public let apiKey: String
     public let baseUrl: String
     public let modelName: String
-    private let transport: HTTPTransport
+    let transport: HTTPTransport
 
     public init(
         providerId: String = "anthropic",
@@ -25,7 +25,14 @@ public final class AnthropicLlmClient: LlmClient, Sendable {
     }
 
     public func buildURLRequest(for request: LlmRequest, stream: Bool) throws -> URLRequest {
-        let endpoint = baseUrl.hasSuffix("/v1") ? "\(baseUrl)/messages" : "\(baseUrl)/v1/messages"
+        let endpoint: String
+        if baseUrl.hasSuffix("/v1/messages") {
+            endpoint = baseUrl
+        } else if baseUrl.hasSuffix("/v1") {
+            endpoint = "\(baseUrl)/messages"
+        } else {
+            endpoint = "\(baseUrl)/v1/messages"
+        }
         guard let url = URL(string: endpoint) else {
             throw LlmClientError.invalidEndpoint(baseUrl)
         }
@@ -37,14 +44,7 @@ public final class AnthropicLlmClient: LlmClient, Sendable {
         urlRequest.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
 
         let systemText = request.messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
-        let messages: [[String: Any]] = request.messages
-            .filter { $0.role != .system }
-            .map { msg in
-                [
-                    "role": msg.role == .assistant ? "assistant" : "user",
-                    "content": msg.text,
-                ]
-            }
+        let messages = Self.encodeMessages(request.messages)
 
         var body: [String: Any] = [
             "model": modelName,
@@ -69,12 +69,62 @@ public final class AnthropicLlmClient: LlmClient, Sendable {
         return urlRequest
     }
 
+    /// 将统一消息序列化为 Anthropic Messages 结构：助手工具调用 → `tool_use` 块，
+    /// 工具结果 → 紧随其后的单条 user 消息内的 `tool_result` 块（连续结果自动合并）。
+    static func encodeMessages(_ source: [LlmMessage]) -> [[String: Any]] {
+        var output: [[String: Any]] = []
+        var pendingToolResults: [[String: Any]] = []
+
+        func flushToolResults() {
+            guard !pendingToolResults.isEmpty else { return }
+            output.append(["role": "user", "content": pendingToolResults])
+            pendingToolResults.removeAll()
+        }
+
+        for msg in source where msg.role != .system {
+            if msg.role == .tool {
+                pendingToolResults.append([
+                    "type": "tool_result",
+                    "tool_use_id": msg.toolCallId ?? "",
+                    "content": msg.text,
+                ])
+                continue
+            }
+            flushToolResults()
+            if msg.role == .assistant, !msg.toolCalls.isEmpty {
+                var blocks: [[String: Any]] = []
+                if !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    blocks.append(["type": "text", "text": msg.text])
+                }
+                for call in msg.toolCalls {
+                    blocks.append([
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": LlmToolJson.object(from: call.argumentsJson),
+                    ])
+                }
+                output.append(["role": "assistant", "content": blocks])
+            } else {
+                output.append([
+                    "role": msg.role == .assistant ? "assistant" : "user",
+                    "content": msg.text,
+                ])
+            }
+        }
+        flushToolResults()
+        return output
+    }
+
     public func complete(_ request: LlmRequest) async throws -> LlmResponse {
         let urlRequest = try buildURLRequest(for: request, stream: false)
         let response = try await transport.send(urlRequest)
         guard (200...299).contains(response.statusCode) else {
             let clean = LlmSecretRedactor.sanitize(response.utf8Text, knownSecrets: [apiKey])
             throw LlmClientError.apiError(statusCode: response.statusCode, message: clean)
+        }
+        if let upstream = LlmHttpSupport.upstreamErrorPayload(in: response.body, apiKey: apiKey) {
+            throw upstream
         }
         return try parseAnthropicResponse(response.body)
     }

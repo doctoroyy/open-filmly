@@ -1,1012 +1,964 @@
 import OpenFilmlyCore
 import SwiftUI
 
-// MARK: - 首页 / 媒体库货架视图（1:1 对齐 Flutter home_page.dart）
+#if canImport(AppKit)
+import AppKit
+#endif
 
+// MARK: - 首页媒体库（移植自 Flutter `lib/features/home/home_page.dart`）
+
+/// 首页媒体库视图：顶部大标题 + 快捷分类胶囊 + 16:9 续播横滑 + 2:3 海报墙分组，支持下拉刷新。
 public struct HomeView: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
+    @State private var refreshing = false
+
     public init() {}
 
     public var body: some View {
-        #if os(macOS)
-        if case .shelf(let shelf) = appState.selectedMacItem {
-            LibraryShelfGridView(shelf: shelf)
-        } else {
-            libraryHomeContent(isMacDesktop: true)
-        }
-        #else
-        libraryHomeContent(isMacDesktop: false)
-        #endif
-    }
+        let isMobile = FilmlyMetrics.isMobilePlatform
+        let hPad = FilmlyMetrics.pageHorizontalPadding(isMobile: isMobile)
+        let snapshot = appState.librarySnapshot
+        let total = snapshot.totalCount
 
-    private func libraryHomeContent(isMacDesktop: Bool) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                headerBar(isMacDesktop: isMacDesktop)
+        VStack(alignment: .leading, spacing: 0) {
+            HomeTopBar(
+                totalCount: total,
+                refreshing: refreshing,
+                onSearch: { appState.presentGlobalSearch() },
+                onRefresh: { Task { await refresh() } },
+                onSources: { appState.shellGo(.sources) }
+            )
 
-                if appState.allMedia.isEmpty {
-                    emptyLibraryState
+            Group {
+                if appState.libraryIsInitialLoading {
+                    // 首次冷启动数据库尚未返回前展示轻盈加载态，避免误闪「空库引导页」。
+                    FilmlyLoadingIndicator()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if total == 0 {
+                    emptyLibrary(isMobile: isMobile)
                 } else {
-                    quickCategoryStrip
-
-                    if !appState.continueWatching.isEmpty {
-                        continueWatchingSection
-                    }
-
-                    let favorites = appState.favoriteMedia
-                    if !favorites.isEmpty {
-                        posterShelf(
-                            title: "收藏",
-                            items: Array(favorites.prefix(24)),
-                            totalCount: favorites.count,
-                            identifierPrefix: "media_card_fav_"
-                        ) {
-                            appState.pushDestination(.favorites)
-                        }
-                    }
-
-                    let movies = appState.mediaForShelf(.movie)
-                    if !movies.isEmpty {
-                        posterShelf(
-                            title: "电影",
-                            items: Array(movies.prefix(24)),
-                            totalCount: movies.count,
-                            identifierPrefix: "media_card_"
-                        ) {
-                            appState.pushDestination(.shelfGrid(.movie))
-                        }
-                    }
-
-                    let tvShows = appState.mediaForShelf(.tv)
-                    if !tvShows.isEmpty {
-                        posterShelf(
-                            title: "电视剧",
-                            items: Array(tvShows.prefix(24)),
-                            totalCount: tvShows.count,
-                            identifierPrefix: "media_card_"
-                        ) {
-                            appState.pushDestination(.shelfGrid(.tv))
-                        }
-                    }
+                    shelves(snapshot: snapshot, isMobile: isMobile, hPad: hPad)
                 }
             }
-            #if os(iOS)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 106)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.top, 22)
-            .padding(.bottom, 32)
-            #endif
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(t.canvas.ignoresSafeArea())
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
         #endif
     }
 
-    private func headerBar(isMacDesktop: Bool) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(isMacDesktop ? "首页" : "媒体库")
-                    .font(.system(size: isMacDesktop ? 28 : 30, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(t.textPrimary)
-                Text("已整理 \(appState.allMedia.count) 部影音")
-                    .font(.system(size: 13))
-                    .foregroundStyle(t.textMuted)
+    // MARK: 货架信息流
+
+    private func shelves(snapshot: LibrarySnapshot, isMobile: Bool, hPad: CGFloat) -> some View {
+        let continueItems = appState.libraryContinueWatching
+        let favorites = snapshot.favorites
+        let movies = snapshot.featuredMovies
+        let tv = snapshot.featuredTv
+        let showRecentFallback = continueItems.isEmpty && movies.isEmpty && tv.isEmpty
+        let recent = showRecentFallback ? snapshot.recentlyAdded : []
+
+        return ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                if isMobile {
+                    HomeQuickCategoryStrip(
+                        hPad: hPad,
+                        shelfCounts: snapshot.countsByShelf,
+                        favoriteCount: favorites.count
+                    )
+                }
+                if !continueItems.isEmpty {
+                    HomeContinueShelf(
+                        items: continueItems,
+                        hPad: hPad,
+                        isMobile: isMobile,
+                        onTap: { appState.resumePlayback($0) },
+                        onDetail: { appState.pushDestination(.mediaDetail($0.media.id)) },
+                        onMore: { appState.pushDestination(.recentPlayed) }
+                    )
+                }
+                if !favorites.isEmpty {
+                    HomePosterShelf(
+                        title: "收藏",
+                        items: favorites,
+                        hPad: hPad,
+                        isMobile: isMobile,
+                        moreLabel: "全部 \(favorites.count)",
+                        identifierPrefix: "media_card_fav_",
+                        moreIdentifier: "home_shelf_more_favorites",
+                        onMore: { appState.pushDestination(.favorites) }
+                    )
+                }
+                if !movies.isEmpty {
+                    HomePosterShelf(
+                        title: "电影",
+                        items: movies,
+                        hPad: hPad,
+                        isMobile: isMobile,
+                        moreLabel: "全部 \(snapshot.countsByShelf[.movie] ?? movies.count)",
+                        identifierPrefix: "media_card_",
+                        moreIdentifier: "home_shelf_more_movie",
+                        onMore: { appState.pushDestination(.shelfGrid(.movie)) }
+                    )
+                }
+                if !tv.isEmpty {
+                    HomePosterShelf(
+                        title: "电视剧",
+                        items: tv,
+                        hPad: hPad,
+                        isMobile: isMobile,
+                        moreLabel: "全部 \(snapshot.countsByShelf[.tv] ?? tv.count)",
+                        identifierPrefix: "media_card_",
+                        moreIdentifier: "home_shelf_more_tv",
+                        onMore: { appState.pushDestination(.shelfGrid(.tv)) }
+                    )
+                }
+                if !recent.isEmpty {
+                    HomePosterShelf(
+                        title: "最近添加",
+                        items: recent,
+                        hPad: hPad,
+                        isMobile: isMobile,
+                        moreLabel: nil,
+                        identifierPrefix: "media_card_",
+                        onMore: nil
+                    )
+                }
             }
-
-            Spacer()
-
-            HStack(spacing: 8) {
-                FilmlyCircleButton(systemName: "arrow.clockwise") {
-                    Task {
-                        try? await appState.reloadAllData()
-                        await appState.scanLocalFolders()
-                    }
-                }
-                .accessibilityIdentifier("home_refresh_button")
-
-                if isMacDesktop {
-                    FilmlyCircleButton(systemName: "folder") {
-                        appState.pushDestination(.localFolders)
-                    }
-                }
-
-                FilmlyCircleButton(systemName: "plus") {
-                    #if os(iOS)
-                    appState.selectedDockTab = .sources
-                    #else
-                    appState.selectMacSidebar(.sources)
-                    #endif
-                }
-                .accessibilityIdentifier("home_add_source_button")
-            }
+            .padding(.top, 4)
+            .padding(.bottom, FilmlyMetrics.bottomScrollClearance(isMobile: isMobile))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private var emptyLibraryState: some View {
-        FilmlyCard(radius: 20, padding: 32) {
-            VStack(spacing: 14) {
-                FilmlyIconPlate(systemName: "film.stack", emphasized: true, size: 52)
-                Text("开始构建你的影视库")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(t.textPrimary)
-                Text("挂载本地目录、SMB / NAS、WebDAV 或 Emby 媒体服务器，自动整理海报与播放进度。")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(t.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-                FilmlyButton("添加来源", systemImage: "plus", variant: .accent) {
-                    #if os(iOS)
-                    appState.selectedDockTab = .sources
-                    #else
-                    appState.selectMacSidebar(.sources)
-                    #endif
-                }
-                .padding(.top, 4)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .padding(.top, 28)
-    }
-
-    private var quickCategoryStrip: some View {
-        let items: [(title: String, icon: String, action: () -> Void)] = [
-            ("电影", "film", { appState.pushDestination(.shelfGrid(.movie)) }),
-            ("电视剧", "tv", { appState.pushDestination(.shelfGrid(.tv)) }),
-            ("动漫", "sparkles.tv", { appState.pushDestination(.shelfGrid(.anime)) }),
-            ("纪录片", "globe.asia.australia", { appState.pushDestination(.shelfGrid(.documentary)) }),
-            ("综艺", "music.mic", { appState.pushDestination(.shelfGrid(.variety)) }),
-            ("收藏", "heart", { appState.pushDestination(.favorites) }),
-        ]
-
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(items, id: \.title) { item in
-                    FilmlyChip(item.title, systemImage: item.icon, selected: false, action: item.action)
-                }
-            }
-        }
-    }
-
-    private var continueWatchingSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            FilmlySectionHeader("最近播放", trailingLabel: "全部 ›") {
-                appState.pushDestination(.recentPlayed)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(appState.continueWatching.prefix(16)) { item in
-                        ContinueWatchingCard(item: item)
-                    }
-                }
-            }
-        }
-    }
-
-    private func posterShelf(
-        title: String,
-        items: [Media],
-        totalCount: Int,
-        identifierPrefix: String,
-        onSeeAll: @escaping () -> Void
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            FilmlySectionHeader(title, trailingLabel: "全部 \(totalCount) ›", onTapTrailing: onSeeAll)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 13) {
-                    ForEach(items) { media in
-                        MediaPosterCard(
-                            media: media,
-                            width: posterCardWidth,
-                            identifierPrefix: identifierPrefix
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private var posterCardWidth: CGFloat {
-        #if os(macOS)
-        return 146
-        #else
-        return 124
+        #if os(iOS)
+        .scrollIndicators(.hidden)
+        // 刷新过程会改动页面状态并重建货架；SwiftUI 在视图更新时会取消 `refreshable` 自带的任务，
+        // 整轮扫描随之被取消并提示「刷新失败：已取消」。放进独立任务里执行，下拉指示器仍等它结束。
+        .refreshable { await Task { await refresh() }.value }
+        // Flutter: SafeArea(bottom: false) —— 内容延伸到悬浮底栏下方，由列表自带的底部留白避让。
+        .ignoresSafeArea(.container, edges: .bottom)
         #endif
+    }
+
+    // MARK: 空库引导
+
+    private func emptyLibrary(isMobile: Bool) -> some View {
+        VStack(spacing: 0) {
+            FilmlyBrandIcon(size: 76, cornerRadius: 20)
+                .padding(6)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.black.opacity(0.22))
+                        .blur(radius: 12)
+                        .offset(y: 10)
+                )
+            Text("开始构建你的影视库")
+                .font(.system(size: 21, weight: .bold))
+                .kerning(-0.4)
+                .foregroundStyle(t.textPrimary)
+                .libraryLineHeight(21)
+                .padding(.top, 22)
+            Text("添加 NAS、WebDAV 或本地目录后，系统将自动整理并生成高清海报墙。")
+                .font(.system(size: 14))
+                .kerning(0.25)
+                .lineSpacing(3.6)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(t.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+            FilmlyButton(
+                "添加来源",
+                systemImage: "plus",
+                variant: .primary,
+                height: 46,
+                radius: 14,
+                horizontalPadding: 24
+            ) {
+                appState.shellGo(.sources)
+            }
+            .padding(.top, 24)
+        }
+        .padding(EdgeInsets(top: 0, leading: 28, bottom: isMobile ? 84 : 24, trailing: 28))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: 刷新
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        let message = await appState.refreshLibrary()
+        refreshing = false
+        appState.showToast(message)
     }
 }
 
-// MARK: - 最近播放 16:9 横滑卡片
+// MARK: - 顶部栏
 
-private struct ContinueWatchingCard: View {
+/// 顶部栏：左侧大标题（含移动端影片数微提示），右侧圆形操作按钮。
+private struct HomeTopBar: View {
+    @Environment(\.filmlyTokens) private var t
+
+    let totalCount: Int
+    let refreshing: Bool
+    let onSearch: () -> Void
+    let onRefresh: () -> Void
+    let onSources: () -> Void
+
+    private var isMac: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    var body: some View {
+        let isMobile = FilmlyMetrics.isMobilePlatform
+        HStack(alignment: .center, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isMobile ? "媒体库" : "首页")
+                    .font(.system(size: isMobile ? 30 : 22, weight: .heavy))
+                    .kerning(isMobile ? -0.9 : -0.4)
+                    .foregroundStyle(t.textPrimary)
+                    .frame(height: (isMobile ? 30 : 22) * 1.1)
+                    .accessibilityAddTraits(.isHeader)
+                if isMobile, totalCount > 0 {
+                    Text(verbatim: "已整理 \(totalCount) 部影音")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .kerning(0.25)
+                        .foregroundStyle(t.textMuted)
+                        .libraryLineHeight(12)
+                }
+            }
+            Spacer(minLength: 12)
+            if !isMobile {
+                FilmlyCircleButton(systemName: "magnifyingglass", size: 38, iconSize: 19, circle: false, action: onSearch)
+                    .help("搜索 (⌘F)")
+                    .accessibilityLabel("搜索")
+                    .accessibilityIdentifier("home_search_button")
+                    .padding(.trailing, 10)
+            }
+            refreshButton(isMobile: isMobile)
+                .help("刷新媒体库")
+                .accessibilityLabel("刷新媒体库")
+                .accessibilityIdentifier("home_refresh_button")
+                .padding(.trailing, 10)
+            FilmlyCircleButton(systemName: "plus", size: 38, iconSize: 19, circle: isMobile, action: onSources)
+                .help("添加来源")
+                .accessibilityLabel("添加来源")
+                .accessibilityIdentifier("home_add_source_button")
+        }
+        .padding(
+            EdgeInsets(
+                top: isMac ? 34 : (isMobile ? 12 : 18),
+                leading: isMobile ? 16 : 28,
+                bottom: 8,
+                trailing: isMobile ? 16 : 24
+            )
+        )
+    }
+
+    @ViewBuilder
+    private func refreshButton(isMobile: Bool) -> some View {
+        if refreshing {
+            let shape = RoundedRectangle(
+                cornerRadius: isMobile ? 19 : 11,
+                style: isMobile ? .circular : .continuous
+            )
+            FilmlyLoadingIndicator(radius: 8.5)
+                .frame(width: 38, height: 38)
+                .background(
+                    shape
+                        .fill(t.surface1)
+                        .shadow(color: t.cardShadowColor, radius: t.cardShadowRadius, x: 0, y: t.cardShadowY)
+                )
+                .overlay(shape.strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth))
+        } else {
+            FilmlyCircleButton(systemName: "arrow.clockwise", size: 38, iconSize: 19, circle: isMobile, action: onRefresh)
+        }
+    }
+}
+
+// MARK: - 快捷分类胶囊栏（仅移动端）
+
+/// 移动端快捷分类胶囊栏：单色胶囊 + 等宽计数。
+private struct HomeQuickCategoryStrip: View {
+    @Environment(AppState.self) private var appState
+
+    let hPad: CGFloat
+    let shelfCounts: [LibraryShelf: Int]
+    let favoriteCount: Int
+
+    private struct Entry: Identifiable {
+        let label: String
+        let icon: String
+        let destination: AppDestination
+        let count: Int
+        var id: String { label }
+    }
+
+    private var entries: [Entry] {
+        [
+            Entry(label: "电影", icon: "movieclapper", destination: .shelfGrid(.movie), count: shelfCounts[.movie] ?? 0),
+            Entry(label: "电视剧", icon: "tv", destination: .shelfGrid(.tv), count: shelfCounts[.tv] ?? 0),
+            Entry(label: "动漫", icon: HomeCategoryChip.animationGlyph, destination: .shelfGrid(.anime), count: shelfCounts[.anime] ?? 0),
+            Entry(label: "纪录片", icon: "book", destination: .shelfGrid(.documentary), count: shelfCounts[.documentary] ?? 0),
+            Entry(label: "综艺", icon: "play.tv", destination: .shelfGrid(.variety), count: shelfCounts[.variety] ?? 0),
+            Entry(label: "收藏", icon: "heart", destination: .favorites, count: favoriteCount),
+        ]
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(entries) { entry in
+                    HomeCategoryChip(label: entry.label, icon: entry.icon, count: entry.count) {
+                        FilmlyHaptics.selectionClick()
+                        appState.pushDestination(entry.destination)
+                    }
+                    .accessibilityIdentifier("home_category_\(entry.destination.id)")
+                }
+            }
+            .padding(.horizontal, hPad)
+            .padding(.vertical, 3)
+        }
+        .scrollClipDisabled()
+        .frame(height: 44)
+    }
+}
+
+/// 首页分类胶囊（Flutter `FilmlyChip`，内边距 12×7 的紧凑规格）。
+private struct HomeCategoryChip: View {
+    /// 占位图标名：使用自绘的「动画」图形（SF Symbols 没有对应的叠圆图标）。
+    static let animationGlyph = "home.animation"
+
+    @Environment(\.filmlyTokens) private var t
+
+    let label: String
+    let icon: String
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            FilmlyHaptics.lightImpact()
+            action()
+        } label: {
+            HStack(spacing: 0) {
+                Group {
+                    if icon == Self.animationGlyph {
+                        HomeAnimationGlyph(size: 15)
+                    } else {
+                        FilmlyIcon(icon, size: 15)
+                    }
+                }
+                .foregroundStyle(t.textSecondary)
+                .padding(.trailing, 6)
+                Text(label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .kerning(-0.1)
+                    .foregroundStyle(t.textPrimary)
+                    .lineLimit(1)
+                if count > 0 {
+                    Text(verbatim: "\(count)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .monospacedDigit()
+                        .kerning(0.25)
+                        .foregroundStyle(t.textMuted)
+                        .padding(.leading, 5)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxHeight: .infinity)
+            .background(
+                // 0.6px 描边用「外层描边色 + 内缩底色」两层填充实现：
+                // 在非整数像素位置上，对胶囊做极细的 strokeBorder 会在两端渲染出多余的竖线。
+                ZStack {
+                    Capsule()
+                        .fill(t.surface1)
+                        .shadow(color: t.cardShadowColor, radius: t.cardShadowRadius, x: 0, y: t.cardShadowY)
+                    Capsule().fill(t.borderSubtle)
+                    Capsule().fill(t.surface1).padding(FilmlyThemeTokens.borderWidth)
+                }
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(FilmlyTapScaleButtonStyle(pressedScale: 0.95))
+    }
+}
+
+/// Material `animation_rounded` 的等价图形：沿对角线交叠的两个圆环。
+private struct HomeAnimationGlyph: View {
+    let size: CGFloat
+
+    var body: some View {
+        let diameter = size * 0.60
+        let shift = size * 0.14
+        ZStack {
+            Circle()
+                .strokeBorder(lineWidth: size * 0.095)
+                .frame(width: diameter, height: diameter)
+                .offset(x: -shift, y: shift)
+                .opacity(0.72)
+            Circle()
+                .strokeBorder(lineWidth: size * 0.095)
+                .frame(width: diameter, height: diameter)
+                .offset(x: shift, y: -shift)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 分组标题栏
+
+/// 分组标题栏，带「全部 N ›」入口。
+private struct HomeShelfHeader: View {
+    @Environment(\.filmlyTokens) private var t
+
+    let title: String
+    let hPad: CGFloat
+    let moreLabel: String?
+    var moreIdentifier: String = ""
+    let onMore: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .font(.system(size: 19, weight: .bold))
+                .kerning(-0.35)
+                .foregroundStyle(t.textPrimary)
+                .libraryLineHeight(19)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 12)
+            if let onMore {
+                Button(action: onMore) {
+                    HStack(spacing: 2) {
+                        Text(moreLabel ?? "全部")
+                            .font(.system(size: 13, weight: .medium))
+                            .monospacedDigit()
+                            .kerning(0.25)
+                            .foregroundStyle(t.textSecondary)
+                            .libraryLineHeight(13)
+                        FilmlyIcon("chevron.right", size: 18, weight: .semibold)
+                            .foregroundStyle(t.textMuted)
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .libraryPointerCursor()
+                .accessibilityLabel("\(title)，\(moreLabel ?? "全部")")
+                .accessibilityIdentifier(moreIdentifier)
+            }
+        }
+        .padding(EdgeInsets(top: 18, leading: hPad, bottom: 11, trailing: hPad))
+    }
+}
+
+// MARK: - 最近播放（继续观看）货架
+
+/// 16:9 最近播放横向卡片流。
+private struct HomeContinueShelf: View {
+    let items: [ContinueWatchingItem]
+    let hPad: CGFloat
+    let isMobile: Bool
+    let onTap: (ContinueWatchingItem) -> Void
+    let onDetail: (ContinueWatchingItem) -> Void
+    let onMore: () -> Void
+
+    var body: some View {
+        let cardWidth: CGFloat = isMobile ? 248 : 278
+        let shelfHeight: CGFloat = isMobile ? 180 : 198
+        VStack(alignment: .leading, spacing: 0) {
+            HomeShelfHeader(title: "最近播放", hPad: hPad, moreLabel: "全部 \(items.count)", moreIdentifier: "continue_more_button", onMore: onMore)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: isMobile ? 12 : 16) {
+                    ForEach(items) { item in
+                        HomeContinueCard(
+                            item: item,
+                            width: cardWidth,
+                            onTap: { onTap(item) },
+                            onDetail: { onDetail(item) }
+                        )
+                    }
+                }
+                .padding(.horizontal, hPad)
+                .frame(height: shelfHeight, alignment: .top)
+            }
+            .scrollClipDisabled()
+            .frame(height: shelfHeight)
+        }
+    }
+}
+
+/// 续播卡片：点击从上次进度继续播放；长按（macOS 为右键）弹出「继续播放 / 查看影片详情」。
+private struct HomeContinueCard: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
     let item: ContinueWatchingItem
+    let width: CGFloat
+    let onTap: () -> Void
+    let onDetail: () -> Void
+
+    @State private var showQuickMenu = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomLeading) {
-                FilmlyBackdropImage(
-                    rawPath: item.media.backdropPath ?? item.media.posterPath,
-                    tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
-                )
-                .frame(width: 236, height: 133)
-
-                LinearGradient(
-                    colors: [Color.black.opacity(0), Color.black.opacity(0.75)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white)
-                        Text(item.progress.progressLabel)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.88))
-                        Spacer()
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.24))
-                            Capsule()
-                                .fill(t.accent)
-                                .frame(width: geo.size.width * max(0.04, item.progress.fractionWatched))
-                        }
-                    }
-                    .frame(height: 3.5)
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 9)
-            }
-            .frame(width: 236, height: 133)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
-            )
-
-            HStack(spacing: 6) {
+        Button {
+            // 长按弹出菜单后手指抬起也会触发按钮点击，这里忽略掉。
+            guard !showQuickMenu else { return }
+            FilmlyHaptics.lightImpact()
+            onTap()
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                thumbnail
                 Text(item.media.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(t.textPrimary)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .kerning(-0.2)
                     .lineLimit(1)
-                Spacer()
-                Button {
-                    appState.pushDestination(.mediaDetail(item.media.id))
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(t.textMuted)
-                }
-                .buttonStyle(.plain)
+                    .foregroundStyle(t.textPrimary)
+                    .libraryLineHeight(13.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(width: 236)
+            .frame(width: width)
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            appState.openPlayer(media: item.media)
+        .buttonStyle(FilmlyTapScaleButtonStyle(pressedScale: 0.97))
+        #if os(iOS)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                FilmlyHaptics.mediumImpact()
+                showQuickMenu = true
+            }
+        )
+        #else
+        .contextMenu {
+            Button("继续播放", action: onTap)
+            Button("查看影片详情", action: onDetail)
+        }
+        .libraryPointerCursor()
+        #endif
+        .confirmationDialog(item.media.title, isPresented: $showQuickMenu, titleVisibility: .visible) {
+            Button("继续播放", action: onTap)
+            Button("查看影片详情", action: onDetail)
+            Button("取消", role: .cancel) {}
+        }
+        .accessibilityLabel("\(item.media.title)，已播放 \(item.progress.progressLabel)")
+        .accessibilityHint("继续播放")
+        .accessibilityAction(named: "查看影片详情", onDetail)
+        .accessibilityIdentifier("continue_card_\(item.media.id)")
+    }
+
+    private var thumbnail: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let media = item.media
+        let baseUrl = appState.config.tmdbImageBaseUrl
+        let fraction = min(1, max(0, item.progress.fractionWatched))
+        return LibraryArtworkImage(
+            candidates: [
+                LibraryArtworkSource.resolve(media.backdropPath, size: .w780, imageBaseUrl: baseUrl),
+                LibraryArtworkSource.resolve(media.posterPath, size: .w780, imageBaseUrl: baseUrl),
+            ],
+            maxPixelSize: 780,
+            placeholder: { placeholder },
+            failure: { placeholder }
+        )
+        // 底部柔和暗色渐变，保障播放按钮与进度文字可读性。
+        .overlay(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: Color.black.opacity(0.06), location: 0.5),
+                    .init(color: Color.black.opacity(0.64), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+        // 左下角续播图标
+        .overlay(alignment: .bottomLeading) {
+            LibraryRoundedSymbol(systemName: "play.fill", size: 20, weight: .bold)
+                .foregroundStyle(t.accent)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.black.opacity(0.62)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
+                .padding(.leading, 10)
+                .padding(.bottom, 12)
+        }
+        // 右下角等宽进度标签
+        .overlay(alignment: .bottomTrailing) {
+            Text(item.progress.progressLabel)
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .kerning(0.25)
+                .foregroundStyle(.white)
+                .libraryLineHeight(11)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.64)))
+                .padding(.trailing, 10)
+                .padding(.bottom, 14)
+        }
+        // 底部品牌强调进度条
+        .overlay(alignment: .bottom) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Color.white.opacity(0.22)
+                    t.accent.frame(width: geo.size.width * fraction)
+                }
+            }
+            .frame(height: 3.5)
+        }
+        .frame(width: width, height: width * 9 / 16)
+        .clipShape(shape)
+        // 极细内描边，防止暗背景剧照融入暗夜画布。
+        .overlay(
+            shape.strokeBorder(
+                t.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                lineWidth: 0.6
+            )
+        )
+        .background(
+            shape
+                .fill(t.canvas)
+                .shadow(color: Color.black.opacity(t.isDark ? 0.36 : 0.14), radius: 7, x: 0, y: 6)
+        )
+    }
+
+    private var placeholder: some View {
+        LinearGradient(
+            colors: [Color(argb: 0xFF23_283A), Color(argb: 0xFF15_1926)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .overlay(
+            FilmlyIcon(item.media.type == .tv ? "tv" : "movieclapper.fill", size: 34)
+                .foregroundStyle(Color.white.opacity(0.4))
+        )
+    }
+}
+
+// MARK: - 海报货架
+
+/// 2:3 海报横向书架。
+private struct HomePosterShelf: View {
+    let title: String
+    let items: [Media]
+    let hPad: CGFloat
+    let isMobile: Bool
+    let moreLabel: String?
+    let identifierPrefix: String
+    var moreIdentifier: String = ""
+    let onMore: (() -> Void)?
+
+    var body: some View {
+        let cardWidth: CGFloat = isMobile ? 114 : 136
+        let shelfHeight: CGFloat = isMobile ? 216 : 244
+        VStack(alignment: .leading, spacing: 0) {
+            HomeShelfHeader(title: title, hPad: hPad, moreLabel: moreLabel, moreIdentifier: moreIdentifier, onMore: onMore)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: isMobile ? 12 : 16) {
+                    ForEach(items) { media in
+                        MediaPosterCard(
+                            media: media,
+                            width: cardWidth,
+                            height: shelfHeight,
+                            identifierPrefix: identifierPrefix
+                        )
+                    }
+                }
+                .padding(.horizontal, hPad)
+                .frame(height: shelfHeight)
+            }
+            .scrollClipDisabled()
+            .frame(height: shelfHeight)
         }
     }
 }
 
-// MARK: - 干净极简 2:3 影视海报卡（1:1 对齐 media_poster_card.dart）
+// MARK: - 影院海报卡片（移植自 Flutter `lib/widgets/media_poster_card.dart`）
 
+/// 影院海报卡片：移动端保持纯净无遮挡的高清海报，配合轻触回弹缩放与细腻阴影；
+/// 桌面端悬停时呈现播放图标与上浮反馈。
 public struct MediaPosterCard: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
     public let media: Media
     public let width: CGFloat?
+    public let height: CGFloat?
     public let identifierPrefix: String
+    private let onTap: (() -> Void)?
 
-    @State private var isHovering = false
+    @State private var hovered = false
 
-    public init(media: Media, width: CGFloat? = nil, identifierPrefix: String = "media_card_") {
+    /// - Parameters:
+    ///   - width: 卡片宽度；为空时撑满父容器给的宽度。
+    ///   - height: 卡片总高度（海报 + 标题 + 年份）。给定时海报占满剩余高度（对应 Flutter 的 `Expanded`）；
+    ///     为空时海报按 2:3 自适应。
+    ///   - onTap: 自定义点击行为；默认进入影片详情。
+    public init(
+        media: Media,
+        width: CGFloat? = nil,
+        height: CGFloat? = nil,
+        identifierPrefix: String = "media_card_",
+        onTap: (() -> Void)? = nil
+    ) {
         self.media = media
         self.width = width
+        self.height = height
         self.identifierPrefix = identifierPrefix
+        self.onTap = onTap
     }
 
-    private var cleanRating: String? {
-        guard let r = media.rating?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !r.isEmpty, r != "0", r != "0.0" else { return nil }
-        return r
+    /// 仅桌面端有悬停态（对应 Flutter `_supportsHover`：iOS / Android 为 false）。
+    private var supportsHover: Bool { !FilmlyMetrics.isMobilePlatform }
+
+    /// 评分角标文案：统一一位小数；未评分（0）不显示角标。
+    private var ratingText: String? {
+        guard let formatted = MediaLibraryBrowser.formatRating(media.rating), !formatted.isEmpty else { return nil }
+        if let value = Double(formatted), value <= 0 { return nil }
+        return formatted
     }
 
     public var body: some View {
+        let showHoverPlay = supportsHover && hovered
+        let year = media.year.trimmingCharacters(in: .whitespacesAndNewlines)
+
         Button {
-            appState.pushDestination(.mediaDetail(media.id))
+            FilmlyHaptics.lightImpact()
+            if let onTap {
+                onTap()
+            } else {
+                appState.pushDestination(.mediaDetail(media.id))
+            }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    FilmlyPosterImage(
-                        media: media,
-                        cornerRadius: 12,
-                        showOverlayTitle: false,
-                        tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
-                    )
-                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
-
-                    VStack {
-                        HStack {
-                            Spacer()
-                            if let rating = cleanRating {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "star.fill")
-                                        .font(.system(size: 8.5))
-                                        .foregroundStyle(t.ratingGold)
-                                    Text(rating)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.black.opacity(0.68)))
-                            }
-                        }
-                        Spacer()
-                        HStack {
-                            if media.type == .tv {
-                                Text("剧集")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(Capsule().fill(Color.black.opacity(0.68)))
-                            }
-                            Spacer()
-                        }
-                    }
-                    .padding(7)
-
-                    #if os(macOS)
-                    if isHovering {
-                        Circle()
-                            .fill(Color.black.opacity(0.62))
-                            .frame(width: 44, height: 44)
-                            .overlay(
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(.white)
-                                    .offset(x: 1.5)
-                            )
-                            .transition(.opacity)
-                    }
-                    #endif
-                }
-                .offset(y: isHovering ? -4 : 0)
-                .shadow(color: isHovering ? t.floatingShadowColor : .clear, radius: 10, y: 5)
-                .animation(.easeOut(duration: 0.16), value: isHovering)
-
+            VStack(alignment: .leading, spacing: 0) {
+                poster(showHoverPlay: showHoverPlay)
                 Text(media.title)
                     .font(.system(size: 13, weight: .semibold))
+                    .kerning(-0.2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .foregroundStyle(t.textPrimary)
-                    .lineLimit(1)
-
-                Text(media.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "—" : media.year)
+                    .frame(maxWidth: .infinity, minHeight: 16.25, maxHeight: 16.25, alignment: .leading)
+                    .padding(.top, 8)
+                Text(year.isEmpty ? "—" : year)
                     .font(.system(size: 11))
-                    .foregroundStyle(t.textMuted)
+                    .monospacedDigit()
+                    .kerning(0.25)
                     .lineLimit(1)
+                    .foregroundStyle(t.textMuted)
+                    .frame(maxWidth: .infinity, minHeight: 15.73, maxHeight: 15.73, alignment: .leading)
+                    .padding(.top, 2)
             }
-            .frame(width: width)
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hover in
-            isHovering = hover
+        .buttonStyle(FilmlyTapScaleButtonStyle(pressedScale: supportsHover ? 1 : 0.96))
+        .onHover { inside in
+            guard supportsHover else { return }
+            hovered = inside
         }
+        .libraryPointerCursor()
+        .accessibilityLabel(accessibilitySummary(year: year))
         .accessibilityIdentifier("\(identifierPrefix)\(media.id)")
     }
-}
 
-// MARK: - 分类货架网格视图
-
-public struct LibraryShelfGridView: View {
-    @Environment(\.filmlyTokens) private var t
-    @Environment(AppState.self) private var appState
-
-    public let shelf: LibraryShelf
-
-    public init(shelf: LibraryShelf) {
-        self.shelf = shelf
+    private func accessibilitySummary(year: String) -> String {
+        var parts = [media.title]
+        if !year.isEmpty { parts.append(year) }
+        if let ratingText { parts.append("评分 \(ratingText)") }
+        return parts.joined(separator: "，")
     }
 
-    public var body: some View {
-        let items = appState.mediaForShelf(shelf)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(shelf.label)
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(t.textPrimary)
-                    Text("(\(items.count))")
-                        .font(.system(size: 15))
-                        .foregroundStyle(t.textMuted)
-                    Spacer()
-                }
+    // MARK: 海报
 
-                if items.isEmpty {
-                    FilmlyEmptyState(
-                        icon: "film",
-                        title: "暂无\(shelf.label)内容",
-                        message: "可以从资源库扫描目录或等待 TMDB 自动刮削分类。"
-                    )
-                } else {
-                    #if os(macOS)
-                    let cols = [GridItem(.adaptive(minimum: 142, maximum: 170), spacing: 16)]
-                    #else
-                    let cols = [GridItem(.adaptive(minimum: 108, maximum: 140), spacing: 14)]
-                    #endif
-                    LazyVGrid(columns: cols, spacing: 18) {
-                        ForEach(items) { media in
-                            MediaPosterCard(media: media, identifierPrefix: "media_card_grid_")
-                        }
-                    }
-                }
-            }
-            #if os(iOS)
-            .padding(18)
-            .padding(.bottom, 100)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            #endif
-        }
-        .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationTitle(shelf.label)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-    }
-}
-
-// MARK: - 收藏与最近观看列表
-
-public struct FavoritesAndRecentView: View {
-    public enum Mode {
-        case favorites
-        case recent
-    }
-
-    @Environment(\.filmlyTokens) private var t
-    @Environment(AppState.self) private var appState
-
-    public let mode: Mode
-
-    public init(mode: Mode) {
-        self.mode = mode
-    }
-
-    public var body: some View {
-        let items: [Media] = mode == .favorites
-            ? appState.favoriteMedia
-            : appState.recentPlayed.map(\.media)
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(mode == .favorites ? "收藏夹" : "最近观看")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(t.textPrimary)
-                    Spacer()
-                }
-
-                if items.isEmpty {
-                    FilmlyEmptyState(
-                        icon: mode == .favorites ? "heart" : "clock",
-                        title: mode == .favorites ? "暂无收藏作品" : "暂无观看记录",
-                        message: mode == .favorites ? "在影片详情页点击「收藏」即可收录于此。" : "开始观影后会自动同步播放断点。"
-                    )
-                } else {
-                    #if os(macOS)
-                    let cols = [GridItem(.adaptive(minimum: 142, maximum: 170), spacing: 16)]
-                    #else
-                    let cols = [GridItem(.adaptive(minimum: 108, maximum: 140), spacing: 14)]
-                    #endif
-                    LazyVGrid(columns: cols, spacing: 18) {
-                        ForEach(items) { media in
-                            MediaPosterCard(
-                                media: media,
-                                identifierPrefix: mode == .favorites ? "media_card_favgrid_" : "media_card_recent_"
-                            )
-                        }
-                    }
-                }
-            }
-            #if os(iOS)
-            .padding(18)
-            .padding(.bottom, 100)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            #endif
-        }
-        .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationTitle(mode == .favorites ? "收藏" : "最近观看")
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-    }
-}
-
-// MARK: - 沉浸式作品详情页（1:1 对齐 media_detail_page.dart）
-
-public struct MediaDetailView: View {
-    @Environment(\.filmlyTokens) private var t
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppState.self) private var appState
-
-    public let mediaId: String
-
-    @State private var episodes: [Episode] = []
-    @State private var selectedSeason: Int = 1
-    @State private var credits: [TmdbCastMember] = []
-    @State private var savedProgress: PlaybackProgress?
-    @State private var episodeProgressById: [String: PlaybackProgress] = [:]
-    @State private var overviewExpanded = false
-    @State private var showRematchSheet = false
-
-    public init(mediaId: String) {
-        self.mediaId = mediaId
-    }
-
-    private var media: Media? {
-        appState.allMedia.first { $0.id == mediaId }
-    }
-
-    private var seasons: [Int] {
-        Array(Set(episodes.map(\.seasonNumber))).sorted()
-    }
-
-    private var seasonEpisodes: [Episode] {
-        episodes.filter { $0.seasonNumber == selectedSeason }
-    }
-
-    public var body: some View {
-        Group {
-            if let media {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        coverBackdropSection(media)
-
-                        VStack(alignment: .leading, spacing: 18) {
-                            introAndActionsSection(media)
-
-                            if let overview = media.overview, !overview.isEmpty {
-                                overviewSection(overview)
-                            }
-
-                            if !episodes.isEmpty {
-                                seasonEpisodeSection(show: media)
-                            }
-
-                            if !credits.isEmpty {
-                                castSection
-                            }
-
-                            sourcePathSection(media)
-                        }
-                        #if os(iOS)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 96)
-                        #else
-                        .padding(.horizontal, 32)
-                        .padding(.bottom, 40)
-                        #endif
-                    }
-                }
-                .background(t.canvas.ignoresSafeArea())
-                #if os(iOS)
-                .navigationTitle(media.title)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .sheet(isPresented: $showRematchSheet) {
-                    TmdbRematchSheet(media: media)
-                        .environment(appState)
-                        .environment(\.filmlyTokens, t)
-                }
-                .task(id: mediaId) {
-                    savedProgress = await appState.fetchProgress(for: media.id)
-                    episodes = await appState.fetchEpisodes(showId: media.id)
-                    if let firstSeason = seasons.first {
-                        selectedSeason = firstSeason
-                    }
-                    for ep in episodes.prefix(60) {
-                        if let p = await appState.fetchProgress(for: ep.id) {
-                            episodeProgressById[ep.id] = p
-                        }
-                    }
-                    credits = await appState.fetchMediaCredits(for: media)
-                }
-            } else {
-                FilmlyEmptyState(icon: "film", title: "作品不存在", message: "该媒体条目可能已被移除。")
-                    .background(t.canvas.ignoresSafeArea())
+    @ViewBuilder
+    private func poster(showHoverPlay: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let episodeCount = media.type == .tv ? appState.librarySnapshot.episodeCount(forShow: media.id) : 0
+        let artwork = LibraryArtworkImage(
+            candidates: [
+                LibraryArtworkSource.resolve(
+                    media.posterPath,
+                    size: .w500,
+                    imageBaseUrl: appState.config.tmdbImageBaseUrl
+                ),
+            ],
+            // 与详情页小海报共用同一档解码尺寸，命中同一份磁盘缓存。
+            maxPixelSize: 600,
+            placeholder: { loadingPlaceholder },
+            failure: { titlePlaceholder }
+        )
+        .overlay {
+            if supportsHover {
+                hoverPlayOverlay
+                    .opacity(showHoverPlay ? 1 : 0)
+                    .animation(.easeOut(duration: 0.18), value: showHoverPlay)
             }
         }
-    }
-
-    private func coverBackdropSection(_ media: Media) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            FilmlyBackdropImage(
-                rawPath: media.backdropPath ?? media.posterPath,
-                tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
+        .overlay(alignment: .topTrailing) {
+            if let ratingText {
+                ratingBadge(ratingText)
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if episodeCount > 0 {
+                episodeBadge(episodeCount)
+                    .padding(.leading, 6)
+                    .padding(.bottom, 6)
+            }
+        }
+        .clipShape(shape)
+        // 极细内描边：深色模式下以微高光界定黑边海报，浅色模式下防白底融边。
+        .overlay(
+            shape.strokeBorder(
+                t.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                lineWidth: 0.6
             )
-            #if os(macOS)
-            .frame(height: 360)
-            #else
-            .frame(height: 280)
-            #endif
+        )
+        .background(
+            shape
+                .fill(t.canvas)
+                .shadow(
+                    color: Color.black.opacity(
+                        t.isDark ? (showHoverPlay ? 0.55 : 0.36) : (showHoverPlay ? 0.22 : 0.14)
+                    ),
+                    radius: showHoverPlay ? 11 : 6.5,
+                    x: 0,
+                    y: showHoverPlay ? 10 : 5
+                )
+        )
+        .offset(y: showHoverPlay ? -4 : 0)
+        .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.2), value: showHoverPlay)
 
-            LinearGradient(
-                colors: [
-                    Color.clear,
-                    t.canvas.opacity(0.35),
-                    t.canvas.opacity(0.88),
-                    t.canvas,
-                ],
-                startPoint: .top,
-                endPoint: .bottom
+        if height != nil {
+            artwork.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            artwork.aspectRatio(2.0 / 3.0, contentMode: .fit)
+        }
+    }
+
+    private var typeIcon: String {
+        media.type == .tv ? "tv" : "movieclapper"
+    }
+
+    /// 图片加载中的占位。
+    private var loadingPlaceholder: some View {
+        LinearGradient(colors: [t.surface2, t.surface1], startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay(
+                FilmlyIcon(typeIcon, size: 26)
+                    .foregroundStyle(t.textMuted.opacity(0.45))
             )
+    }
 
-            VStack(alignment: .leading, spacing: 8) {
+    /// 没有海报 / 加载失败时的占位：深色渐变 + 类型图标 + 片名。
+    private var titlePlaceholder: some View {
+        LinearGradient(
+            colors: t.isDark
+                ? [Color(argb: 0xFF1A_1D28), Color(argb: 0xFF10_1218)]
+                : [Color(argb: 0xFF28_2521), Color(argb: 0xFF18_1512)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .overlay(
+            VStack(spacing: 8) {
+                FilmlyIcon(typeIcon, size: 32)
+                    .foregroundStyle(Color.white.opacity(0.48))
                 Text(media.title)
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(t.textPrimary)
-
-                HStack(spacing: 8) {
-                    if let rating = media.rating, !rating.isEmpty, rating != "0.0" {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(t.ratingGold)
-                            Text(rating)
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(t.ratingGold)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(t.ratingGold.opacity(0.14)))
-                    }
-
-                    if !media.year.isEmpty {
-                        Text(media.year)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(t.textSecondary)
-                    }
-
-                    Text(LibraryShelfClassifier.classify(media).label)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(t.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(t.surface1))
-
-                    ForEach(media.genres.prefix(3), id: \.self) { genre in
-                        Text(genre)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(t.textMuted)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(t.surface1))
-                    }
-                }
-            }
-            #if os(iOS)
-            .padding(.horizontal, 18)
-            #else
-            .padding(.horizontal, 32)
-            #endif
-            .padding(.bottom, 14)
-        }
-    }
-
-    private func introAndActionsSection(_ media: Media) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                let firstEp = seasonEpisodes.first ?? episodes.first
-                let hasResume = savedProgress?.hasResumePoint == true
-
-                FilmlyButton(
-                    hasResume ? "继续播放" : "立即播放",
-                    systemImage: "play.fill",
-                    variant: .accent
-                ) {
-                    appState.openPlayer(media: media, episode: firstEp)
-                }
-                .accessibilityIdentifier("detail_play_button")
-
-                if hasResume {
-                    FilmlyButton("从头播放", systemImage: "arrow.counterclockwise", variant: .secondary) {
-                        appState.openPlayer(media: media, episode: firstEp, offsetMs: 0)
-                    }
-                }
-
-                FilmlyCircleButton(systemName: media.isFavorite ? "heart.fill" : "heart", size: 40) {
-                    Task { await appState.toggleFavorite(mediaId: media.id) }
-                }
-                .foregroundStyle(media.isFavorite ? t.accent : t.textPrimary)
-
-                FilmlyCircleButton(systemName: "wand.and.stars", size: 40) {
-                    showRematchSheet = true
-                }
-
-                Spacer()
-            }
-
-            if let savedProgress, savedProgress.hasResumePoint {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("上次观看至 \(savedProgress.progressLabel)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(t.textSecondary)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(t.surface2)
-                            Capsule()
-                                .fill(t.accent)
-                                .frame(width: geo.size.width * savedProgress.fractionWatched)
-                        }
-                    }
-                    .frame(height: 4)
-                    .frame(maxWidth: 320)
-                }
-            }
-        }
-    }
-
-    private func overviewSection(_ overview: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("剧情简介")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(t.textPrimary)
-            Text(overview)
-                .font(.system(size: 13.5))
-                .foregroundStyle(t.textSecondary)
-                .lineSpacing(4)
-                .lineLimit(overviewExpanded ? nil : 3)
-            Button {
-                overviewExpanded.toggle()
-            } label: {
-                Text(overviewExpanded ? "收起" : "展开全部")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(t.accent)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func seasonEpisodeSection(show: Media) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("剧集")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(t.textPrimary)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(seasons, id: \.self) { season in
-                            let epCount = episodes.filter { $0.seasonNumber == season }.count
-                            FilmlyChip("第\(season)季 \(epCount)集", selected: season == selectedSeason) {
-                                selectedSeason = season
-                            }
-                        }
-                    }
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(seasonEpisodes) { ep in
-                        let prog = episodeProgressById[ep.id]
-                        Button {
-                            appState.openPlayer(media: show, episode: ep)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ZStack(alignment: .bottomLeading) {
-                                    FilmlyBackdropImage(
-                                        rawPath: show.backdropPath ?? show.posterPath,
-                                        tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
-                                    )
-                                    .frame(width: 196, height: 110)
-
-                                    LinearGradient(
-                                        colors: [.clear, .black.opacity(0.75)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(String(format: "E%02d", ep.episodeNumber))
-                                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(.white)
-                                        if let prog, prog.fractionWatched > 0 {
-                                            GeometryReader { geo in
-                                                ZStack(alignment: .leading) {
-                                                    Capsule().fill(Color.white.opacity(0.25))
-                                                    Capsule()
-                                                        .fill(t.accent)
-                                                        .frame(width: geo.size.width * prog.fractionWatched)
-                                                }
-                                            }
-                                            .frame(height: 3)
-                                        }
-                                    }
-                                    .padding(8)
-                                }
-                                .frame(width: 196, height: 110)
-                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
-                                )
-
-                                Text(ep.title.isEmpty ? "第 \(ep.episodeNumber) 集" : ep.title)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(t.textPrimary)
-                                    .lineLimit(1)
-                                    .frame(width: 196, alignment: .leading)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private var castSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("演职员")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(t.textPrimary)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(credits) { member in
-                        VStack(spacing: 6) {
-                            FilmlyPosterImage(
-                                rawPath: member.profileUrl,
-                                title: member.name,
-                                cornerRadius: 34,
-                                size: "w185",
-                                tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
-                            )
-                            .frame(width: 68, height: 68)
-
-                            Text(member.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(t.textPrimary)
-                                .lineLimit(1)
-                            if !member.character.isEmpty {
-                                Text(member.character)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(t.textMuted)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(width: 78)
-                    }
-                }
-            }
-        }
-    }
-
-    private func sourcePathSection(_ media: Media) -> some View {
-        FilmlyCard(radius: 14, padding: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("来源路径")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(t.textMuted)
-                Text(media.fullPath ?? media.path)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(t.textSecondary)
-                    .textSelection(.enabled)
+                    .font(.system(size: 12, weight: .medium))
+                    .kerning(0.25)
+                    .lineSpacing(1.3)
+                    .multilineTextAlignment(.center)
                     .lineLimit(3)
+                    .foregroundStyle(Color.white.opacity(0.88))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        )
+    }
+
+    /// 桌面端悬停播放蒙层。
+    private var hoverPlayOverlay: some View {
+        Color.black.opacity(0.34)
+            .overlay(
+                LibraryRoundedSymbol(systemName: "play.fill", size: 30, weight: .bold)
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Circle().fill(Color.white.opacity(0.20)))
+                    )
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+            )
+            .allowsHitTesting(false)
+    }
+
+    private func ratingBadge(_ rating: String) -> some View {
+        HStack(spacing: 2) {
+            LibraryRoundedSymbol(systemName: "star.fill", size: 11)
+                .foregroundStyle(Color(argb: 0xFFF0_A84B))
+            Text(rating)
+                .font(.system(size: 10.5, weight: .bold))
+                .monospacedDigit()
+                .kerning(0.25)
+                .foregroundStyle(.white)
+                .libraryLineHeight(10.5, 1.1)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.black.opacity(0.68)))
+    }
+
+    private func episodeBadge(_ count: Int) -> some View {
+        Text(verbatim: "共\(count)集")
+            .font(.system(size: 10, weight: .semibold))
+            .kerning(0.25)
+            .foregroundStyle(.white)
+            .libraryLineHeight(10, 1.1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.62)))
     }
 }
 
-// MARK: - TMDB 手动重新匹配弹窗
+// MARK: - 文本度量与指针样式
 
-private struct TmdbRematchSheet: View {
-    @Environment(\.filmlyTokens) private var t
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppState.self) private var appState
-
-    let media: Media
-
-    @State private var query: String = ""
-    @State private var results: [TmdbSearchResult] = []
-    @State private var isSearching = false
-    @State private var errorMsg: String?
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 14) {
-                HStack(spacing: 8) {
-                    FilmlySearchField(text: $query, placeholder: "输入准确的片名或剧名…") {
-                        Task { await runSearch() }
-                    }
-                    FilmlyButton(isSearching ? "检索中" : "搜索", variant: .accent) {
-                        Task { await runSearch() }
-                    }
-                }
-
-                if let errorMsg {
-                    Text(errorMsg)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(t.danger)
-                }
-
-                List(results) { item in
-                    Button {
-                        Task {
-                            _ = await appState.applyTmdbMatch(media: media, candidate: item)
-                            dismiss()
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            FilmlyPosterImage(
-                                rawPath: item.posterPath,
-                                title: item.title,
-                                cornerRadius: 8,
-                                tmdbImageBaseUrl: appState.config.tmdbImageBaseUrl
-                            )
-                            .frame(width: 44, height: 66)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("\(item.releaseDate.prefix(4)) · \(item.type == .tv ? "电视剧" : "电影")")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textMuted)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listStyle(.plain)
-            }
-            .padding(16)
-            .background(t.canvas.ignoresSafeArea())
-            .navigationTitle("重新匹配元数据")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task {
-                query = media.title
-                await runSearch()
-            }
-        }
+extension View {
+    /// 单行文本的行盒高度，对应 Flutter `TextStyle.height`。
+    /// 原版未显式指定 `height` 的文本继承 Material 3 正文默认值 1.43（同理字距默认 0.25），
+    /// 货架 / 网格的固定高度都是按这个行高排出来的，这里照此还原。
+    func libraryLineHeight(_ fontSize: CGFloat, _ multiple: CGFloat = 1.43) -> some View {
+        frame(height: fontSize * multiple)
     }
 
-    private func runSearch() async {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
-        isSearching = true
-        errorMsg = nil
-        defer { isSearching = false }
-        do {
-            results = try await appState.searchTmdbCandidates(query: q, type: media.type, year: nil)
-        } catch {
-            errorMsg = error.localizedDescription
+    /// 桌面端悬停时显示手型指针（对应 Flutter `SystemMouseCursors.click`）；移动端无效果。
+    @ViewBuilder
+    func libraryPointerCursor() -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(.link)
+        } else {
+            self.onHover { inside in
+                if inside {
+                    NSCursor.pointingHand.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
         }
+        #else
+        self
+        #endif
     }
 }

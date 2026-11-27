@@ -18,6 +18,10 @@ public enum AppDestination: Hashable, Identifiable {
     case webDavBrowser(ResourceSource)
     case embyBrowser(ResourceSource)
     case localFolders
+    /// 「添加新文件源」类型选择页（Flutter `/sources/add`）。
+    case addResourceSource
+    /// 文件源连接信息编辑页（Flutter `/sources/edit?type=&sourceId=`）。
+    case editResourceSource(type: ResourceSourceType, sourceId: String?)
 
     public var id: String {
         switch self {
@@ -35,6 +39,8 @@ public enum AppDestination: Hashable, Identifiable {
         case .webDavBrowser(let src): return "webdav_\(src.id)"
         case .embyBrowser(let src): return "emby_\(src.id)"
         case .localFolders: return "local_folders"
+        case .addResourceSource: return "sources_add"
+        case .editResourceSource(let type, let sourceId): return "sources_edit_\(type.rawValue)_\(sourceId ?? "new")"
         }
     }
 }
@@ -127,8 +133,38 @@ public final class AppState {
     public var activePlayback: ActivePlaybackContext?
     public var showCommandPalette: Bool = false
 
+    // 壳层状态（shell 任务维护，方法实现见 `AppState+Shell.swift`）
+    /// Agent 页的初始提示词 / 斜杠指令（对应 Flutter `/agent?prompt=`），由 Agent 页读取后置 nil。
+    public var pendingAgentPrompt: String?
+    /// 每次带 prompt 打开 Agent 时自增，用于让已显示的 Agent 根页重新读取 `pendingAgentPrompt`。
+    public var shellAgentEpoch: Int = 0
+    /// Filmly Agent 会话控制器（agent 任务维护，惰性创建，见 `AppState+Agent.swift`）。
+    @ObservationIgnored var agentSessionStorage: AgentSessionController?
+    /// 当前是否为桌面侧边栏布局（macOS 恒为 true；iPad 宽度 ≥ 840 且非手机时为 true）。
+    public var usesSidebarLayout: Bool = AppState.shellDefaultUsesSidebarLayout
+    /// ⌘F 全局搜索浮层。
+    public var showGlobalSearch: Bool = false
+    /// AI Pro 付费墙弹层。
+    public var showAiProPaywall: Bool = false
+    /// 付费墙关闭后，若已解锁则继续执行的动作。
+    public var shellPendingProAction: (@MainActor () -> Void)?
+    /// Snackbar 序号：同一文案重复出现时也能重新计时。
+    public var shellToastSerial: Int = 0
+    /// 启动自动扫描只跑一次。
+    public var shellStartupScanStarted: Bool = false
+    /// 正在进行的媒体库整理阶段（见 `runLibraryAutoScan()`），用来避免启动扫描与手动刷新并发整理同一个库。
+    @ObservationIgnored var libraryAutoScanTask: Task<LibraryAutoScanResult, Never>?
+    /// 后台元数据补全的状态（见 `AppState+Library.swift`）。
+    @ObservationIgnored var libraryEnrichment = LibraryEnrichmentState()
+    /// 媒体库写锁：库内整理与后台元数据补全共用，保证两边的读改写不交错。
+    @ObservationIgnored let libraryMutationLock = LibraryMutationLock()
+    /// 「正在打开…」播放启动加载层的嵌套计数（见 `withPlayerLaunchLoading`）。
+    public var shellPlayerLaunchDepth: Int = 0
+
     // 响应式数据快照
     public var allMedia: [Media] = []
+    /// 媒体库视图数据（去重列表 / 互斥货架计数 / 首页货架），home 任务维护，见 `AppState+Library.swift`。
+    public var libraryData = LibraryViewData()
     public var continueWatching: [ContinueWatchingItem] = []
     public var recentPlayed: [ContinueWatchingItem] = []
     public var smartCollections: [SmartCollection] = []
@@ -177,7 +213,18 @@ public final class AppState {
             let appDb: AppDatabase
             let intelDb: IntelligenceStore
             var migrationBanner: String?
-            if useInMemoryDatabase {
+            var uiTestStoreAlreadySeeded = false
+            if isUITesting, let storeDir = Self.uiTestingStoreDirectory() {
+                // UI 测试专用的落盘库（`--ui-testing-store <名称>`）：放在临时目录里，用来验证
+                // “重启后设置仍保持”这类场景；与用户真实数据目录完全隔离。
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-reset-store") {
+                    try? FileManager.default.removeItem(at: storeDir)
+                }
+                try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+                appDb = try await AppDatabase.open(path: storeDir.appendingPathComponent("open_filmly.db").path)
+                intelDb = try await IntelligenceStore.open(path: storeDir.appendingPathComponent("intelligence.db").path)
+                uiTestStoreAlreadySeeded = !(try await MediaRepository(appDatabase: appDb).fetchAllMedia()).isEmpty
+            } else if useInMemoryDatabase {
                 appDb = try await AppDatabase.open(path: ":memory:")
                 intelDb = try await IntelligenceStore.open(path: ":memory:")
             } else {
@@ -185,6 +232,8 @@ public final class AppState {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 appDb = try await AppDatabase.open(path: dir.appendingPathComponent("open_filmly.db").path)
                 let migration = try await LegacyDatabaseMigrator.migrateIfNeeded(into: appDb)
+                // 原生版早期写入的 UTC `Z` 时间戳统一改回与 Flutter 一致的本地时间格式（幂等，通常一行都不用改）。
+                _ = try? await LibraryTimestampNormalizer.normalize(appDb)
                 if migration.migrated {
                     migrationBanner = "已自动恢复旧版媒体库：\(migration.mediaCount) 部影片、\(migration.episodeCount) 集剧集与播放记录"
                     if migration.replacedDemoData {
@@ -219,11 +268,13 @@ public final class AppState {
             self.memoryService = PersonalMemoryService(mediaRepository: mRepo, intelligenceStore: intelDb)
             self.indexer = LibraryIntelligenceIndexer(mediaRepository: mRepo, intelligenceStore: intelDb)
 
-            if isUITesting {
+            if isUITesting, !uiTestStoreAlreadySeeded {
                 try await seedDemoLibrary()
             }
 
             try await reloadAllData()
+            // 恢复本地文件夹访问权限（macOS security-scoped 书签 / iOS 容器路径），实现见 `AppState+Sources.swift`。
+            await sourcesRestoreLocalFolderAccess()
             if let migrationBanner {
                 statusBanner = migrationBanner
             }
@@ -234,6 +285,7 @@ public final class AppState {
                 await setTheme(.light)
             }
             isReady = true
+            applyDebugLaunchRouteIfNeeded()
         } catch {
             statusBanner = "初始化失败：\(error.localizedDescription)"
             isReady = true
@@ -246,6 +298,7 @@ public final class AppState {
         config = try await configRepo.loadAppConfig()
         themePreference = FilmlyThemePreference.fromStorage(config.themeMode)
         allMedia = try await mediaRepo.fetchAllMedia()
+        await rebuildLibrarySnapshot()
         continueWatching = try await progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
         recentPlayed = try await progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
         smartCollections = try await intelligenceStore.smartCollections.fetchAll()
@@ -265,61 +318,14 @@ public final class AppState {
 
     // MARK: - 导航辅助
 
+    /// 等价 Flutter `context.go(...)`：清空内容栈并切换根页面（实现见 `AppState+Shell.swift`）。
     public func selectMacSidebar(_ item: MacSidebarItem) {
-        homeNavPath.removeAll()
-        selectedMacItem = item
-        switch item {
-        case .home:
-            selectedShelfFilter = nil
-        case .shelf(let shelf):
-            selectedShelfFilter = shelf
-        default:
-            break
-        }
+        shellGo(item)
     }
 
+    /// 等价 Flutter `context.push(...)`：在当前内容栈上压入页面（实现见 `AppState+Shell.swift`）。
     public func pushDestination(_ destination: AppDestination) {
-        #if os(iOS)
-        switch selectedDockTab {
-        case .home: homeNavPath.append(destination)
-        case .sources: sourcesNavPath.append(destination)
-        case .search: searchNavPath.append(destination)
-        case .me: meNavPath.append(destination)
-        }
-        #else
-        switch destination {
-        case .agentWorkbench:
-            homeNavPath.removeAll()
-            selectedMacItem = .agent
-        case .askFilmly:
-            homeNavPath.removeAll()
-            selectedMacItem = .askFilmly
-        case .intelligenceHub:
-            homeNavPath.removeAll()
-            selectedMacItem = .intelligence
-        case .config:
-            homeNavPath.removeAll()
-            selectedMacItem = .settings
-        case .aiSettings:
-            homeNavPath.removeAll()
-            selectedMacItem = .aiSettings
-        case .paywall:
-            homeNavPath.removeAll()
-            selectedMacItem = .paywall
-        case .favorites:
-            homeNavPath.removeAll()
-            selectedMacItem = .favorites
-        case .recentPlayed:
-            homeNavPath.removeAll()
-            selectedMacItem = .recent
-        case .shelfGrid(let shelf):
-            homeNavPath.removeAll()
-            selectedMacItem = .shelf(shelf)
-            selectedShelfFilter = shelf
-        case .mediaDetail, .smbBrowser, .webDavBrowser, .embyBrowser, .localFolders:
-            homeNavPath.append(destination)
-        }
-        #endif
+        shellPush(destination)
     }
 
     // MARK: - 主题与配置
@@ -417,42 +423,48 @@ public final class AppState {
     }
 
     public func addLocalFolderAndSave(_ path: String) async {
+        // 与 Flutter 一致：本地目录只登记在 `selectedFolders` 里，不额外生成 local 类型的资源源。
+        guard !config.selectedFolders.contains(path) else { return }
         var cfg = config
-        if !cfg.selectedFolders.contains(path) {
-            cfg.selectedFolders.append(path)
-        }
-        cfg.resourceSources.append(
-            ResourceSource(name: URL(fileURLWithPath: path).lastPathComponent, type: .local, path: path)
-        )
+        cfg.selectedFolders.append(path)
         await saveConfig(cfg)
     }
 
     // MARK: - 网络源导入
+    //
+    // 以下三个方法是旧版「添加文件源弹窗」的入口，现已改为委托给与 Flutter 一致的保存 / 入库流程
+    //（实现见 `AppState+Sources.swift` 与 Core 的 `LibraryImportServices.swift`）。
+    // 资源库页面本身不再调用它们，保留签名仅为兼容。
 
     public func saveSmbSource(_ smb: SmbConfig, displayName: String) async -> String {
         do {
-            try await smbService.connect(smb)
-            var cfg = config
-            cfg.smbHost = smb.host
-            cfg.smbUsername = smb.username
-            cfg.smbPassword = smb.password
-            cfg.smbDomain = smb.domain
-            cfg.smbShare = smb.share
-            cfg.resourceSources.append(
-                ResourceSource(
-                    name: displayName.isEmpty ? "SMB · \(smb.host)" : displayName,
-                    type: .smb,
-                    endpoint: smb.host,
-                    protocolScheme: "smb",
-                    username: smb.username,
-                    path: smb.share
-                )
+            // 浏览 / 入库路径一律写成 `/共享名/子路径`，连接时不设默认共享。
+            try await smbService.connect(
+                SmbConfig(host: smb.host, port: smb.port, username: smb.username, password: smb.password, domain: smb.domain)
             )
-            await saveConfig(cfg)
-            try await reloadAllData()
+            let existing = sourcesResolve(sourceId: nil, fallbackTypes: [.smb])
+            let source = ResourceSource(
+                id: existing?.id ?? Self.sourcesNewId(.smb),
+                name: displayName.isEmpty ? (existing?.name ?? "我的 SMB") : displayName,
+                type: .smb,
+                endpoint: smb.host,
+                port: "445",
+                username: smb.username.isEmpty ? "guest" : smb.username,
+                password: smb.password,
+                domain: smb.domain,
+                path: smb.share.isEmpty ? "/" : smb.share,
+                importedPaths: existing?.importedPaths ?? []
+            )
+            await sourcesSave(source) { cfg in
+                cfg.smbHost = source.endpoint
+                cfg.smbUsername = source.username
+                cfg.smbPassword = source.password
+                cfg.smbDomain = source.domain
+                cfg.smbShare = source.path == "/" ? "" : source.path
+            }
             return "已成功连接 SMB 服务器 \(smb.host)"
         } catch {
-            return "SMB 连接失败：\(error.localizedDescription)"
+            return "SMB 连接失败：\(sourcesDescribe(error))"
         }
     }
 
@@ -460,74 +472,56 @@ public final class AppState {
         let service = WebDavService(config: davConfig)
         do {
             try await service.testConnection()
-            let videos = try await service.scanVideosRecursively(maxDepth: 2)
-            var cfg = config
-            cfg.webdavUrl = davConfig.baseUrl
-            cfg.webdavUsername = davConfig.username
-            cfg.webdavPassword = davConfig.password
-            cfg.resourceSources.append(
-                ResourceSource(
-                    name: displayName.isEmpty ? "WebDAV" : displayName,
-                    type: .webdav,
-                    endpoint: davConfig.baseUrl,
-                    username: davConfig.username
-                )
+            let existing = sourcesResolve(sourceId: nil, fallbackTypes: [.webdav])
+            var paths = existing?.importedPaths ?? []
+            if !paths.contains("/") { paths.append("/") }
+            let source = ResourceSource(
+                id: existing?.id ?? Self.sourcesNewId(.webdav),
+                name: displayName.isEmpty ? (existing?.name ?? "我的 WebDAV") : displayName,
+                type: .webdav,
+                endpoint: davConfig.baseUrl,
+                protocolScheme: davConfig.baseUrl.hasPrefix("http://") ? "http" : "https",
+                username: davConfig.username,
+                password: davConfig.password,
+                importedPaths: paths
             )
-            await saveConfig(cfg)
-            if let mediaRepo {
-                let imported = videos.prefix(50).map { entry -> Media in
-                    let parsed = TitleCleanup.parseLocalPath(entry.path, fullPathOverride: "webdav://\(entry.path)")
-                    return parsed.media
-                }
-                try await mediaRepo.upsertAllMedia(imported)
+            await sourcesSave(source) { cfg in
+                cfg.webdavUrl = davConfig.baseUrl
+                cfg.webdavUsername = davConfig.username
+                cfg.webdavPassword = davConfig.password
             }
+            let result = try await sourcesImportWebDavFolder("/", service: service)
+            _ = try await sourcesEnrichMetadata(mediaIds: result.mediaIds)
             try await reloadAllData()
-            return "WebDAV 连接成功，已发现 \(videos.count) 个可播视频"
+            return "导入完成：\(result.importedItems) 项（电影 \(result.movieCount) / 剧集 \(result.tvCount)）"
         } catch {
-            return "WebDAV 连接失败：\(error.localizedDescription)"
+            return "WebDAV 连接失败：\(sourcesDescribe(error))"
         }
     }
 
     public func saveEmbyAndImport(_ embyConfig: EmbyConfig, displayName: String) async -> String {
         do {
             let session = try await embyService.authenticate(embyConfig)
-            let items = try await embyService.fetchItems(session: session, limit: 100)
-            var cfg = config
-            cfg.embyUrl = embyConfig.baseUrl
-            cfg.embyUsername = embyConfig.username
-            cfg.embyPassword = embyConfig.password
-            cfg.resourceSources.append(
-                ResourceSource(
-                    name: displayName.isEmpty ? "Emby · \(session.serverName)" : displayName,
-                    type: .emby,
-                    endpoint: embyConfig.baseUrl,
-                    username: embyConfig.username
-                )
+            let existing = sourcesResolve(sourceId: nil, fallbackTypes: [.emby, .jellyfin])
+            let source = ResourceSource(
+                id: existing?.id ?? Self.sourcesNewId(.emby),
+                name: displayName.isEmpty ? (existing?.name ?? "我的 Emby") : displayName,
+                type: existing?.type ?? .emby,
+                endpoint: embyConfig.baseUrl,
+                username: embyConfig.username,
+                password: embyConfig.password,
+                importedPaths: existing?.importedPaths ?? []
             )
-            await saveConfig(cfg)
-            if let mediaRepo {
-                let converted = items.map { item -> Media in
-                    let isTv = item.type.lowercased() == "series"
-                    let poster = item.hasPrimaryImage ? embyService.primaryImageUrl(session: session, itemId: item.id) : nil
-                    return Media(
-                        id: "emby-\(item.id)",
-                        title: item.name,
-                        year: item.productionYear.map(String.init) ?? "",
-                        type: isTv ? .tv : .movie,
-                        path: "emby://\(item.id)",
-                        fullPath: "emby://\(item.id)",
-                        posterPath: poster,
-                        rating: item.communityRating.map { String(format: "%.1f", $0) },
-                        overview: item.overview,
-                        genres: item.genres
-                    )
-                }
-                try await mediaRepo.upsertAllMedia(converted)
+            await sourcesSave(source) { cfg in
+                cfg.embyUrl = embyConfig.baseUrl
+                cfg.embyUsername = embyConfig.username
+                cfg.embyPassword = embyConfig.password
             }
+            let result = try await sourcesImportEmbyLibrary(session: session, baseUrl: embyConfig.baseUrl)
             try await reloadAllData()
-            return "已连接 Emby，成功导入 \(items.count) 条媒体记录"
+            return "导入完成：电影 \(result.movieCount) / 剧集 \(result.tvCount)（\(result.episodeCount) 集）"
         } catch {
-            return "Emby 登录失败：\(error.localizedDescription)"
+            return "Emby 登录失败：\(sourcesDescribe(error))"
         }
     }
 
@@ -686,7 +680,8 @@ public final class AppState {
         )
         return PlaybackCoordinator(
             progressRepository: progressRepo,
-            watchEventRepository: intelligenceStore?.watchEvents,
+            // 设置页「记录本地观看记忆」关闭后不再写入观看事件（对应 Flutter player_page `aiMemoryEnabled == false` 分支）。
+            watchEventRepository: capturedConfig.aiMemoryEnabled ? intelligenceStore?.watchEvents : nil,
             resolver: resolver
         )
     }
@@ -737,7 +732,7 @@ public final class AppState {
                 path: "/NAS/Movies/Oppenheimer.2023.2160p.IMAX.TrueHD.mkv",
                 posterPath: "demo://oppenheimer",
                 rating: "8.8",
-                overview: "二战期间，理论物理学家罗伯特·奥本海默临危受命主持曼哈顿计划。",
+                overview: "二战期间，理论物理学家罗伯特·奥本海默临危受命主持曼哈顿计划。他在洛斯阿拉莫斯集结了一代最杰出的科学家，与时间赛跑研制出人类第一颗原子弹；三位一体试验的强光之后，胜利的欢呼与随之而来的道德拷问、政治清算交织在一起，彻底改变了他的一生，也改变了整个世界的走向。",
                 genres: ["剧情", "历史", "传记"],
                 tmdbId: 872585,
                 dateAdded: now,
@@ -822,21 +817,30 @@ public final class AppState {
             Episode(id: "ep-sev-1", showId: "demo-severance", seasonNumber: 1, episodeNumber: 1, title: "善意地狱的好消息", path: "/NAS/TV/Severance/S01E01.mkv"),
             Episode(id: "ep-sev-2", showId: "demo-severance", seasonNumber: 1, episodeNumber: 2, title: "半环路", path: "/NAS/TV/Severance/S01E02.mkv"),
             Episode(id: "ep-sev-3", showId: "demo-severance", seasonNumber: 1, episodeNumber: 3, title: "永存之道", path: "/NAS/TV/Severance/S01E03.mkv"),
+            Episode(id: "ep-sev-s2-1", showId: "demo-severance", seasonNumber: 2, episodeNumber: 1, title: "你好，科贝尔女士", path: "/NAS/TV/Severance/S02E01.mkv"),
+            Episode(id: "ep-sev-s2-2", showId: "demo-severance", seasonNumber: 2, episodeNumber: 2, title: "再见，塞尔维格太太", path: "/NAS/TV/Severance/S02E02.mkv"),
             Episode(id: "ep-fri-1", showId: "demo-frieren", seasonNumber: 1, episodeNumber: 1, title: "冒险的终点", path: "/NAS/Anime/Frieren/S01E01.mkv"),
         ])
 
         _ = try await progressRepo.saveProgress(mediaId: "demo-dune2", positionMs: 2_340_000, durationMs: 9_960_000)
         _ = try await progressRepo.saveProgress(mediaId: "demo-severance", positionMs: 1_120_000, durationMs: 3_120_000)
+        // 分集进度（按分集 id 记录）：用于详情页分集卡片的进度条。仅 UI 测试注入——
+        // 旧库迁移器只把 `demo-` 前缀的进度视为演示数据，这条记录不能落进用户手动载入的演示库。
+        if isUITesting {
+            _ = try await progressRepo.saveProgress(mediaId: "ep-sev-2", positionMs: 1_120_000, durationMs: 3_120_000)
+        }
 
         var seededCfg = AppConfig(
             smbHost: "nas.home.local",
             smbUsername: "xiaoyu",
             smbShare: "Media",
-            selectedFolders: ["/Users/xiaoyu/Movies"],
+            // 不存在的演示根目录：UI 测试里的刷新 / 扫描不会碰到真实磁盘目录；演示条目都在它下面，
+            // 「扫描全部」会把它当作暂时不可访问的目录而保留这些条目。
+            selectedFolders: ["/NAS"],
             resourceSources: [
                 ResourceSource(name: "家庭 NAS · SMB2", type: .smb, endpoint: "nas.home.local", protocolScheme: "smb", username: "xiaoyu", path: "/Media"),
                 ResourceSource(name: "客厅 WebDAV 影音库", type: .webdav, endpoint: "https://nas.home.local:5006", username: "xiaoyu"),
-                ResourceSource(name: "Emby 主机库", type: .emby, endpoint: "http://192.168.31.252:8096", protocolScheme: "http", username: "xiaoyu"),
+                ResourceSource(name: "Emby 主机库", type: .emby, endpoint: "http://emby.home.local:8096", protocolScheme: "http", username: "xiaoyu"),
             ],
             themeMode: "dark"
         )
@@ -864,6 +868,16 @@ public final class AppState {
         if let healthService {
             healthReport = try await healthService.audit()
         }
+    }
+
+    /// `--ui-testing-store <名称>` 指定的 UI 测试落盘库目录（仅字母数字与 `-_`，位于系统临时目录）。
+    private static func uiTestingStoreDirectory() -> URL? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "--ui-testing-store"), idx + 1 < args.count else { return nil }
+        let name = args[idx + 1].filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        guard !name.isEmpty else { return nil }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpenFilmlyUITestStore-\(name)", isDirectory: true)
     }
 
     private static func applicationSupportDirectory() -> URL {

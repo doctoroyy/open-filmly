@@ -25,7 +25,9 @@ data class MediaTrackInfo(
     val title: String,
     val language: String = "und",
     val codec: String = "",
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    /** 这条字幕轨是否由外挂字幕挂载产生（字幕面板的「内嵌字幕」分组不重复列出）。 */
+    val isExternal: Boolean = false
 )
 
 enum class PlaybackStatus {
@@ -48,15 +50,56 @@ data class PlaybackSnapshot(
     val isBuffering: Boolean = false,
     val errorMessage: String? = null,
     val audioTracks: List<MediaTrackInfo> = emptyList(),
-    val subtitleTracks: List<MediaTrackInfo> = emptyList()
+    val subtitleTracks: List<MediaTrackInfo> = emptyList(),
+    /** 已缓冲到的时间点（毫秒）。网络流为估算值，本地文件等于总时长。 */
+    val bufferMs: Long = 0L,
+    /** 当前选中的是外挂字幕时为其地址（与 [PlaybackSubtitleSource.uri] 对应），否则为 `null`。 */
+    val selectedExternalSubtitleUri: String? = null,
+    /** 播放内核音量（0–100）。 */
+    val volume: Int = 100,
+    /** 硬件解码器或容器解析失败时，建议上层自动切换至 LibVLC 软解兜底。 */
+    val fallbackToLibVlcRecommended: Boolean = false
+) {
+    val isPlaying: Boolean get() = status == PlaybackStatus.PLAYING
+    val isCompleted: Boolean get() = status == PlaybackStatus.ENDED
+    val selectedAudioId: String? get() = audioTracks.firstOrNull { it.selected }?.id
+    val selectedSubtitleId: String? get() = subtitleTracks.firstOrNull { it.selected }?.id
+}
+
+/** 解析片源时一并发现的外挂字幕（同目录 sidecar；网络字幕已转成 UTF-8 的本地代理地址）。 */
+data class PlaybackSubtitleSource(
+    val uri: String,
+    val title: String,
+    val language: String? = null
 )
+
+/** 解析完毕、可直接交给播放内核打开的片源（对应 Flutter `PlaybackSource`）。 */
+data class PlaybackSource(
+    val uri: String,
+    val httpHeaders: Map<String, String> = emptyMap(),
+    val subtitles: List<PlaybackSubtitleSource> = emptyList(),
+    val sourceKind: com.openfilmly.core.models.ResourceSourceType = com.openfilmly.core.models.ResourceSourceType.LOCAL
+) {
+    fun toDescriptor(title: String = "", startPositionMs: Long = 0L): PlaybackSourceDescriptor =
+        PlaybackSourceDescriptor(
+            urlOrPath = uri,
+            title = title,
+            headers = httpHeaders,
+            externalSubtitles = emptyList(),
+            startPositionMs = startPositionMs,
+            subtitles = subtitles
+        )
+}
 
 data class PlaybackSourceDescriptor(
     val urlOrPath: String,
     val title: String = "",
     val headers: Map<String, String> = emptyMap(),
+    /** 起播时立即挂载的外挂字幕（旧接口；播放器页改为起播后按偏好挂载 [subtitles] 里的某一条）。 */
     val externalSubtitles: List<String> = emptyList(),
-    val startPositionMs: Long = 0L
+    val startPositionMs: Long = 0L,
+    /** 可供选择的外挂字幕（不会自动挂载）。 */
+    val subtitles: List<PlaybackSubtitleSource> = emptyList()
 )
 
 /**
@@ -76,6 +119,12 @@ interface PlaybackEngine {
     suspend fun selectSubtitleTrack(trackId: String?)
     suspend fun addExternalSubtitle(pathOrUrl: String, label: String = "外挂字幕")
     suspend fun release()
+
+    /** 播放内核音量（0–100）。 */
+    suspend fun setVolume(volume: Int) {}
+
+    /** 停止当前媒体但保留内核（换片前调用）。 */
+    suspend fun stop() {}
 }
 
 /**
@@ -209,7 +258,12 @@ class PlaybackEngineRouter(
 
     suspend fun switchEngineKeepingPosition(targetKind: PlaybackEngineKind): PlaybackEngine? {
         val source = lastSource ?: return null
-        val currentPos = activeEngine?.snapshotFlow?.value?.positionMs ?: source.startPositionMs
+        val snap = activeEngine?.snapshotFlow?.value
+        val currentPos = when {
+            snap == null -> source.startPositionMs
+            snap.positionMs == 0L && snap.status == PlaybackStatus.ERROR -> source.startPositionMs
+            else -> snap.positionMs
+        }
         return switchTo(targetKind, source.copy(startPositionMs = currentPos))
     }
 

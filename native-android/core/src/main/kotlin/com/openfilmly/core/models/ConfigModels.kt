@@ -57,7 +57,7 @@ data class LlmProviderPreset(
     val requiresApiKey: Boolean,
 )
 
-/** 全部 11 家内置模型服务商预设注册表（与 iOS/macOS 原生版严格一致）。 */
+/** 全部 11 家内置模型服务商预设注册表（与 Flutter `llm_provider_presets.dart` 逐项一致）。 */
 object LlmProviderPresets {
     val gemini = LlmProviderPreset(
         id = "gemini",
@@ -74,7 +74,7 @@ object LlmProviderPresets {
         kind = LlmProviderKind.OPENAI_COMPATIBLE,
         defaultBaseUrl = "https://api.openai.com/v1",
         defaultModel = "gpt-4o-mini",
-        suggestedModels = listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
+        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini"),
         requiresApiKey = true,
     )
     val anthropic = LlmProviderPreset(
@@ -82,8 +82,8 @@ object LlmProviderPresets {
         displayName = "Anthropic",
         kind = LlmProviderKind.ANTHROPIC,
         defaultBaseUrl = "https://api.anthropic.com",
-        defaultModel = "claude-3-5-sonnet-latest",
-        suggestedModels = listOf("claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"),
+        defaultModel = "claude-3-5-haiku-latest",
+        suggestedModels = listOf("claude-3-5-haiku-latest", "claude-sonnet-4-20250514", "claude-3-7-sonnet-latest"),
         requiresApiKey = true,
     )
     val deepseek = LlmProviderPreset(
@@ -100,8 +100,8 @@ object LlmProviderPresets {
         displayName = "OpenRouter",
         kind = LlmProviderKind.OPENAI_COMPATIBLE,
         defaultBaseUrl = "https://openrouter.ai/api/v1",
-        defaultModel = "google/gemini-2.5-flash",
-        suggestedModels = listOf("google/gemini-2.5-flash", "anthropic/claude-3.5-sonnet", "openai/gpt-4o-mini"),
+        defaultModel = "openai/gpt-4o-mini",
+        suggestedModels = listOf("openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.5-flash"),
         requiresApiKey = true,
     )
     val qwen = LlmProviderPreset(
@@ -182,18 +182,82 @@ data class LlmSettings(
     val activeProviderId: String = "gemini",
     val providers: Map<String, LlmProviderConfig> = emptyMap(),
 ) {
+    /** 当前激活服务商保存的凭证（未保存过则为 null）。 */
     val activeCredential: LlmProviderConfig?
-        get() = providers[activeProviderId.trim()]
+        get() = activeProviderId.trim().takeIf { it.isNotEmpty() }?.let { providers[it] }
 
+    /** 当前激活服务商是否已满足可用配置条件。 */
+    val hasActiveProviderConfigured: Boolean
+        get() = isProviderConfigured(activeProviderId)
+
+    /** 任意服务商是否已完成可用配置。 */
     val hasAnyConfiguredProvider: Boolean
-        get() = providers.entries.any { (id, cfg) ->
-            val preset = LlmProviderPresets.byIdOrCustom(id)
-            if (preset.requiresApiKey) {
-                cfg.apiKey.trim().isNotEmpty()
-            } else {
-                cfg.baseUrl.trim().isNotEmpty() || preset.defaultBaseUrl.isNotEmpty()
+        get() = providers.keys.any { isProviderConfigured(it) }
+
+    /** 所有已完成配置的服务商 ID（按预设顺序优先排列，其后是非预设的自定义 ID）。 */
+    val configuredProviderIds: List<String>
+        get() {
+            val result = LlmProviderPresets.all.map { it.id }.filter { isProviderConfigured(it) }.toMutableList()
+            for (id in providers.keys) {
+                if (id !in result && isProviderConfigured(id)) result += id
             }
+            return result
         }
+
+    /** 更新或写入指定服务商凭证，并可选将其设为当前激活服务商。 */
+    fun withProviderCredential(
+        providerId: String,
+        credential: LlmProviderConfig,
+        activate: Boolean = false,
+    ): LlmSettings = copy(
+        activeProviderId = if (activate) providerId else activeProviderId,
+        providers = providers + (providerId to credential),
+    )
+
+    /**
+     * 移除指定服务商的已保存凭证；若它是当前激活项，则回退到下一个已配置的服务商（都没有时回退 Gemini）。
+     * 对应 Flutter 设置页 `_clearProvider` 的回退规则。
+     */
+    fun removingProvider(providerId: String): LlmSettings {
+        val nextProviders = providers - providerId
+        var nextActive = activeProviderId
+        if (nextActive == providerId) {
+            val remaining = LlmSettings(activeProviderId = nextActive, providers = nextProviders)
+            nextActive = nextProviders.keys.firstOrNull { remaining.isProviderConfigured(it) }
+                ?: LlmProviderPresets.gemini.id
+        }
+        return LlmSettings(activeProviderId = nextActive, providers = nextProviders)
+    }
+
+    /**
+     * 解析指定服务商生效的凭证：空白的 baseUrl / model 用预设默认值补全（Flutter `LlmSettings.resolveCredential`）。
+     * 该服务商从未保存过时返回 `null`。
+     */
+    fun resolveCredential(providerId: String): LlmProviderConfig? {
+        val credential = providers[providerId] ?: return null
+        val preset = LlmProviderPresets.findById(providerId)
+        return LlmProviderConfig(
+            apiKey = credential.apiKey.trim(),
+            baseUrl = credential.baseUrl.trim().ifEmpty { preset?.defaultBaseUrl.orEmpty() },
+            model = credential.model.trim().ifEmpty { preset?.defaultModel.orEmpty() },
+        )
+    }
+
+    /**
+     * 指定服务商是否已配置可用（Flutter `LlmSettings.isProviderConfigured`）：
+     * 无需 API Key 的服务商（如 Ollama）要求已保存的 baseUrl 与 model 均非空；
+     * 其余要求 API Key 非空，且补全默认值后 baseUrl 与 model 均非空。
+     */
+    fun isProviderConfigured(providerId: String): Boolean {
+        val credential = providers[providerId] ?: return false
+        val requiresKey = LlmProviderPresets.findById(providerId)?.requiresApiKey ?: true
+        if (!requiresKey) {
+            return credential.baseUrl.trim().isNotEmpty() && credential.model.trim().isNotEmpty()
+        }
+        if (credential.apiKey.trim().isEmpty()) return false
+        val effective = resolveCredential(providerId) ?: return false
+        return effective.baseUrl.isNotEmpty() && effective.model.isNotEmpty()
+    }
 }
 
 /** 应用全量持久化配置，兼容既有 `app_config` JSON 字段协议。 */

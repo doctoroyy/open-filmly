@@ -1,0 +1,444 @@
+import OpenFilmlyCore
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - 壳层快捷指令（对应 Flutter `AppShell` 的 Shortcuts / Actions 表）
+
+/// 壳层键盘快捷键对应的动作。
+public enum ShellCommand {
+    /// ⌘F / ⌃F：全局搜索浮层。
+    case openSearch
+    /// ⌘K / ⌃K：命令面板。
+    case toggleCommandPalette
+    /// ⌘, / ⌃,：设置。
+    case openSettings
+    /// ⌘1~4 / ⌃1~4：首页 / 最近观看 / 电影 / 电视剧。
+    case navigate(MacSidebarItem)
+    /// ⌥←：返回上一页。
+    case back
+    /// ⌃⌘F / F11：切换全屏。
+    case toggleFullScreen
+    /// ⌘M：最小化。
+    case minimize
+}
+
+@MainActor
+public extension AppState {
+    /// 是否有模态层（播放器 / 付费墙 / 搜索浮层 / 命令面板）盖在壳层之上。
+    /// Flutter 中这些层位于根导航器，壳层快捷键此时不响应。
+    var shellHasBlockingOverlay: Bool {
+        activePlayback != nil || showAiProPaywall || showGlobalSearch || showCommandPalette
+    }
+
+    /// 执行一条壳层快捷指令。
+    func performShellCommand(_ command: ShellCommand) {
+        switch command {
+        case .toggleCommandPalette:
+            // 面板打开时 ⌘K 用于关闭；其余模态层之上不响应。
+            if showCommandPalette {
+                showCommandPalette = false
+            } else if !shellHasBlockingOverlay {
+                toggleCommandPalette()
+            }
+        case .toggleFullScreen:
+            ShellWindowActions.toggleFullScreen()
+        case .minimize:
+            ShellWindowActions.minimize()
+        case .openSearch:
+            guard !shellHasBlockingOverlay else { return }
+            presentGlobalSearch()
+        case .openSettings:
+            guard !shellHasBlockingOverlay else { return }
+            shellGo(.settings)
+        case .navigate(let item):
+            guard !shellHasBlockingOverlay else { return }
+            shellGo(item)
+        case .back:
+            guard !shellHasBlockingOverlay else { return }
+            shellPopIfPossible()
+        }
+    }
+}
+
+// MARK: - 窗口操作（对应 Flutter `DesktopWindow`）
+
+@MainActor
+public enum ShellWindowActions {
+    /// 切换原生全屏（macOS 走 AppKit `toggleFullScreen`，与红绿灯绿色按钮一致）。
+    public static func toggleFullScreen() {
+        #if os(macOS)
+        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil)
+        #endif
+    }
+
+    public static func minimize() {
+        #if os(macOS)
+        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.miniaturize(nil)
+        #endif
+    }
+
+    public static func setAlwaysOnTop(_ value: Bool) {
+        #if os(macOS)
+        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.level = value ? .floating : .normal
+        #endif
+    }
+
+    public static func setTitle(_ title: String) {
+        #if os(macOS)
+        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.title = title
+        #endif
+    }
+
+    /// 缩放（最大化）窗口，等价双击标题栏 / 绿色按钮的 zoom。
+    public static func toggleMaximize() {
+        #if os(macOS)
+        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.zoom(nil)
+        #endif
+    }
+}
+
+#if os(macOS)
+
+// MARK: - macOS：主窗口配置
+
+/// 取得承载壳层的 NSWindow 并完成窗口配置（对应 Flutter `DesktopWindow.initialize`）：
+/// 标题 “Open Filmly”、隐藏标题栏但保留红绿灯、最小尺寸 960×640。
+struct ShellWindowAccessor: NSViewRepresentable {
+    let onResolve: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> ShellWindowProbeView {
+        let view = ShellWindowProbeView()
+        view.onResolve = onResolve
+        return view
+    }
+
+    func updateNSView(_ nsView: ShellWindowProbeView, context: Context) {
+        nsView.onResolve = onResolve
+    }
+}
+
+final class ShellWindowProbeView: NSView {
+    var onResolve: (@MainActor (NSWindow) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        onResolve?(window)
+    }
+}
+
+@MainActor
+enum ShellWindowConfigurator {
+    static let minimumSize = NSSize(width: 960, height: 640)
+
+    static func configure(_ window: NSWindow) {
+        window.title = "Open Filmly"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentMinSize = minimumSize
+        // 恢复出的窗口若小于最小尺寸，回到 1280×800 并居中（对应 `afterFirstFrame`）。
+        let content = window.contentRect(forFrameRect: window.frame).size
+        if content.width < minimumSize.width || content.height < minimumSize.height {
+            window.setContentSize(NSSize(width: 1280, height: 800))
+            window.center()
+        }
+    }
+}
+
+// MARK: - macOS：窗口顶部可拖拽区域
+
+/// 透明的窗口拖拽区（对应 Flutter `DragToMoveArea`：距左 76、高 30，避开红绿灯）。
+/// 按住拖动移动窗口，双击按系统偏好缩放 / 最小化。
+struct ShellWindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> ShellWindowDragNSView { ShellWindowDragNSView() }
+
+    func updateNSView(_ nsView: ShellWindowDragNSView, context: Context) {}
+}
+
+final class ShellWindowDragNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        if event.clickCount == 2 {
+            let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+            switch action {
+            case "Minimize": window.miniaturize(nil)
+            case "None": break
+            default: window.zoom(nil)
+            }
+            return
+        }
+        window.performDrag(with: event)
+    }
+}
+
+// MARK: - macOS：键盘快捷键监听
+
+/// 主窗口级键盘监听：统一实现 Flutter 壳层的快捷键表，并为浮层提供 ↑↓ / ↵ / ⇧↵ / Esc。
+///
+/// 采用本地事件监听而非仅靠菜单项，是为了同时支持 ⌃ 组合键、F11，以及在搜索框聚焦时
+/// 截获方向键与回车；输入法组字期间（marked text）一律放行，保证中文输入不受影响。
+@MainActor
+final class ShellKeyMonitor {
+    static let shared = ShellKeyMonitor()
+
+    private(set) weak var window: NSWindow?
+    private weak var appState: AppState?
+    private weak var palette: ShellCommandPaletteModel?
+    private var monitor: Any?
+
+    func attach(window: NSWindow, appState: AppState, palette: ShellCommandPaletteModel) {
+        self.window = window
+        self.appState = appState
+        self.palette = palette
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            ShellKeyMonitor.shared.handle(event) ? nil : event
+        }
+    }
+
+    private enum KeyCode {
+        static let returnKey: UInt16 = 36
+        static let keypadEnter: UInt16 = 76
+        static let escape: UInt16 = 53
+        static let f11: UInt16 = 103
+        static let leftArrow: UInt16 = 123
+        static let downArrow: UInt16 = 125
+        static let upArrow: UInt16 = 126
+    }
+
+    /// 返回 true 表示事件已被消费。
+    private func handle(_ event: NSEvent) -> Bool {
+        guard let appState, let window, event.window === window, window.attachedSheet == nil else {
+            return false
+        }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let code = event.keyCode
+        let textView = window.firstResponder as? NSTextView
+        let composing = textView?.hasMarkedText() ?? false
+        let editingText = textView != nil
+
+        // 命令面板：方向键切换、回车打开、⇧回车继续对话、Esc / ⌘K 关闭。
+        if appState.showCommandPalette, let palette {
+            if key == "k", flags == [.command] || flags == [.control] {
+                palette.close()
+                return true
+            }
+            guard !composing else { return false }
+            switch code {
+            case KeyCode.escape:
+                palette.close()
+                return true
+            case KeyCode.downArrow where flags.isEmpty:
+                guard !palette.entries.isEmpty else { return false }
+                palette.moveSelection(1)
+                return true
+            case KeyCode.upArrow where flags.isEmpty:
+                guard !palette.entries.isEmpty else { return false }
+                palette.moveSelection(-1)
+                return true
+            case KeyCode.returnKey, KeyCode.keypadEnter:
+                if flags == [.shift] {
+                    palette.openAgent()
+                    return true
+                }
+                if flags.isEmpty {
+                    palette.activateSelected()
+                    return true
+                }
+                return false
+            default:
+                return false
+            }
+        }
+
+        // 全局搜索浮层：Esc 关闭，其余按键交给输入框。
+        if appState.showGlobalSearch {
+            if code == KeyCode.escape, !composing {
+                appState.showGlobalSearch = false
+                return true
+            }
+            return false
+        }
+
+        // 窗口级指令在任何页面都可用。
+        if code == KeyCode.f11, flags.isEmpty {
+            appState.performShellCommand(.toggleFullScreen)
+            return true
+        }
+        if key == "f", flags == [.command, .control] {
+            appState.performShellCommand(.toggleFullScreen)
+            return true
+        }
+        if key == "m", flags == [.command] {
+            appState.performShellCommand(.minimize)
+            return true
+        }
+
+        guard !appState.shellHasBlockingOverlay else { return false }
+
+        // ⌥←：输入框聚焦时保留“按词左移”的文本编辑语义。
+        if code == KeyCode.leftArrow, flags == [.option] {
+            guard !editingText else { return false }
+            appState.performShellCommand(.back)
+            return true
+        }
+
+        // ⌘ 组合键始终生效；⌃ 组合键在输入框聚焦时让位给 Emacs 风格的文本编辑键位。
+        let isCommand = flags == [.command]
+        let isControl = flags == [.control] && !editingText
+        guard isCommand || isControl else { return false }
+
+        switch key {
+        case "f":
+            appState.performShellCommand(.openSearch)
+        case "k":
+            appState.performShellCommand(.toggleCommandPalette)
+        case ",":
+            appState.performShellCommand(.openSettings)
+        case "1":
+            appState.performShellCommand(.navigate(.home))
+        case "2":
+            appState.performShellCommand(.navigate(.recent))
+        case "3":
+            appState.performShellCommand(.navigate(.shelf(.movie)))
+        case "4":
+            appState.performShellCommand(.navigate(.shelf(.tv)))
+        default:
+            return false
+        }
+        return true
+    }
+}
+
+#endif
+
+#if os(iOS)
+
+// MARK: - iOS：手机端非播放页锁定竖屏（对应 Flutter `main.dart` 的 `setPreferredOrientations`）
+
+/// 手机端非播放页锁定竖屏（参考 iOS 网易爆米花），避免退出横屏播放器后卡在横屏；
+/// iPad / 平板保持自由旋转；播放器打开期间手机只允许横屏（对应 `player_page.dart` 的
+/// `setPreferredOrientations([landscapeLeft, landscapeRight])`），主动转向由播放器页面发起。
+@MainActor
+enum ShellOrientationLock {
+    static weak var appState: AppState?
+
+    static var supportedOrientations: UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        return appState?.activePlayback != nil ? .landscape : .portrait
+    }
+
+    /// 播放器打开 / 关闭后让系统重新读取可用方向；关闭时把手机转回竖屏。
+    static func playbackPresentationDidChange(isPlaying: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            if !isPlaying {
+                windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
+        }
+    }
+}
+
+final class ShellAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        ShellOrientationLock.supportedOrientations
+    }
+}
+
+// MARK: - iOS：隐藏系统导航栏后恢复边缘右滑返回
+
+/// 页面自绘头栏并隐藏系统导航栏后，系统默认会禁用边缘右滑返回；
+/// 壳层把本视图放进每个导航页的 `.background`，统一恢复该原生手势。
+struct ShellSwipeBackEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            install()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            install()
+        }
+
+        private func install() {
+            guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
+            gesture.delegate = ShellSwipeBackDelegate.shared
+            gesture.isEnabled = true
+        }
+    }
+}
+
+@MainActor
+final class ShellSwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
+    static let shared = ShellSwipeBackDelegate()
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 手势挂在 UINavigationController.view 上，其下一个响应者即导航控制器本身。
+        guard let navigation = gestureRecognizer.view?.next as? UINavigationController else { return false }
+        return navigation.viewControllers.count > 1
+    }
+}
+
+#endif
+
+// MARK: - 页面外观（导航栏 / 转场）
+
+private struct ShellPageChromeModifier: ViewModifier {
+    /// 是否播放 Flutter `_fadePage` 式的淡入 + 轻微上移（仅 macOS 使用）。
+    let fadesIn: Bool
+
+    #if os(macOS)
+    @State private var shown = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .windowToolbar)
+            .opacity(shown || !fadesIn ? 1 : 0)
+            .offset(y: shown || !fadesIn ? 0 : 14)
+            .onAppear {
+                guard fadesIn, !shown else { return }
+                withAnimation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.24)) {
+                    shown = true
+                }
+            }
+        #else
+        content
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
+            .background(ShellSwipeBackEnabler())
+        #endif
+    }
+}
+
+extension View {
+    /// 壳层为每个导航页统一套用的外观：
+    /// - 隐藏系统导航栏与返回箭头（Flutter 版没有 AppBar，页面自绘头部与返回按钮）；
+    /// - iOS：恢复边缘右滑返回；压栈转场沿用系统原生侧滑（对应 `CupertinoPage`）；
+    /// - macOS：240ms easeOutCubic 淡入 + 自下方 2% 上移（对应 `_fadePage`）。
+    func shellPageChrome(fadesIn: Bool = true) -> some View {
+        modifier(ShellPageChromeModifier(fadesIn: fadesIn))
+    }
+}

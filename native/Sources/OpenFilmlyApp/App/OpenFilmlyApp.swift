@@ -5,48 +5,79 @@ import SwiftUI
 @main
 public struct OpenFilmlyApp: App {
     @State private var appState = AppState()
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(ShellAppDelegate.self) private var appDelegate
+    #endif
 
     public init() {}
 
     public var body: some Scene {
-        WindowGroup {
+        #if os(macOS)
+        // 单一媒体库主窗口（对应 Flutter `DesktopWindow.initialize`）：
+        // 隐藏标题栏保留红绿灯、最小 960×640、默认 1280×800。
+        Window("Open Filmly", id: "main") {
             AppShellView()
                 .environment(appState)
         }
-        #if os(macOS)
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1280, height: 820)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1280, height: 800)
         .commands {
-            CommandMenu("Open Filmly") {
-                Button("全局搜索片库") {
-                    appState.selectMacSidebar(.search)
-                }
-                .keyboardShortcut("f", modifiers: [.command])
-
-                Button("打开快捷指令面板") {
-                    appState.showCommandPalette.toggle()
-                }
-                .keyboardShortcut("k", modifiers: [.command])
-
-                Button("打开 Media Agent 工作台") {
-                    appState.selectMacSidebar(.agent)
-                }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-
-                Button("打开系统设置") {
-                    appState.selectMacSidebar(.settings)
+            // ⌘, 设置
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    appState.performShellCommand(.openSettings)
                 }
                 .keyboardShortcut(",", modifiers: [.command])
+            }
+
+            // 与 Flutter 壳层同一张快捷键表（⌃ 组合键、F11 由 `ShellKeyMonitor` 补齐；
+            // ⌃⌘F 全屏与 ⌘M 最小化沿用系统「显示」「窗口」菜单的标准项）。
+            CommandMenu("前往") {
+                Button("首页") {
+                    appState.performShellCommand(.navigate(.home))
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button("最近观看") {
+                    appState.performShellCommand(.navigate(.recent))
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
+                Button("电影") {
+                    appState.performShellCommand(.navigate(.shelf(.movie)))
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+
+                Button("电视剧") {
+                    appState.performShellCommand(.navigate(.shelf(.tv)))
+                }
+                .keyboardShortcut("4", modifiers: [.command])
 
                 Divider()
 
-                Button("暗夜影院主题") {
-                    Task { await appState.setTheme(.dark) }
+                // ⌥← 由 `ShellKeyMonitor` 处理：菜单键位会抢走输入框里的“按词左移”，故此处不绑定。
+                Button("返回（⌥←）") {
+                    appState.performShellCommand(.back)
                 }
-                Button("暖纸浅色主题") {
-                    Task { await appState.setTheme(.light) }
+
+                Divider()
+
+                Button("全局搜索") {
+                    appState.performShellCommand(.openSearch)
                 }
+                .keyboardShortcut("f", modifiers: [.command])
+
+                Button("命令面板") {
+                    appState.performShellCommand(.toggleCommandPalette)
+                }
+                .keyboardShortcut("k", modifiers: [.command])
             }
+        }
+        #else
+        WindowGroup {
+            AppShellView()
+                .environment(appState)
         }
         #endif
     }

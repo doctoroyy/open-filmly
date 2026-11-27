@@ -27,6 +27,9 @@ targets:
     sources:
       - path: Sources/OpenFilmlyApp
       - path: Resources/iOSAssets.xcassets
+      # 字幕用的静态 CJK 字体（与 Flutter 版同一份）：MobileVLCKit 的 FreeType 读不了系统 PingFang，中文字幕会变成方块。
+      - path: ../assets/fonts/NotoSansSC-Regular.otf
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: Open Filmly

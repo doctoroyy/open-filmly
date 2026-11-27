@@ -13,7 +13,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.openfilmly.core.playback.MediaTrackInfo
 import com.openfilmly.core.playback.PlaybackEngine
@@ -21,6 +24,9 @@ import com.openfilmly.core.playback.PlaybackEngineKind
 import com.openfilmly.core.playback.PlaybackSnapshot
 import com.openfilmly.core.playback.PlaybackSourceDescriptor
 import com.openfilmly.core.playback.PlaybackStatus
+import com.openfilmly.core.playback.PlaybackUriClassifier
+import com.openfilmly.core.playback.PlaybackUrlBuilder
+import com.openfilmly.core.playback.SubtitleFileNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,11 +43,15 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 import org.videolan.libvlc.Media as VlcMedia
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 
 /**
- * 原生 Media3 ExoPlayer 引擎实现（主硬件解码引擎）。
+ * 原生 Media3 ExoPlayer 引擎实现（硬件优先解码引擎）。
  */
 @OptIn(UnstableApi::class)
 class Media3ExoPlayerEngine(
@@ -56,7 +66,12 @@ class Media3ExoPlayerEngine(
     override val events: Flow<PlaybackSnapshot> = snapshotFlow
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext).build()
+    private val subtitleNormalizer = SubtitleFileNormalizer(File(appContext.cacheDir, "exo_subtitles"))
     private var tickerJob: Job? = null
+    private var currentHeaders: Map<String, String> = emptyMap()
+    private val externalSubtitleByLabel = LinkedHashMap<String, String>()
+    private var selectedExternalUri: String? = null
+    private var lastLoadedStartPositionMs: Long = 0L
 
     init {
         exoPlayer.addListener(object : Player.Listener {
@@ -68,10 +83,17 @@ class Media3ExoPlayerEngine(
                 refreshSnapshot()
             }
 
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                refreshSnapshot()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
+                val shouldFallback = error.errorCode in 3000..5999
                 _snapshot.value = _snapshot.value.copy(
                     status = PlaybackStatus.ERROR,
-                    errorMessage = error.localizedMessage ?: "ExoPlayer 解码失败 (${error.errorCodeName})"
+                    isBuffering = false,
+                    errorMessage = error.localizedMessage ?: "ExoPlayer 解码失败 (${error.errorCodeName})",
+                    fallbackToLibVlcRecommended = shouldFallback
                 )
             }
         })
@@ -79,10 +101,25 @@ class Media3ExoPlayerEngine(
 
     override suspend fun load(source: PlaybackSourceDescriptor) {
         withContext(Dispatchers.Main.immediate) {
+            currentHeaders = source.headers
+            externalSubtitleByLabel.clear()
+            selectedExternalUri = null
+            lastLoadedStartPositionMs = source.startPositionMs.coerceAtLeast(0L)
+            _snapshot.value = _snapshot.value.copy(
+                status = PlaybackStatus.PREPARING,
+                isBuffering = true,
+                errorMessage = null,
+                fallbackToLibVlcRecommended = false
+            )
+
             val uri = resolvePlayableUri(source.urlOrPath)
-            val subtitleConfigs = source.externalSubtitles.map { subPath ->
-                MediaItem.SubtitleConfiguration.Builder(resolvePlayableUri(subPath))
+            val subtitleConfigs = source.externalSubtitles.mapIndexed { idx, subPath ->
+                val normalizedUri = normalizeSubtitleUri(subPath)
+                val label = File(PlaybackUriClassifier.localFilePath(subPath) ?: subPath).name.ifEmpty { "外挂字幕 ${idx + 1}" }
+                externalSubtitleByLabel[label] = subPath
+                MediaItem.SubtitleConfiguration.Builder(normalizedUri)
                     .setMimeType(guessSubtitleMime(subPath))
+                    .setLabel(label)
                     .setLanguage("zh")
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     .build()
@@ -93,12 +130,7 @@ class Media3ExoPlayerEngine(
                 .setSubtitleConfigurations(subtitleConfigs)
                 .build()
 
-            exoPlayer.setMediaItem(mediaItem)
-            exoPlayer.prepare()
-            if (source.startPositionMs > 0) {
-                exoPlayer.seekTo(source.startPositionMs)
-            }
-            exoPlayer.playWhenReady = true
+            applyMediaItem(mediaItem, startPosMs = lastLoadedStartPositionMs, playWhenReady = true)
             startTicker()
             refreshSnapshot()
         }
@@ -106,6 +138,9 @@ class Media3ExoPlayerEngine(
 
     override suspend fun play() {
         withContext(Dispatchers.Main.immediate) {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0L)
+            }
             exoPlayer.play()
             refreshSnapshot()
         }
@@ -133,6 +168,14 @@ class Media3ExoPlayerEngine(
         }
     }
 
+    override suspend fun setVolume(volume: Int) {
+        withContext(Dispatchers.Main.immediate) {
+            val clamped = volume.coerceIn(0, 100)
+            exoPlayer.volume = clamped / 100f
+            _snapshot.value = _snapshot.value.copy(volume = clamped)
+        }
+    }
+
     override suspend fun selectAudioTrack(trackId: String) {
         withContext(Dispatchers.Main.immediate) {
             val parts = trackId.split(":")
@@ -150,7 +193,8 @@ class Media3ExoPlayerEngine(
     override suspend fun selectSubtitleTrack(trackId: String?) {
         withContext(Dispatchers.Main.immediate) {
             val builder = exoPlayer.trackSelectionParameters.buildUpon()
-            if (trackId == null) {
+            if (trackId == null || trackId == "-1") {
+                selectedExternalUri = null
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             } else {
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -158,7 +202,10 @@ class Media3ExoPlayerEngine(
                 val groupIdx = parts.getOrNull(0)?.toIntOrNull()
                 val trackIdx = parts.getOrNull(1)?.toIntOrNull()
                 if (groupIdx != null && trackIdx != null) {
-                    exoPlayer.currentTracks.groups.getOrNull(groupIdx)?.let { group ->
+                    val group = exoPlayer.currentTracks.groups.getOrNull(groupIdx)
+                    if (group != null) {
+                        val fmt = group.getTrackFormat(trackIdx)
+                        selectedExternalUri = fmt.label?.let { externalSubtitleByLabel[it] }
                         builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
                     }
                 }
@@ -171,20 +218,42 @@ class Media3ExoPlayerEngine(
     override suspend fun addExternalSubtitle(pathOrUrl: String, label: String) {
         withContext(Dispatchers.Main.immediate) {
             val currentItem = exoPlayer.currentMediaItem ?: return@withContext
-            val pos = exoPlayer.currentPosition
-            val wasPlaying = exoPlayer.isPlaying
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady
+            val normalizedUri = normalizeSubtitleUri(pathOrUrl)
+            externalSubtitleByLabel[label] = pathOrUrl
+            selectedExternalUri = pathOrUrl
+
             val existing = currentItem.localConfiguration?.subtitleConfigurations.orEmpty()
-            val added = MediaItem.SubtitleConfiguration.Builder(resolvePlayableUri(pathOrUrl))
+                .filterNot { it.label == label }
+            val added = MediaItem.SubtitleConfiguration.Builder(normalizedUri)
                 .setMimeType(guessSubtitleMime(pathOrUrl))
                 .setLabel(label)
+                .setLanguage("zh")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             val updated = currentItem.buildUpon()
                 .setSubtitleConfigurations(existing + added)
                 .build()
-            exoPlayer.setMediaItem(updated, pos)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = wasPlaying
+            val params = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+            exoPlayer.trackSelectionParameters = params
+            applyMediaItem(updated, startPosMs = pos, playWhenReady = wasPlaying)
+        }
+    }
+
+    override suspend fun stop() {
+        withContext(Dispatchers.Main.immediate) {
+            tickerJob?.cancel()
+            tickerJob = null
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _snapshot.value = _snapshot.value.copy(
+                status = PlaybackStatus.IDLE,
+                isBuffering = false
+            )
         }
     }
 
@@ -192,8 +261,48 @@ class Media3ExoPlayerEngine(
         withContext(Dispatchers.Main.immediate) {
             tickerJob?.cancel()
             tickerJob = null
+            subtitleNormalizer.cleanup()
             exoPlayer.release()
         }
+    }
+
+    private fun applyMediaItem(mediaItem: MediaItem, startPosMs: Long, playWhenReady: Boolean) {
+        if (currentHeaders.isNotEmpty()) {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(currentHeaders)
+            val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
+            val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+            if (startPosMs > 0L) {
+                exoPlayer.setMediaSource(mediaSource, startPosMs)
+            } else {
+                exoPlayer.setMediaSource(mediaSource)
+            }
+        } else {
+            if (startPosMs > 0L) {
+                exoPlayer.setMediaItem(mediaItem, startPosMs)
+            } else {
+                exoPlayer.setMediaItem(mediaItem)
+            }
+        }
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = playWhenReady
+    }
+
+    private fun normalizeSubtitleUri(pathOrUrl: String): Uri {
+        val lower = pathOrUrl.lowercase(Locale.ROOT)
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("content://")) {
+            return Uri.parse(pathOrUrl)
+        }
+        val localPath = PlaybackUriClassifier.localFilePath(pathOrUrl)
+        if (localPath != null) {
+            val file = File(localPath)
+            if (file.isFile) {
+                val normalized = runCatching { subtitleNormalizer.normalizedCopy(file) }.getOrNull()
+                if (normalized != null) return Uri.fromFile(normalized)
+            }
+        }
+        return resolvePlayableUri(pathOrUrl)
     }
 
     private fun startTicker() {
@@ -201,33 +310,43 @@ class Media3ExoPlayerEngine(
         tickerJob = scope.launch {
             while (isActive) {
                 refreshSnapshot()
-                delay(500L)
+                delay(250L)
             }
         }
     }
 
     private fun refreshSnapshot(stateOverride: Int? = null) {
         val state = stateOverride ?: exoPlayer.playbackState
+        val currentError = _snapshot.value.errorMessage
         val status = when {
             state == Player.STATE_ENDED -> PlaybackStatus.ENDED
             state == Player.STATE_BUFFERING -> PlaybackStatus.BUFFERING
             exoPlayer.isPlaying -> PlaybackStatus.PLAYING
             state == Player.STATE_READY -> PlaybackStatus.PAUSED
+            currentError != null -> PlaybackStatus.ERROR
             else -> PlaybackStatus.PREPARING
         }
 
         val audioTracks = mutableListOf<MediaTrackInfo>()
         val subtitleTracks = mutableListOf<MediaTrackInfo>()
+        var activeExternalUri: String? = null
         exoPlayer.currentTracks.groups.forEachIndexed { gIdx, group ->
             for (tIdx in 0 until group.length) {
                 val format = group.getTrackFormat(tIdx)
                 val id = "$gIdx:$tIdx"
+                val label = format.label
+                val matchedExtUri = label?.let { externalSubtitleByLabel[it] }
+                val isSelected = group.isTrackSelected(tIdx)
+                if (isSelected && matchedExtUri != null) {
+                    activeExternalUri = matchedExtUri
+                }
                 val info = MediaTrackInfo(
                     id = id,
-                    title = format.label ?: format.language ?: "轨道 ${tIdx + 1}",
+                    title = label ?: format.language ?: "轨道 ${tIdx + 1}",
                     language = format.language ?: "und",
                     codec = format.codecs.orEmpty(),
-                    selected = group.isTrackSelected(tIdx)
+                    selected = isSelected,
+                    isExternal = matchedExtUri != null
                 )
                 when (group.type) {
                     C.TRACK_TYPE_AUDIO -> audioTracks += info
@@ -236,25 +355,102 @@ class Media3ExoPlayerEngine(
             }
         }
 
+        val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val bufMs = exoPlayer.bufferedPosition.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: posMs
+
         _snapshot.value = _snapshot.value.copy(
             status = status,
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-            durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            positionMs = posMs,
+            durationMs = durationMs,
+            bufferMs = bufMs,
             isBuffering = state == Player.STATE_BUFFERING,
+            errorMessage = if (exoPlayer.isPlaying) null else currentError,
+            fallbackToLibVlcRecommended = if (exoPlayer.isPlaying) false else _snapshot.value.fallbackToLibVlcRecommended,
             audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks
+            subtitleTracks = subtitleTracks,
+            selectedExternalSubtitleUri = activeExternalUri ?: selectedExternalUri,
+            volume = (exoPlayer.volume * 100f).roundToInt().coerceIn(0, 100)
         )
     }
 
-    private fun guessSubtitleMime(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
-        "ass", "ssa" -> "text/x-ssa"
-        "vtt" -> "text/vtt"
-        else -> "application/x-subrip"
+    private fun guessSubtitleMime(path: String): String =
+        when (path.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "ass", "ssa" -> "text/x-ssa"
+            "vtt" -> "text/vtt"
+            else -> "application/x-subrip"
+        }
+}
+
+/**
+ * 已退役 libVLC 播放器实例延迟回收池：
+ * 先摘掉监听与视图、发出 stop，等后台线程停稳（≥ 3 秒且进入 Stopped/Ended/Error）后再调用 `release()`，
+ * 避免换片或快速退出时触发 `libvlc_event_send` 空指针崩溃或主线程死锁。
+ */
+private object VlcPlayerRetirementPool {
+    private data class Entry(
+        val player: VlcMediaPlayer,
+        val retiredAtMs: Long
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val entries = mutableListOf<Entry>()
+    private var sweepJob: Job? = null
+
+    fun retire(player: VlcMediaPlayer) {
+        runCatching { player.setEventListener(null) }
+        runCatching { player.detachViews() }
+        // 在后台线程发出 stop()，避免极端网络卡死阻塞主线程。
+        scope.launch(Dispatchers.IO) {
+            runCatching { player.stop() }
+        }
+        entries += Entry(player = player, retiredAtMs = System.currentTimeMillis())
+        scheduleSweep()
+    }
+
+    private fun scheduleSweep() {
+        if (sweepJob?.isActive == true) return
+        sweepJob = scope.launch {
+            while (entries.isNotEmpty()) {
+                delay(1_000L)
+                sweep()
+            }
+            sweepJob = null
+        }
+    }
+
+    private fun sweep() {
+        val now = System.currentTimeMillis()
+        val iterator = entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.player.isReleased) {
+                iterator.remove()
+                continue
+            }
+            val age = now - entry.retiredAtMs
+            val st = runCatching { entry.player.playerState }.getOrDefault(IMedia.State.Stopped)
+            val settled = st == IMedia.State.Stopped || st == IMedia.State.Ended ||
+                st == IMedia.State.Error || st == IMedia.State.NothingSpecial
+            if (age >= 3_000L && settled) {
+                val p = entry.player
+                iterator.remove()
+                scope.launch(Dispatchers.IO) {
+                    runCatching { p.release() }
+                }
+            }
+        }
     }
 }
 
 /**
- * 原生 VideoLAN LibVLC 引擎实现（备用全格式引擎：支持 MKV/ASS 特效字幕/ISO/杜比直出）。
+ * 原生 VideoLAN LibVLC 引擎实现（全格式兼容引擎：MKV / ASS 特效字幕 / ISO / 杜比音轨）。
+ *
+ * 与 Swift `VLCKitPlaybackEngine` 对齐修复 3 项播放器内核缺陷：
+ * 1. 每次切集/重开使用新的 `VlcMediaPlayer`，旧实例交由 [VlcPlayerRetirementPool] 异步停稳释放；
+ * 2. 关闭自动加载同目录字幕与播完停留在最后一帧（`--no-sub-autodetect-file` + `--no-play-and-pause`），
+ *    本地外挂字幕挂载前由 [SubtitleFileNormalizer] 转为 UTF-8 副本；
+ * 3. `Authorization: Basic` 请求头改写进 URL userinfo 传递给 libVLC HTTP 模块。
  */
 class LibVlcPlaybackEngine(
     context: Context
@@ -267,116 +463,228 @@ class LibVlcPlaybackEngine(
     override val snapshotFlow: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
     override val events: Flow<PlaybackSnapshot> = snapshotFlow
 
-    private val libVlc: LibVLC = LibVLC(appContext, arrayListOf("--no-drop-late-frames", "--no-skip-frames"))
-    val mediaPlayer: VlcMediaPlayer = VlcMediaPlayer(libVlc)
+    // 与 Flutter 移动端 VlcPlayerOptions 一致的 libVLC 启动参数，同时显式关掉 play-and-pause 与自动字幕加载。
+    private val libVlc: LibVLC = LibVLC(
+        appContext,
+        arrayListOf(
+            "--network-caching=12000",
+            "--file-caching=8000",
+            "--clock-jitter=0",
+            "--http-reconnect",
+            "--no-sub-autodetect-file",
+            "--subsdec-encoding=UTF-8",
+            "--subsdec-autodetect-utf8",
+            "--no-play-and-pause",
+            "--drop-late-frames",
+            "--skip-frames",
+            "--no-video-title-show",
+            "--no-osd",
+            "--no-stats"
+        )
+    )
+
+    private var activePlayer: VlcMediaPlayer? = null
     private var attachedLayout: VLCVideoLayout? = null
     private var tickerJob: Job? = null
+    private val subtitleNormalizer = SubtitleFileNormalizer(File(appContext.cacheDir, "vlc_subtitles"))
 
-    init {
-        mediaPlayer.setEventListener { event ->
-            when (event.type) {
-                VlcMediaPlayer.Event.Opening ->
-                    _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.PREPARING, isBuffering = true)
-                VlcMediaPlayer.Event.Buffering ->
-                    _snapshot.value = _snapshot.value.copy(
-                        isBuffering = event.buffering < 100f
-                    )
-                VlcMediaPlayer.Event.Playing ->
-                    syncTracksAndState(PlaybackStatus.PLAYING)
-                VlcMediaPlayer.Event.Paused ->
-                    syncTracksAndState(PlaybackStatus.PAUSED)
-                VlcMediaPlayer.Event.EndReached ->
-                    _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.ENDED, isBuffering = false)
-                VlcMediaPlayer.Event.EncounteredError ->
-                    _snapshot.value = _snapshot.value.copy(
-                        status = PlaybackStatus.ERROR,
-                        errorMessage = "LibVLC 播放出现解码错误"
-                    )
-            }
-        }
+    private var currentSource: PlaybackSourceDescriptor? = null
+    private var isNetworkMedia = false
+    private var pendingStartMs = 0L
+    private var didApplyStartPosition = true
+    private var hasStartedPlayback = false
+    private var hasEnded = false
+    private var sawError = false
+    private var userPaused = false
+    private var isOpening = false
+    private var isVlcBuffering = false
+    private var lastAdvancePosition = -1L
+    private var lastAdvanceAtMs = 0L
+    private var stallRecoveries = 0
+    private var customError: String? = null
+    private var trackSignature = ""
+
+    private val externalTrackIdByUri = LinkedHashMap<String, Int>()
+    private var awaitingSlave: AwaitingSlave? = null
+    private var queuedExternalUri: String? = null
+
+    private var intendedAudioId: String? = null
+    private var intendedSubtitle: SubtitleIntent? = null
+    private var needsSelectionRestore = false
+
+    private data class AwaitingSlave(val uri: String, val knownIds: Set<Int>, val deadlineMs: Long)
+
+    private sealed interface SubtitleIntent {
+        data object Off : SubtitleIntent
+        data class Embedded(val id: String) : SubtitleIntent
+        data class External(val uri: String) : SubtitleIntent
     }
 
     fun attachVideoLayout(layout: VLCVideoLayout) {
         if (attachedLayout === layout) return
+        attachedLayout?.let { runCatching { activePlayer?.detachViews() } }
         attachedLayout = layout
-        mediaPlayer.attachViews(layout, null, true, false)
+        activePlayer?.let { player ->
+            runCatching { player.attachViews(layout, null, true, false) }
+        }
     }
 
     fun detachVideoLayout() {
         if (attachedLayout != null) {
-            runCatching { mediaPlayer.detachViews() }
+            runCatching { activePlayer?.detachViews() }
             attachedLayout = null
         }
     }
 
     override suspend fun load(source: PlaybackSourceDescriptor) {
         withContext(Dispatchers.Main.immediate) {
-            val uri = resolvePlayableUri(source.urlOrPath)
-            val media = VlcMedia(libVlc, uri)
-            mediaPlayer.media = media
-            media.release()
+            retireCurrentPlayer()
+            resetForNewMedia(source.startPositionMs)
+            currentSource = source
+            intendedAudioId = null
+            intendedSubtitle = null
+            needsSelectionRestore = false
+            stallRecoveries = 0
 
-            source.externalSubtitles.forEach { sub ->
-                runCatching {
-                    mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, resolvePlayableUri(sub), true)
-                }
+            prepare(source, source.startPositionMs)
+            // 如果起播时带了 externalSubtitles 列表（旧接口），队列第一条或按偏好由上层再挂载
+            source.externalSubtitles.firstOrNull()?.let { firstSub ->
+                queuedExternalUri = firstSub
+                intendedSubtitle = SubtitleIntent.External(firstSub)
             }
-            mediaPlayer.play()
-            if (source.startPositionMs > 0L) {
-                mediaPlayer.time = source.startPositionMs
+            activePlayer?.let { player ->
+                player.play()
+                player.rate = _snapshot.value.playbackSpeed
             }
-            startTicker()
         }
     }
 
     override suspend fun play() {
         withContext(Dispatchers.Main.immediate) {
-            mediaPlayer.play()
-            syncTracksAndState(PlaybackStatus.PLAYING)
+            if (_snapshot.value.errorMessage != null) return@withContext
+            userPaused = false
+            if (hasEnded) {
+                restart(atMs = 0L, autoPlay = true)
+                return@withContext
+            }
+            val player = activePlayer ?: return@withContext
+            if (!player.hasMedia()) return@withContext
+            player.play()
+            player.rate = _snapshot.value.playbackSpeed
+            noteProgress(_snapshot.value.positionMs)
+            refreshStatus()
         }
     }
 
     override suspend fun pause() {
         withContext(Dispatchers.Main.immediate) {
-            mediaPlayer.pause()
-            syncTracksAndState(PlaybackStatus.PAUSED)
+            val player = activePlayer ?: return@withContext
+            if (!player.hasMedia() || hasEnded) return@withContext
+            userPaused = true
+            val st = player.playerState
+            if (player.isPlaying || st == IMedia.State.Opening || st == IMedia.State.NothingSpecial) {
+                player.pause()
+            }
+            _snapshot.value = _snapshot.value.copy(
+                status = PlaybackStatus.PAUSED,
+                isBuffering = false
+            )
         }
     }
 
     override suspend fun seekTo(positionMs: Long) {
+        val target = positionMs.coerceAtLeast(0L)
         withContext(Dispatchers.Main.immediate) {
-            mediaPlayer.time = positionMs.coerceAtLeast(0L)
-            syncTracksAndState(_snapshot.value.status)
+            if (hasEnded) {
+                restart(atMs = target, autoPlay = true)
+                return@withContext
+            }
+            val player = activePlayer ?: return@withContext
+            if (!player.hasMedia()) return@withContext
+            didApplyStartPosition = true
+            player.time = target
+            noteProgress(target)
+            _snapshot.value = _snapshot.value.copy(positionMs = target)
+            refreshStatus()
         }
     }
 
     override suspend fun setSpeed(speed: Float) {
         withContext(Dispatchers.Main.immediate) {
             val clamped = speed.coerceIn(0.25f, 4.0f)
-            mediaPlayer.rate = clamped
+            activePlayer?.rate = clamped
             _snapshot.value = _snapshot.value.copy(playbackSpeed = clamped)
+        }
+    }
+
+    override suspend fun setVolume(volume: Int) {
+        withContext(Dispatchers.Main.immediate) {
+            val clamped = volume.coerceIn(0, 100)
+            activePlayer?.volume = clamped
+            _snapshot.value = _snapshot.value.copy(volume = clamped)
         }
     }
 
     override suspend fun selectAudioTrack(trackId: String) {
         withContext(Dispatchers.Main.immediate) {
-            trackId.toIntOrNull()?.let { mediaPlayer.setAudioTrack(it) }
-            syncTracksAndState(_snapshot.value.status)
+            val id = trackId.toIntOrNull() ?: return@withContext
+            intendedAudioId = trackId
+            activePlayer?.setAudioTrack(id)
+            refreshStatus()
         }
     }
 
     override suspend fun selectSubtitleTrack(trackId: String?) {
         withContext(Dispatchers.Main.immediate) {
+            queuedExternalUri = null
+            awaitingSlave = null
+            val player = activePlayer ?: return@withContext
             val id = trackId?.toIntOrNull() ?: -1
-            mediaPlayer.setSpuTrack(id)
-            syncTracksAndState(_snapshot.value.status)
+            intendedSubtitle = if (id < 0) SubtitleIntent.Off else SubtitleIntent.Embedded(id.toString())
+            player.setSpuTrack(id)
+            if (id < 0) {
+                _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = null)
+            } else {
+                _snapshot.value = _snapshot.value.copy(
+                    selectedExternalSubtitleUri = externalTrackIdByUri.entries.firstOrNull { it.value == id }?.key
+                )
+            }
+            refreshStatus()
         }
     }
 
     override suspend fun addExternalSubtitle(pathOrUrl: String, label: String) {
         withContext(Dispatchers.Main.immediate) {
-            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, resolvePlayableUri(pathOrUrl), true)
-            syncTracksAndState(_snapshot.value.status)
+            val player = activePlayer ?: return@withContext
+            if (!player.hasMedia()) return@withContext
+            intendedSubtitle = SubtitleIntent.External(pathOrUrl)
+            val knownId = externalTrackIdByUri[pathOrUrl]
+            if (knownId != null) {
+                queuedExternalUri = null
+                awaitingSlave = null
+                player.setSpuTrack(knownId)
+                _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = pathOrUrl)
+                refreshStatus()
+                return@withContext
+            }
+            _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = pathOrUrl)
+            if (!hasStartedPlayback) {
+                queuedExternalUri = pathOrUrl
+                return@withContext
+            }
+            attachSlave(pathOrUrl, player)
+        }
+    }
+
+    override suspend fun stop() {
+        withContext(Dispatchers.Main.immediate) {
+            tickerJob?.cancel()
+            tickerJob = null
+            retireCurrentPlayer()
+            _snapshot.value = _snapshot.value.copy(
+                status = PlaybackStatus.IDLE,
+                isBuffering = false
+            )
         }
     }
 
@@ -385,56 +693,393 @@ class LibVlcPlaybackEngine(
             tickerJob?.cancel()
             tickerJob = null
             detachVideoLayout()
-            runCatching { mediaPlayer.stop() }
-            runCatching { mediaPlayer.release() }
-            runCatching { libVlc.release() }
+            retireCurrentPlayer()
+            currentSource = null
+            subtitleNormalizer.cleanup()
         }
+    }
+
+    private fun resetForNewMedia(startPositionMs: Long) {
+        pendingStartMs = max(0L, startPositionMs)
+        didApplyStartPosition = startPositionMs <= 0L
+        hasStartedPlayback = false
+        hasEnded = false
+        sawError = false
+        customError = null
+        userPaused = false
+        isOpening = true
+        isVlcBuffering = true
+        lastAdvancePosition = -1L
+        lastAdvanceAtMs = System.currentTimeMillis()
+        isNetworkMedia = false
+        trackSignature = ""
+        externalTrackIdByUri.clear()
+        awaitingSlave = null
+        queuedExternalUri = null
+        _snapshot.value = PlaybackSnapshot(
+            engine = kind,
+            status = PlaybackStatus.PREPARING,
+            positionMs = max(0L, startPositionMs),
+            durationMs = 0L,
+            playbackSpeed = _snapshot.value.playbackSpeed,
+            isBuffering = true,
+            volume = _snapshot.value.volume
+        )
+    }
+
+    private fun prepare(source: PlaybackSourceDescriptor, startPositionMs: Long) {
+        val rawUri = source.urlOrPath.trim()
+        if (rawUri.isEmpty()) {
+            fail("媒体地址无效")
+            return
+        }
+        val localPath = PlaybackUriClassifier.localFilePath(rawUri)
+        if (localPath != null && !File(localPath).exists()) {
+            fail("找不到媒体文件，可能已被移动或删除：$localPath")
+            return
+        }
+        val authUri = PlaybackUrlBuilder.embeddingBasicCredentials(rawUri, source.headers)
+        val uri = resolvePlayableUri(authUri)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        isNetworkMedia = scheme == "http" || scheme == "https" || scheme == "rtsp" || scheme == "smb"
+
+        val media = VlcMedia(libVlc, uri).apply {
+            setHWDecoderEnabled(true, false)
+            addOption(":no-sub-autodetect-file")
+            addOption(":no-play-and-pause")
+            addOption(":subsdec-encoding=UTF-8")
+            addOption(":network-caching=12000")
+            addOption(":file-caching=8000")
+            source.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value?.let { ua ->
+                addOption(":http-user-agent=$ua")
+            }
+            if (startPositionMs > 0L) {
+                addOption(":start-time=${startPositionMs / 1000.0}")
+            }
+        }
+
+        val player = makeFreshPlayer()
+        player.media = media
+        media.release()
+        player.volume = _snapshot.value.volume
+        startTicker()
+    }
+
+    private fun makeFreshPlayer(): VlcMediaPlayer {
+        retireCurrentPlayer()
+        val created = VlcMediaPlayer(libVlc)
+        created.setEventListener { event ->
+            scope.launch {
+                if (activePlayer !== created) return@launch
+                when (event.type) {
+                    VlcMediaPlayer.Event.Opening -> {
+                        isOpening = true
+                        isVlcBuffering = true
+                    }
+                    VlcMediaPlayer.Event.Buffering -> {
+                        isVlcBuffering = event.buffering < 100f
+                        if (hasStartedPlayback) return@launch
+                    }
+                    VlcMediaPlayer.Event.Playing -> {
+                        isOpening = false
+                        isVlcBuffering = false
+                    }
+                    VlcMediaPlayer.Event.EndReached -> noteEnded(created)
+                    VlcMediaPlayer.Event.EncounteredError -> sawError = true
+                    else -> return@launch
+                }
+                refreshStatus()
+            }
+        }
+        attachedLayout?.let { layout ->
+            runCatching { created.attachViews(layout, null, true, false) }
+        }
+        activePlayer = created
+        return created
+    }
+
+    private fun retireCurrentPlayer() {
+        val old = activePlayer ?: return
+        activePlayer = null
+        VlcPlayerRetirementPool.retire(old)
+    }
+
+    private fun restart(atMs: Long, autoPlay: Boolean) {
+        val source = currentSource ?: return
+        val prev = _snapshot.value
+        val keepDuration = prev.durationMs
+        val keepAudioTracks = prev.audioTracks
+        val keepSubTracks = prev.subtitleTracks.filterNot { it.isExternal }
+        val keepSelectedAudio = prev.selectedAudioId
+        val keepSelectedSub = prev.selectedSubtitleId
+
+        tickerJob?.cancel()
+        tickerJob = null
+        resetForNewMedia(atMs)
+        _snapshot.value = _snapshot.value.copy(
+            durationMs = keepDuration,
+            audioTracks = keepAudioTracks,
+            subtitleTracks = keepSubTracks.map { it.copy(selected = it.id == keepSelectedSub) }
+        )
+        needsSelectionRestore = true
+        when (val intent = intendedSubtitle) {
+            is SubtitleIntent.External -> {
+                queuedExternalUri = intent.uri
+                _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = intent.uri)
+            }
+            else -> Unit
+        }
+        if (keepSelectedAudio != null && intendedAudioId == null) {
+            intendedAudioId = keepSelectedAudio
+        }
+
+        prepare(source, atMs)
+        if (autoPlay && _snapshot.value.errorMessage == null) {
+            activePlayer?.let { player ->
+                player.play()
+                player.rate = _snapshot.value.playbackSpeed
+            }
+        }
+    }
+
+    private fun attachSlave(uri: String, player: VlcMediaPlayer) {
+        val slaveUri = resolveSlaveUri(uri) ?: return
+        val known = player.spuTracks?.map { it.id }?.toSet() ?: emptySet()
+        runCatching {
+            player.addSlave(IMedia.Slave.Type.Subtitle, slaveUri, true)
+        }
+        awaitingSlave = AwaitingSlave(uri, known, System.currentTimeMillis() + 6_000L)
+        queuedExternalUri = null
+    }
+
+    private fun resolveSlaveUri(uri: String): Uri? {
+        val lower = uri.lowercase(Locale.ROOT)
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("content://")) {
+            return Uri.parse(uri)
+        }
+        val path = PlaybackUriClassifier.localFilePath(uri) ?: return null
+        val file = File(path)
+        if (!file.isFile) return Uri.fromFile(file)
+        val normalized = runCatching { subtitleNormalizer.normalizedCopy(file) }.getOrNull() ?: file
+        return Uri.fromFile(normalized)
     }
 
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
-                val status = if (mediaPlayer.isPlaying) PlaybackStatus.PLAYING else _snapshot.value.status
-                syncTracksAndState(status)
-                delay(500L)
+                refreshStatus()
+                delay(250L)
             }
         }
     }
 
-    private fun syncTracksAndState(status: PlaybackStatus) {
-        val currentAudio = mediaPlayer.audioTrack
-        val currentSub = mediaPlayer.spuTrack
+    private fun refreshStatus() {
+        val player = activePlayer ?: return
+        if (!player.hasMedia()) return
+        val vlcState = player.playerState
+        val playing = player.isPlaying
+        val position = player.time.coerceAtLeast(0L)
+        val duration = player.length.coerceAtLeast(0L)
+        val current = _snapshot.value
 
-        val audioList = mediaPlayer.audioTracks?.map { t ->
+        var nextDuration = if (duration > 0L) duration else current.durationMs
+        var nextPosition = if (position > 0L || (playing && didApplyStartPosition)) position else current.positionMs
+        var nextPlaying = playing
+        var nextError: String? = current.errorMessage
+
+        if (playing) {
+            isOpening = false
+            if (!hasStartedPlayback) {
+                hasStartedPlayback = true
+                noteProgress(position)
+                restoreSelections(player)
+                queuedExternalUri?.let { attachSlave(it, player) }
+            }
+            nextError = null
+            applyStartPositionIfNeeded(player, position)
+        }
+
+        if (vlcState == IMedia.State.Ended) noteEnded(player)
+        if (vlcState == IMedia.State.Error) sawError = true
+
+        // 卡顿检测：VLC 播放中重缓冲时仍可能报告 playing，用位置停滞判定。
+        var stalled = false
+        val nowMs = System.currentTimeMillis()
+        if (playing && !userPaused) {
+            if (position != lastAdvancePosition) {
+                noteProgress(position)
+            } else {
+                val stalledFor = nowMs - lastAdvanceAtMs
+                if (stalledFor > 1_500L) {
+                    stalled = true
+                    if (nextDuration > 0L && position >= nextDuration - 2_000L) {
+                        if (stalledFor > 4_000L) hasEnded = true
+                    } else if (stalledFor > 20_000L && stallRecoveries < 2) {
+                        stallRecoveries += 1
+                        restart(atMs = max(position, current.positionMs), autoPlay = true)
+                        return
+                    } else if (stalledFor > 50_000L) {
+                        customError = "播放长时间没有进展，请检查网络或片源后重试"
+                        sawError = true
+                    }
+                }
+            }
+        }
+
+        val buffering = !userPaused && !hasEnded &&
+            (isOpening || vlcState == IMedia.State.Opening || (isVlcBuffering && !playing) || stalled)
+        val bufferMs = if (isNetworkMedia) nextPosition else nextDuration
+
+        if (hasEnded) {
+            nextPlaying = false
+            if (nextDuration > 0L) nextPosition = nextDuration
+        }
+        if (sawError && nextError == null) {
+            nextError = customError ?: "VLC 无法解码或读取当前媒体"
+            nextPlaying = false
+        }
+
+        val status = when {
+            sawError -> PlaybackStatus.ERROR
+            hasEnded -> PlaybackStatus.ENDED
+            nextPlaying -> PlaybackStatus.PLAYING
+            buffering -> PlaybackStatus.BUFFERING
+            userPaused || vlcState == IMedia.State.Paused -> PlaybackStatus.PAUSED
+            else -> PlaybackStatus.PREPARING
+        }
+
+        val (audios, subs, extUri) = extractTracks(player, current)
+        _snapshot.value = current.copy(
+            status = status,
+            positionMs = nextPosition,
+            durationMs = nextDuration,
+            bufferMs = bufferMs,
+            isBuffering = if (hasEnded || sawError) false else buffering,
+            errorMessage = nextError,
+            audioTracks = audios,
+            subtitleTracks = subs,
+            selectedExternalSubtitleUri = extUri
+        )
+    }
+
+    private fun extractTracks(
+        player: VlcMediaPlayer,
+        current: PlaybackSnapshot
+    ): Triple<List<MediaTrackInfo>, List<MediaTrackInfo>, String?> {
+        val rawAudios = player.audioTracks?.toList().orEmpty()
+        val rawSubs = player.spuTracks?.toList().orEmpty()
+        val currentAudio = player.audioTrack
+        val currentSub = player.spuTrack
+
+        // 片尾拆除输入线程时轨道会先于 ended 被清空：保留最后一份，不让面板突然变空。
+        if (hasStartedPlayback && (current.audioTracks.isNotEmpty() || current.subtitleTracks.isNotEmpty()) &&
+            rawAudios.none { it.id >= 0 } && rawSubs.none { it.id >= 0 }
+        ) {
+            return Triple(current.audioTracks, current.subtitleTracks, current.selectedExternalSubtitleUri)
+        }
+
+        val subIds = rawSubs.map { it.id }
+        awaitingSlave?.let { waiting ->
+            val fresh = subIds.firstOrNull { it >= 0 && it !in waiting.knownIds }
+            if (fresh != null) {
+                externalTrackIdByUri[waiting.uri] = fresh
+                awaitingSlave = null
+                if (currentSub != fresh) player.setSpuTrack(fresh)
+            } else if (System.currentTimeMillis() > waiting.deadlineMs) {
+                awaitingSlave = null
+            }
+        }
+
+        val effectiveSub = player.spuTrack
+        val extIds = externalTrackIdByUri.values.toSet()
+        val audios = rawAudios.filter { it.id >= 0 }.map { t ->
             MediaTrackInfo(
                 id = t.id.toString(),
                 title = t.name ?: "音轨 ${t.id}",
+                language = extractLanguage(t.name) ?: "und",
                 selected = t.id == currentAudio
             )
-        } ?: emptyList()
-
-        val subList = mediaPlayer.spuTracks?.filter { it.id >= 0 }?.map { t ->
+        }
+        val subs = rawSubs.filter { it.id >= 0 }.map { t ->
             MediaTrackInfo(
                 id = t.id.toString(),
                 title = t.name ?: "字幕 ${t.id}",
-                selected = t.id == currentSub
+                language = extractLanguage(t.name) ?: "und",
+                selected = t.id == effectiveSub,
+                isExternal = t.id in extIds
             )
-        } ?: emptyList()
+        }
+        val selectedExt = when {
+            awaitingSlave != null -> awaitingSlave?.uri
+            queuedExternalUri != null -> queuedExternalUri
+            effectiveSub >= 0 -> externalTrackIdByUri.entries.firstOrNull { it.value == effectiveSub }?.key
+            else -> null
+        }
+        return Triple(audios, subs, selectedExt)
+    }
 
+    private fun restoreSelections(player: VlcMediaPlayer) {
+        if (!needsSelectionRestore) return
+        needsSelectionRestore = false
+        intendedAudioId?.toIntOrNull()?.let { audioId ->
+            if (player.audioTracks?.any { it.id == audioId } == true) {
+                player.setAudioTrack(audioId)
+            }
+        }
+        when (val intent = intendedSubtitle) {
+            SubtitleIntent.Off -> player.setSpuTrack(-1)
+            is SubtitleIntent.Embedded -> intent.id.toIntOrNull()?.let { subId ->
+                if (player.spuTracks?.any { it.id == subId } == true) {
+                    player.setSpuTrack(subId)
+                }
+            }
+            is SubtitleIntent.External, null -> Unit
+        }
+    }
+
+    private fun noteEnded(player: VlcMediaPlayer) {
+        val length = player.length.coerceAtLeast(0L)
+        if (hasStartedPlayback && max(length, _snapshot.value.durationMs) > 0L) {
+            hasEnded = true
+        } else {
+            sawError = true
+        }
+    }
+
+    private fun noteProgress(position: Long) {
+        lastAdvancePosition = position
+        lastAdvanceAtMs = System.currentTimeMillis()
+    }
+
+    private fun applyStartPositionIfNeeded(player: VlcMediaPlayer, position: Long) {
+        if (didApplyStartPosition) return
+        didApplyStartPosition = true
+        if (pendingStartMs > 0L && player.isSeekable && abs(position - pendingStartMs) > 5_000L) {
+            player.time = pendingStartMs
+        }
+    }
+
+    private fun fail(message: String) {
+        sawError = true
+        customError = message
         _snapshot.value = _snapshot.value.copy(
-            status = status,
-            positionMs = mediaPlayer.time.coerceAtLeast(0L),
-            durationMs = mediaPlayer.length.coerceAtLeast(0L),
+            status = PlaybackStatus.ERROR,
             isBuffering = false,
-            audioTracks = audioList,
-            subtitleTracks = subList
+            errorMessage = message
         )
+    }
+
+    private fun extractLanguage(name: String?): String? {
+        if (name.isNullOrBlank()) return null
+        val match = Regex("""[\[(]([A-Za-z]{2,3})[\])]""").find(name)
+        return match?.groupValues?.getOrNull(1)
     }
 }
 
 /**
- * 双引擎Compose 视频视图渲染容器：根据当前激活的内核动态挂载 `PlayerView` 或 `VLCVideoLayout`。
+ * 双引擎 Compose 视频视图渲染容器：根据当前激活的内核动态挂载 `PlayerView` 或 `VLCVideoLayout`。
+ * 不截获触摸事件，所有点击/双击/拖动均交由上层 Compose 手势层处理。
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -449,6 +1094,9 @@ fun FilmlyVideoSurface(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        controllerAutoShow = false
+                        isClickable = false
+                        isFocusable = false
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -469,12 +1117,17 @@ fun FilmlyVideoSurface(
                 modifier = modifier,
                 factory = { ctx ->
                     VLCVideoLayout(ctx).apply {
+                        isClickable = false
+                        isFocusable = false
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         engine.attachVideoLayout(this)
                     }
+                },
+                update = { layout ->
+                    engine.attachVideoLayout(layout)
                 },
                 onRelease = {
                     engine.detachVideoLayout()
@@ -485,7 +1138,7 @@ fun FilmlyVideoSurface(
 }
 
 private fun resolvePlayableUri(pathOrUrl: String): Uri =
-    if (pathOrUrl.contains("://")) {
+    if (pathOrUrl.contains("://") || pathOrUrl.startsWith("content:")) {
         Uri.parse(pathOrUrl)
     } else {
         Uri.fromFile(File(pathOrUrl))

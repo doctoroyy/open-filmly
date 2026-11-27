@@ -111,7 +111,7 @@ public final class AgentLoopCoordinator: Sendable {
             if item.action == "rename_title", let after = item.afterValue, !after.isEmpty,
                var media = try await registry.mediaRepository.findById(mediaId) {
                 media.title = after
-                media.lastUpdated = FilmlyDateCoding.string(from: Date())
+                media.lastUpdated = FilmlyDateCoding.libraryString(from: Date())
                 try await registry.mediaRepository.upsertMedia(media)
                 applied += 1
             }

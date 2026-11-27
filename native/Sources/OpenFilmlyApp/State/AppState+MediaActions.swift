@@ -61,87 +61,36 @@ public extension AppState {
         return try await smbService.listDirectory(path: clean)
     }
 
-    /// 递归扫描 SMB 指定目录（最多 4 层）并将可播放视频写入本地媒体库。
+    /// 递归扫描 SMB 指定目录并将可播放视频写入本地媒体库，返回入库的视频文件数。
+    /// 入库规则与 Flutter `SmbLibraryImportService` 一致（实现见 Core 的 `LibraryImportServices.swift`）。
     func importSmbDirectory(source: ResourceSource, path: String) async -> Int {
-        guard let mediaRepo, let cfg = smbConfig(for: source) else { return 0 }
+        guard let cfg = smbConfig(for: source) else { return 0 }
         isBusy = true
         defer { isBusy = false }
 
         do {
-            try await smbService.connect(cfg)
-            var videoPaths: [String] = []
-            var queue: [(dir: String, depth: Int)] = [(SmbService.normalizePlayPath(path), 0)]
-            while !queue.isEmpty {
-                let current = queue.removeFirst()
-                let entries = try await smbService.listDirectory(path: current.dir)
-                for entry in entries {
-                    if entry.isDirectory {
-                        if current.depth < 3 && !TitleCleanup.isJunkOrSamplePath("\(entry.path)/dummy.mkv") {
-                            queue.append((entry.path, current.depth + 1))
-                        }
-                    } else if TitleCleanup.isImportableVideo(entry.path) {
-                        videoPaths.append(entry.path)
-                    }
-                }
-            }
-
-            var movies: [Media] = []
-            var tvShows: [String: Media] = [:]
-            var episodes: [Episode] = []
-            let cleanRoot = SmbService.normalizePlayPath(path)
-
-            for smbPath in videoPaths {
-                let parsed = TitleCleanup.parseLocalPath(smbPath, rootPrefix: cleanRoot, fullPathOverride: smbPath)
-                let (shareName, _) = SmbService.splitShareAndSubpath(smbPath, defaultShare: cfg.share)
-                let srcPayload: [String: Any] = [
-                    "kind": "smb",
-                    "host": cfg.host,
-                    "path": smbPath,
-                    "share": shareName,
-                    "domain": cfg.domain,
-                    "username": cfg.username,
-                ]
-                var patched = parsed.media
-                patched.path = "smb://\(cfg.host)\(smbPath)"
-                patched.fullPath = smbPath
-                patched.detailsJson = mergeSourceIntoDetailsJson(patched.detailsJson, sourceDict: srcPayload)
-
-                if patched.type == .tv {
-                    if tvShows[patched.id] == nil {
-                        var showCopy = patched
-                        showCopy.path = "tv:\(patched.id)"
-                        tvShows[patched.id] = showCopy
-                    }
-                    if var ep = parsed.episode {
-                        ep.path = "smb://\(cfg.host)\(smbPath)"
-                        ep.fullPath = smbPath
-                        episodes.append(ep)
-                    }
-                } else {
-                    movies.append(patched)
-                }
-            }
-
-            let allImported = movies + Array(tvShows.values)
-            if !allImported.isEmpty {
-                try await mediaRepo.upsertAllMedia(allImported)
-            }
-            if !episodes.isEmpty, let episodeRepo {
-                try await episodeRepo.upsertEpisodes(episodes)
-            }
+            // 入库路径一律写成 `/共享名/子路径`，连接时不设默认共享。
+            let (shareName, subpath) = SmbService.splitShareAndSubpath(path, defaultShare: cfg.share)
+            let rootPath = subpath.isEmpty ? "/\(shareName)" : "/\(shareName)/\(subpath)"
+            try await smbService.connect(
+                SmbConfig(host: cfg.host, port: cfg.port, username: cfg.username, password: cfg.password, domain: cfg.domain)
+            )
+            let result = try await sourcesImportSmbFolder(rootPath)
             if let configRepo {
+                let sourceId = source.id
                 _ = try? await configRepo.updateAppConfig { appCfg in
-                    if let idx = appCfg.resourceSources.firstIndex(where: { $0.id == source.id }),
-                       !appCfg.resourceSources[idx].importedPaths.contains(cleanRoot) {
-                        appCfg.resourceSources[idx].importedPaths.append(cleanRoot)
+                    if let idx = appCfg.resourceSources.firstIndex(where: { $0.id == sourceId }),
+                       !appCfg.resourceSources[idx].importedPaths.contains(rootPath) {
+                        appCfg.resourceSources[idx].importedPaths.append(rootPath)
                     }
                 }
             }
+            _ = try await sourcesEnrichMetadata(mediaIds: result.mediaIds)
             try await reloadAllData()
-            statusBanner = "SMB 导入完成：新增/更新 \(allImported.count) 部作品（\(episodes.count) 集）"
-            return allImported.count
+            statusBanner = "已导入 \(result.importedItems) 个媒体（电影 \(result.movieCount) / 剧集 \(result.tvCount)）"
+            return result.importedItems
         } catch {
-            statusBanner = "SMB 目录导入失败：\(error.localizedDescription)"
+            statusBanner = "导入失败：\(sourcesDescribe(error))"
             return 0
         }
     }
@@ -151,7 +100,8 @@ public extension AppState {
         let baseUrl = source.displayEndpoint
         let davCfg = WebDavConfig(baseUrl: baseUrl, username: source.username, password: source.password)
         let service = WebDavService(config: davCfg)
-        return try await service.listDirectory(path: path)
+        // `listDir` 返回相对根地址的路径，可直接用于继续浏览 / 入库（`listDirectory` 返回的是服务器绝对路径）。
+        return try await service.listDir(path)
     }
 
     /// 拉取 Emby / Jellyfin 影片目录。
@@ -215,7 +165,7 @@ public extension AppState {
                 details: mergedDetails,
                 fileHash: media.fileHash,
                 dateAdded: media.dateAdded,
-                lastUpdated: FilmlyDateCoding.string(from: Date()),
+                lastUpdated: FilmlyDateCoding.libraryString(from: Date()),
                 isFavorite: media.isFavorite
             )
             try await mediaRepo.upsertMedia(updated)
@@ -249,27 +199,7 @@ public extension AppState {
     /// 在文件浏览器中点击未入库视频文件时即时构造 SMB 播放条目并起播。
     func playRawSmbFile(source: ResourceSource, entry: SmbFileEntry) {
         guard let cfg = smbConfig(for: source) else { return }
-        let normPath = SmbService.normalizePlayPath(entry.path)
-        let detailsDict: [String: Any] = [
-            "source": [
-                "kind": "smb",
-                "host": cfg.host,
-                "path": normPath,
-                "share": entry.share.isEmpty ? cfg.share : entry.share,
-                "domain": cfg.domain,
-                "username": cfg.username,
-            ],
-        ]
-        let json = (try? String(data: JSONSerialization.data(withJSONObject: detailsDict), encoding: .utf8)) ?? "{}"
-        let transient = Media(
-            id: "smb:\(normPath)",
-            title: TitleCleanup.cleanTitle((entry.name as NSString).deletingPathExtension),
-            type: .movie,
-            path: "smb://\(cfg.host)\(normPath)",
-            fullPath: normPath,
-            detailsJson: json
-        )
-        openPlayer(media: transient)
+        sourcesPlaySmbFile(entry, config: cfg)
     }
 
     private func mergeSourceIntoDetailsJson(_ existingJson: String?, sourceDict: [String: Any]) -> String {

@@ -80,8 +80,13 @@ final class MediaPipelineTests: XCTestCase {
         let matchedDoc = Media(id: "d1", title: "Planet Earth", type: .tv, path: "/TV/pe", genres: ["Documentary"], tmdbId: 1044)
         XCTAssertEqual(LibraryShelfClassifier.classify(matchedDoc), .documentary)
 
-        let matchedConcert = Media(id: "c1", title: "Taylor Swift The Eras Tour Live", type: .movie, path: "/Movies/eras.mkv", genres: ["音乐"], tmdbId: 1160164)
+        // 与 Flutter `library_shelf.dart` 的 `_titleConcert`（演唱会|concert|live (in|at|tour)|巡演|live album）对齐。
+        let matchedConcert = Media(id: "c1", title: "Taylor Swift The Eras Tour Concert", type: .movie, path: "/Movies/eras.mkv", genres: ["音乐"], tmdbId: 1160164)
         XCTAssertEqual(LibraryShelfClassifier.classify(matchedConcert), .concert)
+
+        // 仅有「Tour Live」而不含上述关键词的音乐片，Flutter 规则下落入电影货架。
+        let musicFilmWithoutConcertKeyword = Media(id: "c2", title: "Taylor Swift The Eras Tour Live", type: .movie, path: "/Movies/eras.mkv", genres: ["音乐"], tmdbId: 1160164)
+        XCTAssertEqual(LibraryShelfClassifier.classify(musicFilmWithoutConcertKeyword), .movie)
 
         let matchedMovie = Media(id: "m1", title: "Dune Part Two", type: .movie, path: "/Movies/dune2.mkv", genres: ["Sci-Fi"], tmdbId: 693134)
         XCTAssertEqual(LibraryShelfClassifier.classify(matchedMovie), .movie)

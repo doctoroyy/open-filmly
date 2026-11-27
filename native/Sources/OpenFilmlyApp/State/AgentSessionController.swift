@@ -1,0 +1,682 @@
+import Foundation
+import OpenFilmlyCore
+import SwiftUI
+
+/// 流式进行中的一次工具调用（落库前的临时态）。
+struct AgentLiveToolTrace: Identifiable, Equatable {
+    var trace: AgentToolTrace
+    var displayName: String
+    var isRunning: Bool
+
+    var id: String { trace.id }
+}
+
+/// Filmly Agent 会话与流式运行控制器，逐条移植自 Flutter `AgentSessionNotifier`
+///（`lib/services/intelligence/agent_session_controller.dart`）。
+///
+/// 应用级单例（挂在 `AppState` 上）：离开再回到 Agent 页时保留当前会话与流式状态。
+@MainActor
+@Observable
+final class AgentSessionController {
+    // MARK: 状态快照（对应 Flutter `AgentSessionState`）
+
+    private(set) var conversationId: String?
+    private(set) var conversations: [AgentConversation] = []
+    private(set) var messages: [AgentConversationMessage] = []
+    private(set) var isRunning = false
+    private(set) var liveToolTraces: [AgentLiveToolTrace] = []
+    private(set) var liveText = ""
+    private(set) var livePlan: AgentPlan?
+    private(set) var liveResultItems: [AgentResultItem] = []
+    private(set) var errorMessage: String?
+    private(set) var errorKind: AgentErrorKind?
+    private(set) var isErrorMissingKey = false
+    private(set) var liveThinkingText: String?
+    /// 当前会话关联的审批计划最新执行态（按 `planId` 索引）。
+    private(set) var planRuns: [String: AgentPlanRun] = [:]
+    /// 正在审批/取消中的计划 ID 集合，用于按钮防连点。
+    private(set) var busyPlanIds: Set<String> = []
+
+    @ObservationIgnored private unowned let appState: AppState
+    @ObservationIgnored private var cancelToken: AgentCancellationToken?
+    @ObservationIgnored private var turnTask: Task<Void, Never>?
+    @ObservationIgnored private var lastUserPrompt: String?
+    @ObservationIgnored private var lastInitialPrompt: String?
+    @ObservationIgnored private var planRunRepository: AgentPlanRunRepository?
+    @ObservationIgnored private var didLoadConversations = false
+    @ObservationIgnored private var isStartingTurn = false
+    @ObservationIgnored private var idCounter = 0
+
+    init(appState: AppState) {
+        self.appState = appState
+    }
+
+    // MARK: 模型接入态（对应 Flutter `aiAccessProvider` / `_agentSessionDependenciesProvider`）
+
+    /// 已解锁 AI Pro 且当前激活服务商配置完整时的在线客户端；否则为 nil（本地模式）。
+    private var activeLlmClient: LlmClient? {
+        guard appState.entitlementStore.isEntitled else { return nil }
+        let settings = appState.config.effectiveLlmSettings
+        guard settings.isProviderConfigured(settings.activeProviderId) else { return nil }
+        return try? LlmClientFactory.buildActiveClient(settings: settings)
+    }
+
+    var hasApiKey: Bool { activeLlmClient != nil }
+
+    var modeLabel: String {
+        guard let client = activeLlmClient else { return "本地模式" }
+        if let preset = LlmProviderPresets.findById(client.providerId), !preset.displayName.isEmpty {
+            return "\(preset.displayName) · \(client.modelName)"
+        }
+        return client.modelName
+    }
+
+    var activeConversation: AgentConversation? {
+        guard let conversationId else { return nil }
+        return conversations.first { $0.id == conversationId }
+    }
+
+    var hasLiveTurn: Bool {
+        isRunning || !liveToolTraces.isEmpty || !liveText.isEmpty || !liveResultItems.isEmpty || livePlan != nil
+    }
+
+    // MARK: 运行环境
+
+    private struct Environment {
+        let conversations: AgentConversationStore
+        let runs: AgentPlanRunRepository
+        let appDatabase: AppDatabase
+        let intelligenceStore: IntelligenceStore
+        let progressRepository: PlaybackProgressRepository
+    }
+
+    private func environment() -> Environment? {
+        guard let appDatabase = appState.appDatabase,
+              let intelligenceStore = appState.intelligenceStore,
+              let progressRepository = appState.progressRepo else {
+            return nil
+        }
+        let runs: AgentPlanRunRepository
+        if let existing = planRunRepository {
+            runs = existing
+        } else {
+            runs = AgentPlanRunRepository(database: intelligenceStore.database)
+            planRunRepository = runs
+            // 应用上次异常退出时卡在 running 的计划恢复为可重新执行
+            Task { try? await runs.recoverInterrupted() }
+        }
+        return Environment(
+            conversations: AgentConversationStore(store: intelligenceStore),
+            runs: runs,
+            appDatabase: appDatabase,
+            intelligenceStore: intelligenceStore,
+            progressRepository: progressRepository
+        )
+    }
+
+    /// 按当前配置构建计划服务（TMDB Key 变化后下一次调用即生效）。
+    private func makePlanService(_ env: Environment) -> AgentPlanService {
+        let config = appState.config
+        let tmdbKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tmdb = TmdbMetadataService(
+            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            imageBaseUrl: config.tmdbImageBaseUrl
+        )
+        let appDatabase = env.appDatabase
+        var finder: AgentMetadataCandidateFinder?
+        var matcher: AgentMetadataMatcher?
+        if !tmdbKey.isEmpty {
+            finder = { media, query in
+                let results = await tmdb.searchAll(query: query, apiKey: tmdbKey)
+                return AgentMetadataMatchCandidate.select(for: media, query: query, from: results)
+            }
+            matcher = { mediaId, tmdbId, type in
+                try await MediaDetailMetadataSync(appDatabase: appDatabase, tmdbService: tmdb)
+                    .manualMatch(mediaId: mediaId, tmdbId: tmdbId, type: type, apiKey: tmdbKey)
+            }
+        }
+        return AgentPlanService(
+            mediaRepository: MediaRepository(appDatabase: appDatabase),
+            progressRepository: env.progressRepository,
+            runs: env.runs,
+            intelligenceStore: env.intelligenceStore,
+            metadataCandidateFinder: finder,
+            metadataMatcher: matcher,
+            subtitleTargetLanguage: config.aiTargetLanguage
+        )
+    }
+
+    private func makeLoop(_ env: Environment) -> AgentLoop {
+        let client = activeLlmClient
+        let toolbox = AgentToolbox(
+            appDatabase: env.appDatabase,
+            progressRepository: env.progressRepository,
+            intelligenceStore: env.intelligenceStore,
+            planService: makePlanService(env)
+        )
+        return AgentLoop(
+            toolbox: toolbox,
+            llmClient: client,
+            modeLabel: modeLabel,
+            apiKeyForSanitize: appState.config.effectiveLlmSettings.activeCredential?.apiKey ?? "",
+            isEntitled: appState.entitlementStore.isEntitled
+        )
+    }
+
+    // MARK: 会话列表
+
+    /// 首次进入页面时加载历史会话（失败不影响空态渲染）。
+    func loadConversationsIfNeeded() async {
+        guard !didLoadConversations, let env = environment() else { return }
+        didLoadConversations = true
+        if let list = try? await env.conversations.list() {
+            conversations = list
+        }
+    }
+
+    /// 处理来自入口（如「媒体库体检」→ `/audit`）的初始提示词：开启新会话并立即发送。
+    func loadInitialPrompt(_ prompt: String) async {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 与 Flutter 一致：同一条入口指令连续进入时不重复开新会话，直接回到上次的结果。
+        guard !trimmed.isEmpty, trimmed != lastInitialPrompt else { return }
+        lastInitialPrompt = trimmed
+        await newSession()
+        await sendMessage(trimmed)
+    }
+
+    /// 开启一段新对话（不删除历史会话）。
+    func newSession() async {
+        stopGeneration()
+        let list = (try? await environment()?.conversations.list()) ?? conversations
+        conversationId = nil
+        conversations = list
+        messages = []
+        resetLiveTurn()
+        clearError()
+        planRuns = [:]
+    }
+
+    /// 切换到指定历史会话并加载消息与关联的审批计划状态。
+    func selectSession(_ id: String) async {
+        stopGeneration()
+        guard let env = environment() else { return }
+        do {
+            let loaded = try await env.conversations.listMessages(id)
+            var runsMap: [String: AgentPlanRun] = [:]
+            for message in loaded {
+                guard let planId = message.runId, !planId.isEmpty else { continue }
+                if let run = try await env.runs.getById(planId) {
+                    runsMap[planId] = run
+                }
+            }
+            let list = try await env.conversations.list()
+            conversationId = id
+            conversations = list
+            messages = loaded
+            resetLiveTurn()
+            clearError()
+            planRuns = runsMap
+        } catch {
+            errorMessage = "加载对话失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    /// 重命名指定会话。
+    func renameSession(_ id: String, title: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let env = environment() else { return }
+        try? await env.conversations.rename(id, title: trimmed)
+        if let list = try? await env.conversations.list() {
+            conversations = list
+        }
+    }
+
+    /// 删除指定会话；若删除的是当前会话则回到空态。
+    func deleteSession(_ id: String) async {
+        let isCurrent = conversationId == id
+        if isCurrent { stopGeneration() }
+        guard let env = environment() else { return }
+        try? await env.conversations.deleteById(id)
+        let list = (try? await env.conversations.list()) ?? conversations.filter { $0.id != id }
+        conversations = list
+        if isCurrent {
+            conversationId = nil
+            messages = []
+            planRuns = [:]
+            clearError()
+        }
+    }
+
+    /// 一键重试最近一条用户消息（供错误卡片快速恢复）。
+    func retryLastMessage() async {
+        guard !isRunning else { return }
+        let fromHistory = messages.last {
+            $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }?.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prompt = fromHistory ?? lastUserPrompt, !prompt.isEmpty else { return }
+        await sendMessage(prompt)
+    }
+
+    // MARK: 发送与流式消费
+
+    /// 发送一条自然语言或 `/` 斜杠命令消息并流式消费 `AgentEvent`。
+    func sendMessage(_ text: String) async {
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !isRunning, !isStartingTurn else { return }
+
+        // `/clear` 直接开启新会话
+        if AgentSlashCommands.parse(prompt)?.type == .clear {
+            await newSession()
+            return
+        }
+        guard let env = environment() else {
+            errorMessage = "Agent 尚未就绪，请稍后重试。"
+            errorKind = nil
+            return
+        }
+
+        isStartingTurn = true
+        lastUserPrompt = prompt
+
+        let activeConversationId: String
+        let boundedHistory: [AgentModelContextMessage]
+        do {
+            if let existing = conversationId {
+                activeConversationId = existing
+            } else {
+                let created = try await env.conversations.create(
+                    id: newId("conversation"),
+                    title: Self.title(from: prompt)
+                )
+                activeConversationId = created.id
+            }
+            let userMessage = try await env.conversations.appendMessage(
+                conversationId: activeConversationId,
+                id: newId("message"),
+                role: .user,
+                content: prompt
+            )
+            let history = try await env.conversations.listMessages(activeConversationId)
+            boundedHistory = Self.boundedContext(history.filter { $0.id != userMessage.id })
+            let list = try await env.conversations.list()
+
+            conversationId = activeConversationId
+            conversations = list
+            messages = history
+        } catch {
+            isStartingTurn = false
+            errorMessage = "保存对话失败：\(Self.describe(error))"
+            errorKind = nil
+            return
+        }
+
+        let token = AgentCancellationToken()
+        cancelToken = token
+        isRunning = true
+        isStartingTurn = false
+        liveToolTraces = []
+        liveText = ""
+        livePlan = nil
+        liveResultItems = []
+        liveThinkingText = "正在准备…"
+        clearError()
+
+        let loop = makeLoop(env)
+        let stream = loop.runTurn(prompt: prompt, history: boundedHistory, cancelToken: token)
+        let task = Task { [weak self] in
+            for await event in stream {
+                guard let self, !token.isCancelled else { break }
+                await self.handle(event, conversationId: activeConversationId, env: env, token: token)
+            }
+        }
+        turnTask = task
+        await task.value
+        if turnTask == task { turnTask = nil }
+
+        if isRunning && !token.isCancelled {
+            isRunning = false
+            liveThinkingText = nil
+        }
+    }
+
+    /// 中途停止当前正在生成的 Turn，并把已产生的部分内容落库为「已停止生成」。
+    func stopGeneration() {
+        guard let token = cancelToken, !token.isCancelled else {
+            if isRunning {
+                isRunning = false
+                liveThinkingText = nil
+            }
+            return
+        }
+        token.cancel()
+        cancelToken = nil
+        turnTask?.cancel()
+        turnTask = nil
+
+        let targetConversation = conversationId
+        let partialText = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let traces = liveToolTraces.map { live -> AgentToolTrace in
+            var trace = live.trace
+            if live.isRunning {
+                trace.succeeded = false
+                trace.outputSummary = "已中止"
+            }
+            return trace
+        }
+        let items = liveResultItems
+        let planId = livePlan?.id
+
+        isRunning = false
+        resetLiveTurn()
+
+        guard let targetConversation, !partialText.isEmpty || !traces.isEmpty,
+              let env = environment() else {
+            return
+        }
+        let messageId = newId("message")
+        Task { [weak self] in
+            // 若底层数据库已随容器销毁而关闭，则静默忽略部分落盘失败
+            guard (try? await env.conversations.appendMessage(
+                conversationId: targetConversation,
+                id: messageId,
+                role: .assistant,
+                content: partialText.isEmpty ? "已停止生成。" : partialText,
+                toolTraces: traces,
+                resultItems: items,
+                planId: planId,
+                status: .cancelled
+            )) != nil else { return }
+            let loaded = try? await env.conversations.listMessages(targetConversation)
+            let list = try? await env.conversations.list()
+            guard let self else { return }
+            if let list { self.conversations = list }
+            if self.conversationId == targetConversation, let loaded {
+                self.messages = loaded
+            }
+        }
+    }
+
+    private func handle(
+        _ event: AgentEvent,
+        conversationId: String,
+        env: Environment,
+        token: AgentCancellationToken
+    ) async {
+        switch event {
+        case .thinking(let text):
+            liveThinkingText = text ?? "思考中…"
+
+        case .toolCallStart(let callId, let toolName, let displayName, let argumentsJson):
+            liveToolTraces.append(
+                AgentLiveToolTrace(
+                    trace: AgentToolTrace(id: callId, toolName: toolName, argumentsJson: argumentsJson),
+                    displayName: displayName,
+                    isRunning: true
+                )
+            )
+            liveThinkingText = "正在执行 \(displayName)…"
+
+        case .toolCallResult(let callId, let toolName, let displayName, let success, let summary, let durationMs, let resultItems):
+            if let index = liveToolTraces.firstIndex(where: { $0.id == callId }) {
+                liveToolTraces[index].isRunning = false
+                liveToolTraces[index].trace.succeeded = success
+                liveToolTraces[index].trace.outputSummary = summary
+                liveToolTraces[index].trace.durationMs = durationMs
+            } else {
+                liveToolTraces.append(
+                    AgentLiveToolTrace(
+                        trace: AgentToolTrace(
+                            id: callId,
+                            toolName: toolName,
+                            outputSummary: summary,
+                            durationMs: durationMs,
+                            succeeded: success
+                        ),
+                        displayName: displayName,
+                        isRunning: false
+                    )
+                )
+            }
+            liveResultItems = Self.mergeResultItems(liveResultItems, resultItems)
+
+        case .planProposal(let plan):
+            try? await env.runs.assignConversation(plan.id, conversationId: conversationId)
+            let run = try? await env.runs.getById(plan.id)
+            guard !token.isCancelled else { return }
+            livePlan = plan
+            if let run { planRuns[plan.id] = run }
+
+        case .textDelta(let delta):
+            liveText += delta
+            liveThinkingText = nil
+
+        case .turnComplete(let finalText, let toolTraces, let resultItems, let plan):
+            let planId = plan?.id
+            do {
+                if let planId, !planId.isEmpty {
+                    try await env.runs.assignConversation(planId, conversationId: conversationId)
+                }
+                try await env.conversations.appendMessage(
+                    conversationId: conversationId,
+                    id: newId("message"),
+                    role: .assistant,
+                    content: finalText,
+                    toolTraces: toolTraces,
+                    resultItems: resultItems,
+                    planId: planId
+                )
+                let loaded = try await env.conversations.listMessages(conversationId)
+                let list = try await env.conversations.list()
+                var latestRun: AgentPlanRun?
+                if let planId, !planId.isEmpty {
+                    latestRun = try await env.runs.getById(planId)
+                }
+                guard !token.isCancelled else { return }
+                conversations = list
+                messages = loaded
+                isRunning = false
+                resetLiveTurn()
+                clearError()
+                if let planId, let latestRun { planRuns[planId] = latestRun }
+            } catch {
+                guard !token.isCancelled else { return }
+                await finishWithError(
+                    conversationId: conversationId,
+                    message: "保存回复失败：\(Self.describe(error))",
+                    isMissingKey: false,
+                    kind: .unknown,
+                    env: env
+                )
+            }
+
+        case .error(let message, let isMissingKey, let kind):
+            // 兼容仅设置了 isMissingKey 的调用方
+            let effectiveKind: AgentErrorKind = (kind == .unknown && isMissingKey) ? .notConfigured : kind
+            await finishWithError(
+                conversationId: conversationId,
+                message: message,
+                isMissingKey: isMissingKey || effectiveKind == .notConfigured,
+                kind: effectiveKind,
+                env: env
+            )
+        }
+    }
+
+    private func finishWithError(
+        conversationId: String,
+        message: String,
+        isMissingKey: Bool,
+        kind: AgentErrorKind,
+        env: Environment
+    ) async {
+        let traces = liveToolTraces.map(\.trace)
+        _ = try? await env.conversations.appendMessage(
+            conversationId: conversationId,
+            id: newId("message"),
+            role: .system,
+            content: message,
+            toolTraces: traces,
+            status: .error
+        )
+        if let loaded = try? await env.conversations.listMessages(conversationId) { messages = loaded }
+        if let list = try? await env.conversations.list() { conversations = list }
+        isRunning = false
+        resetLiveTurn()
+        errorMessage = message
+        errorKind = kind
+        isErrorMissingKey = isMissingKey
+    }
+
+    // MARK: 审批计划
+
+    /// 批准并执行一个写操作审批计划，实时刷新计划状态。
+    func approvePlan(_ plan: AgentPlan) async {
+        guard !busyPlanIds.contains(plan.id), let env = environment() else { return }
+        busyPlanIds.insert(plan.id)
+        defer { busyPlanIds.remove(plan.id) }
+
+        let service = makePlanService(env)
+        do {
+            guard var run = try await env.runs.getById(plan.id) else {
+                errorMessage = "找不到对应的审批计划"
+                errorKind = nil
+                return
+            }
+            if run.status == .planned {
+                run = try await service.confirm(plan.id)
+                planRuns[plan.id] = run
+            }
+            if run.status == .confirmed {
+                // 先把「执行中」反映到卡片上，长任务期间按钮区显示进度
+                var running = run
+                running.status = .running
+                planRuns[plan.id] = running
+                run = try await service.execute(plan.id)
+            }
+            planRuns[plan.id] = run
+            errorMessage = nil
+            if !run.operation.isReadOnly {
+                // 写操作（合集 / 元数据 / 索引）落库后刷新全局媒体库快照
+                try? await appState.reloadAllData()
+            }
+        } catch {
+            if let refreshed = try? await env.runs.getById(plan.id) {
+                planRuns[plan.id] = refreshed
+            }
+            errorMessage = "执行计划失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    /// 取消一个待审批的写操作计划，实时刷新计划状态。
+    func cancelPlan(_ plan: AgentPlan) async {
+        guard !busyPlanIds.contains(plan.id), let env = environment() else { return }
+        busyPlanIds.insert(plan.id)
+        defer { busyPlanIds.remove(plan.id) }
+        do {
+            planRuns[plan.id] = try await makePlanService(env).cancel(plan.id)
+            errorMessage = nil
+        } catch {
+            errorMessage = "取消计划失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    /// 撤销一个已成功执行且可撤销的计划（目前仅智能合集）。
+    func undoPlan(_ run: AgentPlanRun) async {
+        guard !busyPlanIds.contains(run.id), let env = environment() else { return }
+        busyPlanIds.insert(run.id)
+        defer { busyPlanIds.remove(run.id) }
+        do {
+            planRuns[run.id] = try await makePlanService(env).undo(run.id)
+            errorMessage = nil
+            try? await appState.reloadAllData()
+        } catch {
+            errorMessage = "撤销失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    /// 确认前把某一预览行从计划中排除。
+    func excludePlanItem(_ run: AgentPlanRun, mediaId: String) async {
+        guard let env = environment() else { return }
+        do {
+            let updated = try await makePlanService(env).excludeFromPlan(run.id, mediaId: mediaId)
+            planRuns[run.id] = updated
+            if livePlan?.id == run.id { livePlan = updated.plan }
+        } catch {
+            errorMessage = "排除条目失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    // MARK: 辅助
+
+    private func resetLiveTurn() {
+        liveToolTraces = []
+        liveText = ""
+        livePlan = nil
+        liveResultItems = []
+        liveThinkingText = nil
+    }
+
+    private func clearError() {
+        errorMessage = nil
+        errorKind = nil
+        isErrorMissingKey = false
+    }
+
+    private func newId(_ prefix: String) -> String {
+        idCounter += 1
+        return "\(prefix)-\(Int64(Date().timeIntervalSince1970 * 1_000_000))-\(idCounter)"
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if let planError = error as? AgentPlanError { return planError.message }
+        return LlmHttpSupport.sanitizeErrorText(error.localizedDescription)
+    }
+
+    /// 只把最近 12 条已完成的用户 / 助手可见文本回传给模型。
+    private static func boundedContext(_ messages: [AgentConversationMessage]) -> [AgentModelContextMessage] {
+        let visible = messages.filter {
+            $0.status == .completed
+                && ($0.role == .user || $0.role == .assistant)
+                && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return visible.suffix(12).map {
+            AgentModelContextMessage(isModel: $0.role == .assistant, content: $0.content)
+        }
+    }
+
+    private static func mergeResultItems(
+        _ existing: [AgentResultItem],
+        _ incoming: [AgentResultItem]
+    ) -> [AgentResultItem] {
+        guard !incoming.isEmpty else { return existing }
+        var seen = Set(existing.map(\.dedupeKey))
+        var merged = existing
+        for item in incoming where seen.insert(item.dedupeKey).inserted {
+            merged.append(item)
+        }
+        return merged
+    }
+
+    private static func title(from prompt: String) -> String {
+        let normalized = prompt
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        if normalized.isEmpty { return "新对话" }
+        return normalized.count <= 36 ? normalized : String(normalized.prefix(36))
+    }
+}
+
+extension AppState {
+    /// Filmly Agent 会话控制器（应用级单例，惰性创建）。
+    var agentSession: AgentSessionController {
+        if let existing = agentSessionStorage { return existing }
+        let created = AgentSessionController(appState: self)
+        agentSessionStorage = created
+        return created
+    }
+}

@@ -9,6 +9,12 @@ interface RangeSource {
     val contentLength: Long
     val contentType: String
     suspend fun readRange(startInclusive: Long, endInclusive: Long): ByteArray
+
+    /**
+     * 挂起版长度查询。网络数据源（SMB）应覆写它并在失败时抛出异常，
+     * 这样本地代理能回 500 而不是一个 0 字节的 200（播放器会把后者当成「空文件」静默失败）。
+     */
+    suspend fun resolveLength(): Long = contentLength
 }
 
 /**

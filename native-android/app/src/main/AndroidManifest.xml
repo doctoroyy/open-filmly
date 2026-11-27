@@ -8,17 +8,24 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- enableOnBackInvokedCallback：启用 Android 13+ 的预测性返回手势（壳层用 PredictiveBackHandler 驱动转场）。 -->
     <application
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.OpenFilmly"
         android:usesCleartextTraffic="true">
+        <!--
+            launchMode=singleTop：与 Flutter 壳一致，重复启动时复用已有实例（onNewIntent）。
+            屏幕方向不在这里写死：手机非播放页由壳层锁竖屏，平板 / 折叠屏展开态自由旋转，播放页自行控制。
+        -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|navigation|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

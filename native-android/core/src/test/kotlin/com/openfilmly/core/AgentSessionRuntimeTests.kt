@@ -1,0 +1,469 @@
+package com.openfilmly.core
+
+import com.openfilmly.core.agent.AgentErrorKind
+import com.openfilmly.core.agent.AgentEvent
+import com.openfilmly.core.agent.AgentJson
+import com.openfilmly.core.agent.AgentLlmClientGateway
+import com.openfilmly.core.agent.AgentModelContextMessage
+import com.openfilmly.core.agent.AgentPlan
+import com.openfilmly.core.agent.AgentPlanOperation
+import com.openfilmly.core.agent.AgentPlanRunStatus
+import com.openfilmly.core.agent.AgentPlanService
+import com.openfilmly.core.agent.AgentResultItemAction
+import com.openfilmly.core.agent.AgentResultItemEvidence
+import com.openfilmly.core.agent.AgentSlashCommandType
+import com.openfilmly.core.agent.AgentSlashCommands
+import com.openfilmly.core.agent.AgentToolbox
+import com.openfilmly.core.agent.AgentTurnLoop
+import com.openfilmly.core.agent.agentResultItem
+import com.openfilmly.core.agent.agentString
+import com.openfilmly.core.agent.evidenceLevel
+import com.openfilmly.core.agent.isPlayable
+import com.openfilmly.core.agent.posterPath
+import com.openfilmly.core.agent.startMs
+import com.openfilmly.core.database.AgentConversationStore
+import com.openfilmly.core.database.AgentPlanRunRepository
+import com.openfilmly.core.database.AppDatabase
+import com.openfilmly.core.database.IntelligenceDatabase
+import com.openfilmly.core.database.IntelligenceStore
+import com.openfilmly.core.database.JdbcSqlDriver
+import com.openfilmly.core.database.MediaRepository
+import com.openfilmly.core.database.PlaybackProgressRepository
+import com.openfilmly.core.llm.OpenAiCompatibleLlmClient
+import com.openfilmly.core.models.AgentConversationMessageStatus
+import com.openfilmly.core.models.AgentConversationRole
+import com.openfilmly.core.models.AgentResultItem
+import com.openfilmly.core.models.AgentToolTrace
+import com.openfilmly.core.models.Media
+import com.openfilmly.core.models.MediaType
+import com.openfilmly.core.network.HttpRequest
+import com.openfilmly.core.network.HttpResponse
+import com.openfilmly.core.network.HttpTransport
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Filmly Agent 对话页运行时（斜杠命令、统一事件流、审批计划、流式工具调用）的回归测试。
+ * 逐条移植自 Swift `AgentSessionRuntimeTests.swift`。
+ */
+class AgentSessionRuntimeTests {
+
+    private class Fixture(
+        val appDb: AppDatabase,
+        val intelDb: IntelligenceDatabase,
+        val intel: IntelligenceStore,
+        val mediaRepo: MediaRepository,
+        val progressRepo: PlaybackProgressRepository,
+        val runs: AgentPlanRunRepository,
+        val planService: AgentPlanService,
+        val toolbox: AgentToolbox,
+    ) {
+        suspend fun close() {
+            appDb.driver.close()
+            intelDb.driver.close()
+        }
+    }
+
+    private suspend fun makeFixture(): Fixture {
+        val appDb = AppDatabase(JdbcSqlDriver(":memory:"))
+        val intelDb = IntelligenceDatabase(JdbcSqlDriver(":memory:"))
+        val intel = IntelligenceStore(intelDb)
+        val mediaRepo = MediaRepository(appDb)
+        val progressRepo = PlaybackProgressRepository(appDb)
+        val runs = AgentPlanRunRepository(intelDb)
+        val planService = AgentPlanService(
+            mediaRepository = mediaRepo,
+            progressRepository = progressRepo,
+            runs = runs,
+            intelligenceStore = intel,
+            intelligenceDatabase = intelDb,
+        )
+        val toolbox = AgentToolbox(
+            appDatabase = appDb,
+            progressRepository = progressRepo,
+            intelligenceStore = intel,
+            planService = planService,
+        )
+        mediaRepo.upsertAll(
+            listOf(
+                Media(
+                    id = "m-dune",
+                    title = "沙丘2",
+                    year = "2024",
+                    type = MediaType.MOVIE,
+                    path = "/NAS/Movies/Dune.Part.Two.2024.2160p.HEVC.mkv",
+                    posterPath = "/dune.jpg",
+                    rating = "8.6",
+                    overview = "厄拉科斯的复仇之路",
+                    genres = listOf("科幻", "冒险"),
+                    tmdbId = 693134,
+                ),
+                Media(
+                    id = "m-opp",
+                    title = "奥本海默",
+                    year = "2023",
+                    type = MediaType.MOVIE,
+                    path = "/NAS/Movies/Oppenheimer.2023.1080p.mkv",
+                    posterPath = "/opp.jpg",
+                    rating = "8.8",
+                    overview = "曼哈顿计划",
+                    genres = listOf("剧情", "历史"),
+                    tmdbId = 872585,
+                ),
+                Media(
+                    id = "m-raw",
+                    title = "Home.Video.720p",
+                    year = "",
+                    type = MediaType.MOVIE,
+                    path = "smb://nas/share/Home.Video.720p.mp4",
+                ),
+            )
+        )
+        return Fixture(
+            appDb = appDb,
+            intelDb = intelDb,
+            intel = intel,
+            mediaRepo = mediaRepo,
+            progressRepo = progressRepo,
+            runs = runs,
+            planService = planService,
+            toolbox = toolbox,
+        )
+    }
+
+    @Test
+    fun slashCommandCatalogMatchesFlutter() {
+        assertEquals(
+            listOf("/find", "/audit", "/recommend", "/rename", "/memory", "/clear"),
+            AgentSlashCommands.all.map { it.command },
+        )
+        assertEquals("诺兰 2024", AgentSlashCommands.parse("  /find 诺兰 2024 ")?.argument)
+        assertEquals(AgentSlashCommandType.AUDIT, AgentSlashCommands.parse("/AUDIT")?.type)
+        assertNull(AgentSlashCommands.parse("/collection 科幻"))
+        assertEquals(listOf("/recommend", "/rename"), AgentSlashCommands.matchSuggestions("/re").map { it.command })
+        assertTrue(AgentSlashCommands.matchSuggestions("/find 科幻").isEmpty())
+        assertTrue(AgentSlashCommands.shouldSendImmediately(AgentSlashCommandType.AUDIT))
+        assertFalse(AgentSlashCommands.shouldSendImmediately(AgentSlashCommandType.FIND))
+    }
+
+    @Test
+    fun localIntentRouting() {
+        assertEquals("library_overview", AgentTurnLoop.routeLocalIntent("体检我的影视库健康度")?.toolName)
+        assertEquals("recommend_media", AgentTurnLoop.routeLocalIntent("推荐几部高分未看的科幻片")?.toolName)
+        assertEquals("get_watch_memory", AgentTurnLoop.routeLocalIntent("查看我的观看记忆与口味")?.toolName)
+        val collection = AgentTurnLoop.routeLocalIntent("帮我建一个「诺兰精选」合集")
+        assertEquals("propose_smart_collection", collection?.toolName)
+        assertEquals("诺兰精选", collection?.arguments?.get("collectionName")?.agentString)
+        val deletion = AgentTurnLoop.routeLocalIntent("删除重复的文件")
+        assertEquals("duplicates", deletion?.arguments?.get("scope")?.agentString)
+        assertNotNull(deletion?.customReplyPrefix)
+        assertNull(AgentTurnLoop.routeLocalIntent("今天天气怎么样"))
+        assertEquals("stats", AgentTurnLoop.parseAuditScope("统计一下有多少"))
+    }
+
+    @Test
+    fun auditSlashCommandEmitsUnifiedEventStream() = runTest {
+        val fixture = makeFixture()
+        try {
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            assertEquals("本地模式", loop.modeLabel)
+
+            val events = loop.runTurn(prompt = "/audit").toList()
+            var sawStart = false
+            var sawResult = false
+            var finalText = ""
+            var traces: List<AgentToolTrace> = emptyList()
+            var items: List<AgentResultItem> = emptyList()
+            for (event in events) {
+                when (event) {
+                    is AgentEvent.ToolCallStart -> {
+                        sawStart = true
+                        assertEquals("library_overview", event.toolName)
+                        assertEquals("媒体库体检与统计", event.displayName)
+                    }
+                    is AgentEvent.ToolCallResult -> sawResult = event.success
+                    is AgentEvent.TurnComplete -> {
+                        finalText = event.finalText
+                        traces = event.toolTraces
+                        items = event.resultItems
+                        assertNull(event.plan)
+                    }
+                    else -> Unit
+                }
+            }
+            assertTrue(sawStart && sawResult)
+            assertTrue(finalText.contains("媒体库只读体检完成（共检查 3 项）"))
+            assertEquals(1, traces.size)
+            assertTrue(items.any { it.mediaId == "m-raw" || it.evidenceLevel != AgentResultItemEvidence.INFO })
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun freeTextWithoutModelReportsNotConfiguredOrNotEntitled() = runTest {
+        val fixture = makeFixture()
+        try {
+            val locked = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+                .runTurn(prompt = "今天天气怎么样").toList()
+            val lockedErr = locked.lastOrNull() as? AgentEvent.Error ?: fail("应返回错误事件").let { return@runTest }
+            assertEquals(AgentErrorKind.NOT_ENTITLED, lockedErr.kind)
+
+            val offline = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = true)
+                .runTurn(prompt = "今天天气怎么样").toList()
+            val offlineErr = offline.lastOrNull() as? AgentEvent.Error ?: fail("应返回错误事件").let { return@runTest }
+            assertEquals(AgentErrorKind.NOT_CONFIGURED, offlineErr.kind)
+            assertTrue(offlineErr.isMissingKey)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun renameDryRunPlanApprovalNeverWritesLibrary() = runTest {
+        val fixture = makeFixture()
+        try {
+            val events = AgentTurnLoop(toolbox = fixture.toolbox).runTurn(prompt = "/rename").toList()
+            var proposed: AgentPlan? = null
+            for (event in events) {
+                if (event is AgentEvent.PlanProposal) proposed = event.plan
+            }
+            val plan = proposed ?: fail("应产生命名预检计划").let { return@runTest }
+            assertEquals(AgentPlanOperation.NAMING_DRY_RUN, plan.operation)
+            assertEquals("命名规范 dry-run", plan.title)
+            assertEquals(setOf("m-dune", "m-opp"), plan.preview.mapNotNull { it.mediaId }.toSet())
+            assertTrue(plan.preview.any { it.detail.contains("→ 沙丘2 (2024).mkv") })
+
+            val excluded = fixture.planService.excludeFromPlan(plan.id, "m-opp")
+            assertEquals(listOf("m-dune"), excluded.plan.preview.mapNotNull { it.mediaId })
+
+            val confirmed = fixture.planService.confirm(plan.id)
+            assertEquals(AgentPlanRunStatus.CONFIRMED, confirmed.status)
+            val executed = fixture.planService.execute(plan.id)
+            assertEquals(AgentPlanRunStatus.SUCCEEDED, executed.status)
+            assertTrue(executed.resultSummary?.contains("将改名 1 项") == true)
+            assertTrue(executed.resultSummary?.contains("已排除 1 项") == true)
+            assertFalse(executed.operation.canUndo)
+
+            val untouched = fixture.mediaRepo.findById("m-dune")
+            assertEquals("/NAS/Movies/Dune.Part.Two.2024.2160p.HEVC.mkv", untouched?.path)
+            assertEquals("沙丘2", untouched?.title)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun smartCollectionPlanExecuteUndoAndCancel() = runTest {
+        val fixture = makeFixture()
+        try {
+            val outcome = fixture.toolbox.invoke(
+                "propose_smart_collection",
+                AgentJson.obj("collectionName" to "科幻精选", "query" to "科幻"),
+            )
+            val plan = outcome.plan ?: fail("应返回智能合集计划").let { return@runTest }
+            assertEquals(listOf("m-dune"), plan.preview.mapNotNull { it.mediaId })
+            val created = fixture.runs.getById(plan.id)
+            assertEquals(AgentPlanRunStatus.PLANNED, created?.status)
+
+            fixture.planService.confirm(plan.id)
+            val executed = fixture.planService.execute(plan.id)
+            assertEquals(AgentPlanRunStatus.SUCCEEDED, executed.status)
+            val collections = fixture.planService.collections.fetchAll()
+            assertEquals("科幻精选", collections.firstOrNull()?.name)
+            assertEquals(listOf("m-dune"), collections.firstOrNull()?.mediaIds)
+
+            val undone = fixture.planService.undo(plan.id)
+            assertEquals(AgentPlanRunStatus.UNDONE, undone.status)
+            assertTrue(fixture.planService.collections.fetchAll().isEmpty())
+
+            val second = fixture.planService.plan(
+                AgentPlanOperation.SMART_COLLECTION,
+                query = "剧情",
+                collectionName = "剧情片",
+            )
+            val cancelled = fixture.planService.cancel(second.id)
+            assertEquals(AgentPlanRunStatus.CANCELLED, cancelled.status)
+            assertEquals("计划已取消，未执行任何操作。", cancelled.resultSummary)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun conversationStorePersistsTracesItemsAndPlanLink() = runTest {
+        val fixture = makeFixture()
+        try {
+            val store = AgentConversationStore(fixture.intelDb)
+            val conversation = store.create(id = "conversation-1", title = "体检")
+            store.appendMessage(
+                conversationId = conversation.id,
+                id = "message-1",
+                role = AgentConversationRole.USER,
+                content = "/audit",
+            )
+            store.appendMessage(
+                conversationId = conversation.id,
+                id = "message-2",
+                role = AgentConversationRole.ASSISTANT,
+                content = "完成",
+                toolTraces = listOf(AgentToolTrace(id = "call-1", toolName = "library_overview", outputSummary = "体检 3 项", durationMs = 12)),
+                resultItems = listOf(
+                    agentResultItem(
+                        action = AgentResultItemAction.PLAY_AT,
+                        mediaId = "m-dune",
+                        title = "沙丘2",
+                        subtitle = "继续播放",
+                        category = "继续观看",
+                        evidence = AgentResultItemEvidence.CANDIDATE,
+                        posterPath = "/dune.jpg",
+                        startMs = 90_000,
+                    )
+                ),
+                planId = "plan-1",
+                status = AgentConversationMessageStatus.CANCELLED,
+            )
+            val messages = store.listMessages(conversation.id)
+            assertEquals(listOf("message-1", "message-2"), messages.map { it.id })
+            val reply = messages.last()
+            assertEquals("plan-1", reply.runId)
+            assertEquals(AgentConversationMessageStatus.CANCELLED, reply.status)
+            assertEquals("call-1", reply.toolTraces.firstOrNull()?.id)
+            val item = reply.items.first()
+            assertTrue(item.isPlayable)
+            assertEquals(90_000, item.startMs)
+            assertEquals(AgentResultItemEvidence.CANDIDATE, item.evidenceLevel)
+            assertEquals("/dune.jpg", item.posterPath)
+
+            store.rename(conversation.id, "媒体库体检")
+            assertEquals("媒体库体检", store.list().firstOrNull()?.title)
+            store.deleteById(conversation.id)
+            assertTrue(store.list().isEmpty())
+            assertTrue(store.listMessages(conversation.id).isEmpty())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    private class ScriptedSseTransport(bodies: List<String>) : HttpTransport {
+        private val lock = Any()
+        private val queue = ArrayDeque(bodies)
+        val requestBodies = ArrayList<String>()
+
+        override suspend fun execute(request: HttpRequest): HttpResponse {
+            val next = synchronized(lock) {
+                request.body?.decodeToString()?.let { requestBodies += it }
+                if (queue.isEmpty()) "data: [DONE]\n\n" else queue.removeFirst()
+            }
+            return HttpResponse(
+                statusCode = 200,
+                headers = mapOf("Content-Type" to "text/event-stream"),
+                body = next.encodeToByteArray(),
+            )
+        }
+    }
+
+    @Test
+    fun remoteReactLoopStreamsToolCallsAndFinalAnswer() = runTest {
+        val fixture = makeFixture()
+        try {
+            val first = """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"search_library","arguments":"{\"que"}}]}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ry\":\"沙丘\"}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val second = """
+                data: {"choices":[{"delta":{"content":"库里有《沙丘2》，"}}]}
+
+                data: {"choices":[{"delta":{"content":"点击海报查看。"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val transport = ScriptedSseTransport(listOf(first, second))
+            val client = OpenAiCompatibleLlmClient(
+                providerId = "openai",
+                apiKey = "sk-test-key-000000000000",
+                baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini",
+                http = transport,
+            )
+            val gateway = AgentLlmClientGateway(client, apiKeyForSanitize = "sk-test-key-000000000000")
+            val loop = AgentTurnLoop(
+                toolbox = fixture.toolbox,
+                model = gateway,
+                modeLabel = "OpenAI · gpt-4o-mini",
+            )
+            assertTrue(loop.hasApiKey)
+
+            val events = loop.runTurn(
+                prompt = "有沙丘吗",
+                history = listOf(AgentModelContextMessage(isModel = false, content = "你好")),
+            ).toList()
+
+            val deltas = StringBuilder()
+            var completion: AgentEvent.TurnComplete? = null
+            for (event in events) {
+                when (event) {
+                    is AgentEvent.TextDelta -> deltas.append(event.delta)
+                    is AgentEvent.TurnComplete -> completion = event
+                    is AgentEvent.Error -> fail("不应出错：${event.message}")
+                    else -> Unit
+                }
+            }
+            val done = completion ?: fail("缺少 TurnComplete 事件").let { return@runTest }
+            assertEquals("库里有《沙丘2》，点击海报查看。", deltas.toString())
+            assertEquals(deltas.toString(), done.finalText)
+            assertEquals(listOf("search_library"), done.toolTraces.map { it.toolName })
+            assertEquals(listOf("m-dune"), done.resultItems.map { it.mediaId })
+
+            assertEquals(2, transport.requestBodies.size)
+            val followUpBody = transport.requestBodies.last()
+            assertTrue(followUpBody.contains("call_abc"))
+            assertTrue(followUpBody.contains("\"role\":\"tool\""))
+            assertTrue(followUpBody.contains("\\\"count\\\":1"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun authFailureMapsToAuthErrorKind() = runTest {
+        val fixture = makeFixture()
+        try {
+            val unauthorizedTransport = object : HttpTransport {
+                override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(
+                    statusCode = 401,
+                    body = """{"error":{"message":"Incorrect API key sk-test-key-000000000000"}}""".encodeToByteArray(),
+                )
+            }
+            val client = OpenAiCompatibleLlmClient(
+                providerId = "openai",
+                apiKey = "sk-test-key-000000000000",
+                baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini",
+                http = unauthorizedTransport,
+            )
+            val gateway = AgentLlmClientGateway(client, apiKeyForSanitize = "sk-test-key-000000000000")
+            val events = AgentTurnLoop(toolbox = fixture.toolbox, model = gateway)
+                .runTurn(prompt = "随便聊聊").toList()
+            val err = events.lastOrNull() as? AgentEvent.Error ?: fail("应返回错误事件").let { return@runTest }
+            assertEquals(AgentErrorKind.AUTH, err.kind)
+            assertFalse(err.message.contains("sk-test-key"))
+        } finally {
+            fixture.close()
+        }
+    }
+}

@@ -251,20 +251,34 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
         XCTAssertTrue(resolved.uri.hasPrefix("http://127.0.0.1:"))
     }
 
+    /// 真实局域网 NAS 冒烟测试：凭据只从环境变量读取，缺省时跳过（仓库内不保存任何密码）。
+    ///
+    /// - `FILMLY_LIVE_SMB_HOST` / `FILMLY_LIVE_SMB_PORT` / `FILMLY_LIVE_SMB_USER` / `FILMLY_LIVE_SMB_PASS`
+    /// - `FILMLY_LIVE_SMB_FILE`：形如 `/share/dir/file.mkv` 的共享内绝对路径（需为 MKV）
     func testLiveLanSmb2ReadMkvHeaderAndProxyStream() async throws {
-        let reachable = await canConnectTcp(host: "192.168.31.252", port: 445, timeoutSec: 2.0)
-        try XCTSkipIf(!reachable, "LAN SMB 192.168.31.252:445 当前不可达，跳过真机网络冒烟测试")
+        let env = ProcessInfo.processInfo.environment
+        guard let host = env["FILMLY_LIVE_SMB_HOST"], !host.isEmpty,
+              let password = env["FILMLY_LIVE_SMB_PASS"],
+              let targetPath = env["FILMLY_LIVE_SMB_FILE"], !targetPath.isEmpty else {
+            throw XCTSkip("未设置 FILMLY_LIVE_SMB_HOST / FILMLY_LIVE_SMB_PASS / FILMLY_LIVE_SMB_FILE，跳过真实 NAS 冒烟测试")
+        }
+        let port = UInt16(env["FILMLY_LIVE_SMB_PORT"] ?? "") ?? 445
+        let username = env["FILMLY_LIVE_SMB_USER"] ?? "guest"
+        let share = targetPath.split(separator: "/").first.map(String.init) ?? ""
+
+        let reachable = await canConnectTcp(host: host, port: port, timeoutSec: 2.0)
+        try XCTSkipIf(!reachable, "LAN SMB \(host):\(port) 当前不可达，跳过真机网络冒烟测试")
 
         let smbService = SmbService()
         try await smbService.connect(
-            SmbConfig(host: "192.168.31.252", username: "xiaoyu", password: "0206a0216cy", share: "wd")
+            SmbConfig(host: host, port: port, username: username, password: password, share: share)
         )
         defer { Task { await smbService.disconnect() } }
 
-        let entries = try await smbService.listDirectory(path: "/wd/电影")
-        XCTAssertFalse(entries.isEmpty, "应能列出 /wd/电影 目录")
+        let parentDir = (targetPath as NSString).deletingLastPathComponent
+        let entries = try await smbService.listDirectory(path: parentDir)
+        XCTAssertFalse(entries.isEmpty, "应能列出 \(parentDir) 目录")
 
-        let targetPath = "/wd/电影/Saw I-VII/Saw.1080p.BluRay.x265-n0m1.mkv"
         let size = try await smbService.length(of: targetPath)
         XCTAssertGreaterThan(size, 1_000_000)
 
@@ -275,7 +289,7 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
         try await proxy.start()
         defer { Task { await proxy.stop() } }
 
-        let rawStreamUrl = await proxy.urlFor(sourceId: targetPath, displayName: "Saw.mkv")
+        let rawStreamUrl = await proxy.urlFor(sourceId: targetPath, displayName: (targetPath as NSString).lastPathComponent)
         let streamUrl = try XCTUnwrap(rawStreamUrl)
         var req = URLRequest(url: try XCTUnwrap(URL(string: streamUrl)))
         req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")

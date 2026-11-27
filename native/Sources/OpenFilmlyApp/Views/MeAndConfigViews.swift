@@ -1,812 +1,1038 @@
 import OpenFilmlyCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-// MARK: - 「我的」个人中心（1:1 对齐 Flutter me_page.dart）
+#if os(macOS)
+import AppKit
+#endif
 
+// MARK: - 「我的」页（对应 Flutter `lib/features/home/me_page.dart`）
+
+/// 「我的」页：极简单色组件 + 双主题卡片。
+/// 顶部展示品牌身份与实时媒体库统计，下方为单色分组导航列表。
 public struct MeView: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
     public init() {}
 
-    private var moviesCount: Int { appState.mediaForShelf(.movie).count }
-    private var tvCount: Int { appState.mediaForShelf(.tv).count }
-    private var favCount: Int { appState.favoriteMedia.count }
-    private var sourcesCount: Int { appState.config.resourceSources.count + appState.config.selectedFolders.count }
+    private static let browse: [(shelf: LibraryShelf, icon: String)] = [
+        (.anime, "circle.circle"),
+        (.variety, "play.tv"),
+        (.concert, "music.note"),
+        (.documentary, "book.fill"),
+        (.other, "ellipsis"),
+    ]
 
     public var body: some View {
+        let hPad = SmcMetrics.horizontalPadding
+        // 与侧边栏 / 海报墙同口径：互斥货架计数（电影 / 电视剧必须已匹配 TMDB）、同剧去重。
+        let snapshot = appState.librarySnapshot
+        let movieCount = snapshot.count(for: .movie)
+        let tvCount = snapshot.count(for: .tv)
+        let favoriteCount = snapshot.favorites.count
+        let sourceCount = appState.config.resourceSources.filter(\.enabled).count
+        let isUnlocked = appState.entitlementStore.isEntitled
+
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text("我的")
-                    .font(.system(size: 30, weight: .bold))
-                    .tracking(-0.6)
+                    .font(.system(size: 30, weight: .heavy))
+                    .smcMetrics(30, tracking: -0.9)
                     .foregroundStyle(t.textPrimary)
+                    .padding(.bottom, 16)
 
-                // 品牌统计卡
-                FilmlyCard(radius: 18, padding: 18) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 12) {
-                            FilmlyBrandIcon(size: 46)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Open Filmly")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("私人智能影音库 · 无广告纯净观影")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.textMuted)
-                            }
-                            Spacer()
-                            if appState.entitlementStore.isEntitled {
-                                FilmlyBadge("PRO", tone: .gold)
-                            }
-                        }
+                brandCard(
+                    movieCount: movieCount,
+                    tvCount: tvCount,
+                    favoriteCount: favoriteCount,
+                    sourceCount: sourceCount
+                )
 
-                        Divider().overlay(t.divider)
-
-                        HStack(spacing: 0) {
-                            statCell(value: moviesCount, label: "电影") {
-                                appState.pushDestination(.shelfGrid(.movie))
-                            }
-                            statCell(value: tvCount, label: "剧集") {
-                                appState.pushDestination(.shelfGrid(.tv))
-                            }
-                            statCell(value: favCount, label: "收藏") {
-                                appState.pushDestination(.favorites)
-                            }
-                            statCell(value: sourcesCount, label: "文件源") {
-                                #if os(iOS)
-                                appState.selectedDockTab = .sources
-                                #else
-                                appState.selectMacSidebar(.sources)
-                                #endif
-                            }
-                        }
-                    }
-                }
-
-                // 影音与智能
-                FilmlySection("影音与智能") {
-                    FilmlyListTile(
-                        systemName: "heart.fill",
+                FilmlySectionHeader("影音与智能", style: .index)
+                    .padding(.top, 22)
+                FilmlySection(dividerIndent: 58) {
+                    SmcListTile(
+                        icon: "heart",
                         title: "收藏",
-                        trailingText: favCount > 0 ? "\(favCount)" : nil,
-                        emphasized: false
+                        trailingText: favoriteCount > 0 ? "\(favoriteCount)" : nil
                     ) {
-                        appState.pushDestination(.favorites)
+                        appState.shellPush(.favorites)
                     }
+                    .accessibilityIdentifier("me_favorites_entry")
 
-                    Divider().overlay(t.divider).padding(.leading, 58)
-
-                    FilmlyListTile(
-                        systemName: "sparkles",
+                    SmcListTile(
+                        icon: "sparkles",
                         title: "Filmly Agent",
-                        subtitle: appState.entitlementStore.isEntitled ? "全能片库管家 · 批处理与回滚" : "Open Filmly AI Pro 专属能力",
-                        badgeText: "PRO",
-                        emphasized: true
-                    ) {
-                        if appState.entitlementStore.isEntitled {
-                            appState.pushDestination(.agentWorkbench)
-                        } else {
-                            appState.pushDestination(.paywall)
+                        subtitle: "找片、体检与媒体库整理",
+                        trailingText: isUnlocked ? "已解锁" : "需买断",
+                        accentIcon: true,
+                        onTap: {
+                            // 未解锁 AI Pro 时先弹出一次性买断付费墙，解锁后再进入 Agent 工作台。
+                            appState.requireAiPro {
+                                appState.openAgent()
+                            }
+                        },
+                        badge: {
+                            SmcCompactBadge(label: "PRO", accent: isUnlocked)
                         }
-                    }
+                    )
                     .accessibilityIdentifier("me_agent_card")
-
-                    Divider().overlay(t.divider).padding(.leading, 58)
-
-                    FilmlyListTile(
-                        systemName: "text.magnifyingglass",
-                        title: "问 Filmly · 语义剧情检索",
-                        badgeText: "PRO",
-                        emphasized: false
-                    ) {
-                        appState.pushDestination(.askFilmly)
-                    }
                 }
 
-                // 浏览分类
-                let browseShelves: [LibraryShelf] = [.anime, .variety, .concert, .documentary, .other]
-                FilmlySection("浏览分类") {
-                    ForEach(browseShelves.indices, id: \.self) { idx in
-                        let shelf = browseShelves[idx]
-                        let count = appState.mediaForShelf(shelf).count
-                        FilmlyListTile(
-                            systemName: iconForShelf(shelf),
-                            title: shelf.label,
-                            trailingText: count > 0 ? "\(count)" : nil,
-                            emphasized: false
+                FilmlySectionHeader("浏览分类", style: .index)
+                    .padding(.top, 22)
+                FilmlySection(dividerIndent: 58) {
+                    ForEach(Self.browse, id: \.shelf) { item in
+                        let count = snapshot.count(for: item.shelf)
+                        SmcListTile(
+                            icon: item.icon,
+                            title: item.shelf.label,
+                            trailingText: count > 0 ? "\(count)" : nil
                         ) {
-                            appState.pushDestination(.shelfGrid(shelf))
+                            appState.shellPush(.shelfGrid(item.shelf))
                         }
-                        if idx < browseShelves.count - 1 {
-                            Divider().overlay(t.divider).padding(.leading, 58)
-                        }
+                        .accessibilityIdentifier("me_shelf_\(item.shelf.rawValue)")
                     }
                 }
 
-                // 应用
-                FilmlySection("应用") {
-                    FilmlyListTile(
-                        systemName: "gearshape.fill",
-                        title: "设置",
-                        subtitle: "主题、TMDB、SMB 默认连接与 AI 服务",
-                        emphasized: false
-                    ) {
-                        appState.pushDestination(.config)
+                FilmlySectionHeader("应用", style: .index)
+                    .padding(.top, 22)
+                FilmlySection(dividerIndent: 58) {
+                    SmcListTile(icon: "gearshape", title: "设置") {
+                        appState.shellPush(.config)
                     }
                     .accessibilityIdentifier("me_config_card")
                 }
             }
-            #if os(iOS)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 106)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(EdgeInsets(top: 12, leading: hPad, bottom: SmcMetrics.bottomClearance, trailing: hPad))
         }
         .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
-        #endif
+        .smcExtendsUnderBottomSafeArea()
     }
 
-    private func statCell(value: Int, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    /// 品牌身份与实时媒体库统计卡片。
+    private func brandCard(movieCount: Int, tvCount: Int, favoriteCount: Int, sourceCount: Int) -> some View {
+        FilmlyCard(radius: 18, padding: 18, glowAccent: true) {
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    FilmlyBrandIcon(size: 52, cornerRadius: 14)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Open Filmly")
+                            .font(.system(size: 18, weight: .heavy))
+                            .smcMetrics(18, tracking: -0.4)
+                            .foregroundStyle(t.textPrimary)
+                        Text("私人智能影音库 · 无广告纯净观影")
+                            .font(.system(size: 12.5))
+                            .smcMetrics(12.5)
+                            .foregroundStyle(t.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    FilmlyCircleButton(systemName: "slider.horizontal.3", size: 36, iconSize: 18, circle: false) {
+                        appState.shellPush(.config)
+                    }
+                    .accessibilityIdentifier("me_brand_settings_button")
+                    .accessibilityLabel("设置")
+                }
+
+                Rectangle()
+                    .fill(t.divider)
+                    .frame(height: 0.5)
+                    .padding(.top, 16)
+                    .padding(.bottom, 14)
+
+                HStack(spacing: 0) {
+                    statCell(label: "电影", value: movieCount) {
+                        appState.shellPush(.shelfGrid(.movie))
+                    }
+                    statCell(label: "剧集", value: tvCount) {
+                        appState.shellPush(.shelfGrid(.tv))
+                    }
+                    statCell(label: "收藏", value: favoriteCount) {
+                        appState.shellPush(.favorites)
+                    }
+                    statCell(label: "文件源", value: sourceCount) {
+                        appState.shellGo(.sources)
+                    }
+                }
+            }
+        }
+    }
+
+    private func statCell(label: String, value: Int, onTap: @escaping () -> Void) -> some View {
+        Button(action: onTap) {
             VStack(spacing: 3) {
-                Text("\(value)")
-                    .font(.system(size: 19, weight: .bold))
+                // verbatim：避免按本地化数字格式显示成「2,278」。
+                Text(verbatim: "\(value)")
+                    .font(.system(size: 19, weight: .heavy))
+                    .monospacedDigit()
+                    .smcMetrics(19, tracking: -0.4)
                     .foregroundStyle(t.textPrimary)
                 Text(label)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .smcMetrics(11.5)
                     .foregroundStyle(t.textMuted)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func iconForShelf(_ shelf: LibraryShelf) -> String {
-        switch shelf {
-        case .movie: return "film"
-        case .tv: return "tv"
-        case .anime: return "sparkles.tv"
-        case .variety: return "music.mic"
-        case .concert: return "music.note.list"
-        case .documentary: return "globe.asia.australia"
-        case .other: return "square.grid.2x2"
-        }
+        .accessibilityIdentifier("me_stat_\(label)")
     }
 }
 
-// MARK: - 系统设置页（1:1 对齐 Flutter config_page.dart，居中 640pt 分组布局）
+// MARK: - 设置页（对应 Flutter `lib/features/config/config_page.dart`）
 
+/// 分组设置页：外观主题、媒体库扫描、AI 服务、元数据 API、NAS / SMB 默认连接、
+/// AI 媒体理解、缓存管理与数据迁移。经 `AppState.configSave` 持久化。
 public struct ConfigView: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(AppState.self) private var appState
 
-    @State private var tmdbApiKey = ""
+    // 表单字段
+    @State private var host = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var domain = ""
+    @State private var share = ""
+    @State private var tmdb = ""
     @State private var tmdbApiBaseUrl = ""
     @State private var tmdbImageBaseUrl = ""
-    @State private var smbHost = ""
-    @State private var smbShare = ""
-    @State private var smbUsername = ""
-    @State private var smbPassword = ""
-    @State private var autoScanOnStartup = true
+    @State private var folders = ""
+    @State private var aiWorker = ""
+    @State private var aiModelDirectory = ""
+    @State private var aiIndexDirectory = ""
+    @State private var aiModel = ""
+    @State private var aiTargetLanguage = ""
+    @State private var autoScan = true
+    @State private var aiAllowRemoteText = false
     @State private var aiMemoryEnabled = true
-    @State private var savedToast: String?
+
+    // 页面状态
+    @State private var filled = false
+    @State private var obscurePass = true
+    @State private var obscureTmdb = true
+    @State private var saving = false
+    @State private var scanning = false
+    @State private var clearingCache = false
+    @State private var transferring = false
+    @State private var aiWorking = false
+
+    // 数据迁移
+    @State private var showImportPicker = false
+    @State private var pendingImport: PendingImport?
+    @State private var showExportPicker = false
+    @State private var exportDocument: ConfigDatabaseDocument?
 
     public init() {}
 
-    public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                #if os(macOS)
-                Text("设置")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(t.textPrimary)
-                #endif
-
-                // 1. 外观主题
-                FilmlySection("外观主题") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        FilmlySegmentedControl(
-                            options: FilmlyThemePreference.allCases,
-                            selection: Binding(
-                                get: { appState.themePreference },
-                                set: { newPref in Task { await appState.setTheme(newPref) } }
-                            ),
-                            idPrefix: "theme_segment"
-                        ) { $0.label }
-                    }
-                    .padding(14)
-                }
-
-                // 2. 媒体库
-                FilmlySection("媒体库") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("启动时自动扫描目录")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(t.textPrimary)
-                            Text("启动后自动发现新增影片与外挂字幕")
-                                .font(.system(size: 12))
-                                .foregroundStyle(t.textSecondary)
-                        }
-                        Spacer()
-                        FilmlySwitch(isOn: $autoScanOnStartup)
-                    }
-                    .padding(14)
-
-                    Divider().overlay(t.divider).padding(.leading, 14)
-
-                    FilmlyListTile(
-                        systemName: "arrow.triangle.2.circlepath",
-                        title: "立即扫描本地目录",
-                        trailingText: "\(appState.config.selectedFolders.count) 目录"
-                    ) {
-                        Task { await appState.scanLocalFolders() }
-                    }
-                }
-
-                // 3. AI 服务与权益
-                let activeLlmId = appState.config.effectiveLlmSettings.activeProviderId
-                let activeLlmName = LlmProviderPresets.byIdOrCustom(activeLlmId).displayName
-                FilmlySection("AI 服务与权益") {
-                    FilmlyListTile(
-                        systemName: "cpu",
-                        title: "AI 服务",
-                        subtitle: "11 家大模型预设与自定义 OpenAI 兼容端点",
-                        trailingText: activeLlmName,
-                        emphasized: true
-                    ) {
-                        appState.pushDestination(.aiSettings)
-                    }
-                    .accessibilityIdentifier("config_ai_settings_row")
-
-                    Divider().overlay(t.divider).padding(.leading, 58)
-
-                    FilmlyListTile(
-                        systemName: "crown.fill",
-                        title: "Open Filmly AI Pro",
-                        subtitle: "一次买断终身解锁，包含调试与恢复购买",
-                        trailingText: appState.entitlementStore.isEntitled ? "已解锁" : appState.entitlementStore.product.displayPrice,
-                        badgeText: appState.entitlementStore.isEntitled ? "PRO" : nil,
-                        emphasized: true
-                    ) {
-                        appState.pushDestination(.paywall)
-                    }
-                    .accessibilityIdentifier("config_paywall_row")
-
-                    Divider().overlay(t.divider).padding(.leading, 58)
-
-                    FilmlyListTile(
-                        systemName: "brain.head.profile",
-                        title: "智能索引与片库体检中心",
-                        emphasized: false
-                    ) {
-                        appState.pushDestination(.intelligenceHub)
-                    }
-                }
-
-                // 4. 元数据 API
-                FilmlySection("元数据 API") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        configField("TMDB API Key", placeholder: "输入 TMDB v3 API Key", text: $tmdbApiKey, isSecure: true)
-                        configField("TMDB API 镜像基址（可选）", placeholder: TmdbMetadataService.defaultApiBaseUrl, text: $tmdbApiBaseUrl)
-                        configField("TMDB 图片 CDN 镜像（可选）", placeholder: TmdbMetadataService.defaultImageBaseUrl, text: $tmdbImageBaseUrl)
-
-                        FilmlyButton("立即同步 TMDB 元数据", systemImage: "sparkles", variant: .secondary, fullWidth: true) {
-                            Task { await appState.syncTmdbMetadata() }
-                        }
-                        .accessibilityIdentifier("config_sync_tmdb_button")
-                    }
-                    .padding(14)
-                }
-
-                // 5. NAS / SMB 默认连接
-                FilmlySection("NAS / SMB 默认连接", footer: "当已入库作品未显式保存账号密码时，将回退使用此处默认凭证连接 SMB。") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        configField("主机 / IP", placeholder: "192.168.31.252", text: $smbHost)
-                        configField("默认共享名", placeholder: "wd", text: $smbShare)
-                        configField("用户名", placeholder: "guest", text: $smbUsername)
-                        configField("密码", placeholder: "留空使用匿名或无密码登录", text: $smbPassword, isSecure: true)
-                    }
-                    .padding(14)
-                }
-
-                // 6. AI 媒体理解
-                FilmlySection("AI 媒体理解") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("启用个人观影记忆")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(t.textPrimary)
-                            Text("纯本地记录题材偏好，不上传原片与隐私密钥")
-                                .font(.system(size: 12))
-                                .foregroundStyle(t.textSecondary)
-                        }
-                        Spacer()
-                        FilmlySwitch(isOn: $aiMemoryEnabled)
-                    }
-                    .padding(14)
-                }
-
-                // 7. 缓存管理
-                FilmlySection("缓存管理") {
-                    HStack {
-                        FilmlyIconPlate(systemName: "internaldrive", emphasized: false, size: 32)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("海报与图片磁盘缓存")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(t.textPrimary)
-                            Text("当前占用 \(ByteCountFormatter.string(fromByteCount: appState.imageCacheBytes, countStyle: .file))")
-                                .font(.system(size: 12))
-                                .foregroundStyle(t.textSecondary)
-                        }
-                        Spacer()
-                        FilmlyButton("清理缓存", variant: .secondary) {
-                            Task { await appState.clearImageCache() }
-                        }
-                    }
-                    .padding(14)
-                }
-
-                if let savedToast {
-                    Text(savedToast)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(t.success)
-                }
-
-                FilmlyButton("保存设置", variant: .accent, fullWidth: true) {
-                    Task {
-                        var updated = appState.config
-                        updated.tmdbApiKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.tmdbApiBaseUrl = tmdbApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.tmdbImageBaseUrl = tmdbImageBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.smbHost = smbHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.smbShare = smbShare.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.smbUsername = smbUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.smbPassword = smbPassword
-                        updated.autoScanOnStartup = autoScanOnStartup
-                        updated.aiMemoryEnabled = aiMemoryEnabled
-                        await appState.saveConfig(updated)
-                        savedToast = "设置已保存"
-                    }
-                }
-            }
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
-            #if os(iOS)
-            .padding(18)
-            .padding(.bottom, 108)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            #endif
-        }
-        .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .onAppear {
-            tmdbApiKey = appState.config.tmdbApiKey
-            tmdbApiBaseUrl = appState.config.tmdbApiBaseUrl
-            tmdbImageBaseUrl = appState.config.tmdbImageBaseUrl
-            smbHost = appState.config.smbHost
-            smbShare = appState.config.smbShare
-            smbUsername = appState.config.smbUsername
-            smbPassword = appState.config.smbPassword
-            autoScanOnStartup = appState.config.autoScanOnStartup
-            aiMemoryEnabled = appState.config.aiMemoryEnabled
-        }
-    }
-
-    private func configField(_ label: String, placeholder: String, text: Binding<String>, isSecure: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.textSecondary)
-            Group {
-                if isSecure {
-                    SecureField(placeholder, text: text)
-                } else {
-                    TextField(placeholder, text: text)
-                }
-            }
-            .textFieldStyle(.plain)
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-            .foregroundStyle(t.textPrimary)
-        }
-    }
-}
-
-// MARK: - 11 家 AI 服务商管理页面
-
-public struct AiProviderSettingsView: View {
-    @Environment(\.filmlyTokens) private var t
-    @Environment(AppState.self) private var appState
-
-    @State private var selectedProviderId: String = "gemini"
-    @State private var apiKeyInput: String = ""
-    @State private var baseUrlInput: String = ""
-    @State private var modelInput: String = ""
-    @State private var testStatusMessage: String?
-    @State private var testSucceeded: Bool?
-    @State private var isTesting = false
-
-    public init() {}
-
-    private var selectedPreset: LlmProviderPreset {
-        LlmProviderPresets.byIdOrCustom(selectedProviderId)
+    fileprivate struct PendingImport: Equatable {
+        let path: String
+        let displayName: String
+        let isStaged: Bool
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("选择并配置任意一家兼容大模型，作为 Ask Filmly 与 Media Agent 的核心驱动。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(t.textSecondary)
+        ZStack {
+            if appState.isReady {
+                formBody
+            } else {
+                FilmlyLoadingIndicator()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
-                // 11 家服务商选择网格
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], spacing: 8) {
-                    ForEach(LlmProviderPresets.all) { preset in
-                        let active = preset.id == selectedProviderId
-                        let isGlobalActive = preset.id == appState.config.effectiveLlmSettings.activeProviderId
-                        Button {
-                            selectProvider(preset.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
-                                    Text(preset.id == "custom" ? "自定义端点" : preset.displayName)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(active ? t.accent : t.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if active {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(t.accent)
-                                    }
-                                }
-                                Text(isGlobalActive ? "当前默认" : preset.kind.rawValue)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(active ? t.accent.opacity(0.85) : t.textMuted)
-                                    .lineLimit(1)
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 11).fill(active ? t.accentSoft : t.surface1))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11)
-                                    .strokeBorder(active ? t.accent : t.borderSubtle, lineWidth: active ? 1.1 : FilmlyThemeTokens.borderWidth)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("ai_provider_pill_\(preset.id)")
-                    }
+            if let pending = pendingImport, !transferring {
+                ConfigImportConfirmDialog(
+                    pending: pending,
+                    onCancel: { cancelPendingImport() },
+                    onConfirm: { Task { await runImport(pending) } }
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: pendingImport)
+        .background(t.canvas.ignoresSafeArea())
+        .smcExtendsUnderBottomSafeArea()
+        .onAppear { fillIfNeeded() }
+        .onChange(of: appState.isReady) { _, _ in fillIfNeeded() }
+        .fileImporter(
+            isPresented: $showImportPicker,
+            allowedContentTypes: ConfigDatabaseDocument.importableTypes,
+            allowsMultipleSelection: false
+        ) { result in
+            handleImportSelection(result)
+        }
+        .fileExporter(
+            isPresented: $showExportPicker,
+            document: exportDocument,
+            contentType: ConfigDatabaseDocument.sqliteType,
+            defaultFilename: "open_filmly-backup.sqlite"
+        ) { result in
+            handleExportCompletion(result)
+        }
+    }
+
+    // MARK: 表单
+
+    private var formBody: some View {
+        let isMobile = SmcMetrics.isMobile
+        let hPad = SmcMetrics.horizontalPadding
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                FilmlyPageHeader(
+                    title: "设置",
+                    subtitle: "管理外观主题、媒体库、元数据来源与缓存。",
+                    onBack: { appState.shellGoBack() }
+                )
+                .padding(.bottom, isMobile ? 20 : 28)
+
+                themeSection
+                librarySection(isMobile: isMobile).padding(.top, 20)
+                aiServiceSection.padding(.top, 20)
+                metadataSection(isMobile: isMobile).padding(.top, 20)
+                smbSection.padding(.top, 20)
+                aiUnderstandingSection(isMobile: isMobile).padding(.top, 20)
+                cacheSection.padding(.top, 24)
+                migrationSection.padding(.top, 24)
+
+                FilmlyButton(
+                    saving ? "保存中…" : "保存设置",
+                    systemImage: "checkmark",
+                    variant: .primary,
+                    fullWidth: true,
+                    isLoading: saving
+                ) {
+                    Task { await save() }
                 }
+                .accessibilityIdentifier("config_save_button")
+                .padding(.top, 28)
 
-                // 当前选中服务商参数卡片
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Text(selectedPreset.displayName)
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(t.textPrimary)
-                            Spacer()
-                            FilmlyBadge(selectedPreset.requiresApiKey ? "需 API Key" : "本地免 Key", tone: .accent)
-                        }
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("API Key")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(t.textSecondary)
-                            SecureField(selectedPreset.requiresApiKey ? "粘贴 \(selectedPreset.displayName) API Key" : "本地 Ollama 可留空", text: $apiKeyInput)
-                                .textFieldStyle(.plain)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                                .foregroundStyle(t.textPrimary)
-                                .accessibilityIdentifier("ai_apikey_field")
-                        }
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Base URL")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(t.textSecondary)
-                            TextField(selectedPreset.defaultBaseUrl.isEmpty ? "https://api.example.com/v1" : selectedPreset.defaultBaseUrl, text: $baseUrlInput)
-                                .textFieldStyle(.plain)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                                .foregroundStyle(t.textPrimary)
-                                .accessibilityIdentifier("ai_baseurl_field")
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("模型名称（Model）")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(t.textSecondary)
-                            TextField(selectedPreset.defaultModel.isEmpty ? "输入模型 ID" : selectedPreset.defaultModel, text: $modelInput)
-                                .textFieldStyle(.plain)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(t.surface2))
-                                .foregroundStyle(t.textPrimary)
-                                .accessibilityIdentifier("ai_model_field")
-
-                            if !selectedPreset.suggestedModels.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        ForEach(selectedPreset.suggestedModels, id: \.self) { m in
-                                            Button {
-                                                modelInput = m
-                                            } label: {
-                                                Text(m)
-                                                    .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(modelInput == m ? t.onAccent : t.textSecondary)
-                                                    .padding(.horizontal, 10)
-                                                    .padding(.vertical, 5)
-                                                    .background(Capsule().fill(modelInput == m ? t.accent : t.surface2))
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            FilmlyButton("保存并设为默认", variant: .accent, fullWidth: true) {
-                                Task { await persistSelection() }
-                            }
-                            .accessibilityIdentifier("ai_save_button")
-
-                            FilmlyButton(isTesting ? "检测中" : "测试连接", variant: .secondary) {
-                                Task { await runConnectivityTest() }
-                            }
-                            .accessibilityIdentifier("ai_test_button")
-                        }
-
-                        if let testStatusMessage {
-                            Text(testStatusMessage)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(testSucceeded == true ? t.success : t.danger)
-                        }
-                    }
+                if kDevUnlockBuild {
+                    DeveloperPurchaseDebugSection()
+                        .padding(.top, 24)
                 }
             }
-            #if os(iOS)
-            .padding(18)
-            .padding(.bottom, 108)
-            #else
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
+            .padding(
+                EdgeInsets(
+                    top: isMobile ? 12 : 28,
+                    leading: hPad,
+                    bottom: SmcMetrics.bottomClearance,
+                    trailing: hPad
+                )
+            )
+            .frame(maxWidth: 640, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            FilmlySectionHeader(title, style: .index)
+            FilmlyCard(radius: 18, padding: 16) {
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: 外观主题
+
+    private var themeSection: some View {
+        section("外观主题") {
+            FilmlySegmentedControl(
+                options: [FilmlyThemePreference.dark, .light, .system],
+                selection: Binding(
+                    get: { appState.themePreference },
+                    set: { preference in Task { await appState.configSetTheme(preference) } }
+                ),
+                idPrefix: "theme_segment",
+                icon: { preference in
+                    switch preference {
+                    case .dark: return "moon"
+                    case .light: return "sun.max"
+                    case .system: return "a.circle"
+                    }
+                },
+                label: { $0.label }
+            )
+        }
+    }
+
+    // MARK: 媒体库
+
+    private func librarySection(isMobile: Bool) -> some View {
+        section("媒体库") {
+            if !isMobile {
+                field(
+                    $folders,
+                    label: "扫描目录（每行一个）",
+                    hint: "/Volumes/Media/Movies\n/Volumes/Media/TV",
+                    lines: 4,
+                    identifier: "config_folders_field"
+                )
+            }
+            toggleRow(
+                title: "启动时自动扫描",
+                subtitle: "打开应用时增量扫描已配置来源并补全元数据",
+                isOn: $autoScan,
+                identifier: "config_auto_scan_switch"
+            )
+            if !isMobile {
+                FilmlyButton(
+                    scanning ? "扫描中…" : "保存并扫描目录",
+                    systemImage: "text.magnifyingglass",
+                    variant: .primary,
+                    isLoading: scanning
+                ) {
+                    Task { await scanLibrary() }
+                }
+                .accessibilityIdentifier("config_scan_button")
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    // MARK: AI 服务
+
+    private var aiServiceSection: some View {
+        let llm = appState.config.effectiveLlmSettings
+        let activeId = llm.activeProviderId
+        let isConfigured = llm.isProviderConfigured(activeId)
+        let preset = LlmProviderPresets.byIdOrCustom(activeId)
+        let resolvedModel = llm.resolveCredential(activeId)?.model
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let activeModel = resolvedModel.isEmpty ? preset.defaultModel : resolvedModel
+        let statusText = isConfigured ? "\(preset.displayName) · \(activeModel)" : "未配置，点击设置"
+
+        return section("AI 服务") {
+            ConfigAiServiceEntry(statusText: statusText, isConfigured: isConfigured) {
+                appState.shellPush(.aiSettings)
+            }
+            .accessibilityIdentifier("config_ai_settings_row")
+        }
+    }
+
+    // MARK: 元数据 API
+
+    private func metadataSection(isMobile: Bool) -> some View {
+        section("元数据 API") {
+            field(
+                $tmdb,
+                label: "TMDB API Key",
+                hint: "用于抓取海报、评分、简介",
+                obscure: $obscureTmdb,
+                identifier: "config_tmdb_api_key"
+            )
+            field(
+                $tmdbApiBaseUrl,
+                label: "TMDB API 镜像地址（可选）",
+                hint: "留空默认 https://api.themoviedb.org/3",
+                identifier: "config_tmdb_api_base_url"
+            )
+            field(
+                $tmdbImageBaseUrl,
+                label: "TMDB 图片镜像地址（可选）",
+                hint: "留空默认 https://image.tmdb.org/t/p",
+                identifier: "config_tmdb_image_base_url"
+            )
+            Text(isMobile ? "配置完成后点击保存即可立即生效。" : "API 设置可以单独保存，不需要先填写扫描目录。")
+                .font(.system(size: 12))
+                .smcMetrics(12, height: 1.45)
+                .foregroundStyle(t.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 12)
+            FilmlyButton(
+                saving ? "保存中…" : "保存元数据设置",
+                systemImage: "square.and.arrow.down",
+                variant: .secondary,
+                isLoading: saving
+            ) {
+                Task { await save() }
+            }
+            .accessibilityIdentifier("config_save_metadata_button")
+        }
+    }
+
+    // MARK: NAS / SMB 默认连接
+
+    private var smbSection: some View {
+        section("NAS / SMB 默认连接") {
+            field($host, label: "主机地址", hint: "192.168.1.100", identifier: "config_smb_host")
+            field($username, label: "用户名", identifier: "config_smb_username")
+            field($password, label: "密码", obscure: $obscurePass, identifier: "config_smb_password")
+            field($domain, label: "域 / 工作组（可选）", hint: "WORKGROUP", identifier: "config_smb_domain")
+            field($share, label: "默认共享（可选）", identifier: "config_smb_share")
+        }
+    }
+
+    // MARK: AI 媒体理解
+
+    private func aiUnderstandingSection(isMobile: Bool) -> some View {
+        section("AI 媒体理解") {
+            if !isMobile {
+                field(
+                    $aiWorker,
+                    label: "本地 Worker 路径（可选）",
+                    hint: "/Applications/Open Filmly.app/.../ai-worker",
+                    identifier: "config_ai_worker_path"
+                )
+                field(
+                    $aiModelDirectory,
+                    label: "本地模型目录（可选）",
+                    hint: "/Users/你/Models",
+                    identifier: "config_ai_model_directory"
+                )
+                field($aiModel, label: "默认模型", hint: "tiny", identifier: "config_ai_model")
+                field($aiTargetLanguage, label: "字幕目标语言", hint: "zh-CN", identifier: "config_ai_target_language")
+                field(
+                    $aiIndexDirectory,
+                    label: "AI 索引目录（可选）",
+                    hint: "留空使用应用支持目录",
+                    identifier: "config_ai_index_directory"
+                )
+            }
+            toggleRow(
+                title: "允许云端处理文本片段",
+                subtitle: "默认关闭；不会自动上传视频文件",
+                isOn: $aiAllowRemoteText,
+                identifier: "config_ai_remote_text_switch"
+            )
+            toggleRow(
+                title: "记录本地观看记忆",
+                subtitle: "用于观看回顾和本地推荐；关闭后不再写入观看事件",
+                isOn: $aiMemoryEnabled,
+                identifier: "config_ai_memory_switch"
+            )
+            Text("AI 索引与媒体库数据库分开保存，删除或重建 AI 索引不会影响媒体、收藏和播放进度。")
+                .font(.system(size: 12))
+                .smcMetrics(12, height: 1.45)
+                .foregroundStyle(t.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+            FilmlyButton(
+                saving ? "保存中…" : "保存 AI 设置",
+                systemImage: "sparkles",
+                variant: .secondary,
+                isLoading: saving
+            ) {
+                Task { await save() }
+            }
+            .accessibilityIdentifier("config_save_ai_button")
+            #if os(macOS)
+            FilmlyButton(
+                aiWorking ? "AI 转录中…" : "选择视频生成 AI 字幕",
+                systemImage: "captions.bubble",
+                variant: .secondary,
+                isLoading: aiWorking
+            ) {
+                generateAiSubtitle()
+            }
+            .accessibilityIdentifier("config_generate_ai_subtitle_button")
+            .padding(.top, 10)
             #endif
         }
-        .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationTitle("多模型 AI 配置")
-        #endif
-        .onAppear {
-            selectProvider(appState.config.effectiveLlmSettings.activeProviderId)
+    }
+
+    // MARK: 缓存管理
+
+    private var cacheSection: some View {
+        section("缓存管理") {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("清除海报缓存")
+                        .font(.system(size: 15, weight: .medium))
+                        .smcMetrics(15)
+                        .foregroundStyle(t.textPrimary)
+                    Text("删除本地缓存的海报图片，下次将重新下载")
+                        .font(.system(size: 12))
+                        .smcMetrics(12)
+                        .foregroundStyle(t.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                FilmlyButton(
+                    clearingCache ? "清除中…" : "清除",
+                    variant: .secondary,
+                    isLoading: clearingCache
+                ) {
+                    Task { await clearImageCache() }
+                }
+                .accessibilityIdentifier("config_clear_cache_button")
+            }
         }
     }
 
-    private func selectProvider(_ id: String) {
-        selectedProviderId = id
-        let preset = LlmProviderPresets.byIdOrCustom(id)
-        let saved = appState.config.effectiveLlmSettings.providers[id]
-        apiKeyInput = saved?.apiKey ?? ""
-        baseUrlInput = (saved?.baseUrl.isEmpty == false) ? (saved?.baseUrl ?? "") : preset.defaultBaseUrl
-        modelInput = (saved?.model.isEmpty == false) ? (saved?.model ?? "") : preset.defaultModel
-        testStatusMessage = nil
+    // MARK: 数据迁移
+
+    private var migrationSection: some View {
+        section("数据迁移") {
+            Text("覆盖安装不会自动复制其他设备的数据。导出数据库后，可通过 AirDrop、文件共享或“文件”App 放到另一台设备再导入。导入前会自动备份当前设备数据。")
+                .font(.system(size: 12))
+                .smcMetrics(12, height: 1.5)
+                .foregroundStyle(t.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 14)
+            FilmlyButton(
+                transferring ? "处理中…" : "导入数据库",
+                systemImage: "arrow.down.to.line",
+                variant: .secondary,
+                isLoading: transferring
+            ) {
+                beginImport()
+            }
+            .accessibilityIdentifier("config_import_database_button")
+            FilmlyButton(
+                transferring ? "处理中…" : "导出数据库",
+                systemImage: "arrow.up.to.line",
+                variant: .secondary,
+                isLoading: transferring
+            ) {
+                Task { await beginExport() }
+            }
+            .accessibilityIdentifier("config_export_database_button")
+            .padding(.top, 10)
+        }
     }
 
-    private func persistSelection() async {
-        let cfg = LlmProviderConfig(
-            apiKey: apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines),
-            baseUrl: baseUrlInput.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: modelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: 表单行
+
+    private func field(
+        _ text: Binding<String>,
+        label: String,
+        hint: String = "",
+        obscure: Binding<Bool>? = nil,
+        lines: Int = 1,
+        identifier: String? = nil
+    ) -> some View {
+        SmcTextField(
+            label: label,
+            text: text,
+            hint: hint,
+            isSecure: obscure?.wrappedValue ?? false,
+            lines: lines,
+            identifier: identifier
+        ) {
+            if let obscure {
+                // Material `IconButton`：48×48 点击区，图标 19。
+                Button {
+                    obscure.wrappedValue.toggle()
+                } label: {
+                    FilmlyIcon(obscure.wrappedValue ? "eye.fill" : "eye.slash.fill", size: 19)
+                        .foregroundStyle(t.textMuted)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(obscure.wrappedValue ? "显示" : "隐藏")
+            }
+        }
+        .padding(.bottom, 14)
+    }
+
+    private func toggleRow(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>,
+        identifier: String
+    ) -> some View {
+        FilmlySwitchTile(
+            title: title,
+            subtitle: subtitle,
+            isOn: isOn,
+            padding: EdgeInsets(top: 0, leading: 0, bottom: 14, trailing: 0)
         )
-        await appState.updateLlmProvider(providerId: selectedProviderId, providerConfig: cfg, activate: true)
+        .accessibilityIdentifier(identifier)
     }
 
-    private func runConnectivityTest() async {
-        isTesting = true
-        defer { isTesting = false }
-        await persistSelection()
-        let result = await appState.testLlmConnection(providerId: selectedProviderId)
-        testSucceeded = result.ok
-        testStatusMessage = result.message
+    // MARK: 取值 / 组装
+
+    private func fillIfNeeded() {
+        guard !filled, appState.isReady else { return }
+        let c = appState.config
+        host = c.smbHost
+        username = c.smbUsername
+        password = c.smbPassword
+        domain = c.smbDomain
+        share = c.smbShare
+        tmdb = c.tmdbApiKey
+        tmdbApiBaseUrl = c.tmdbApiBaseUrl
+        tmdbImageBaseUrl = c.tmdbImageBaseUrl
+        folders = c.selectedFolders.joined(separator: "\n")
+        aiWorker = c.aiWorkerPath
+        aiModelDirectory = c.aiModelDirectory
+        aiIndexDirectory = c.aiIndexDirectory
+        aiModel = c.aiModel
+        aiTargetLanguage = c.aiTargetLanguage
+        aiAllowRemoteText = c.aiAllowRemoteText
+        aiMemoryEnabled = c.aiMemoryEnabled
+        autoScan = c.autoScanOnStartup
+        filled = true
+    }
+
+    private static func trimmed(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 以当前已持久化的配置为底（保留主题、AI 服务商、文件来源等本页不编辑的字段），覆盖表单字段。
+    private func buildConfig() -> AppConfig {
+        var next = appState.config
+        let user = Self.trimmed(username)
+        next.smbHost = Self.trimmed(host)
+        next.smbUsername = user.isEmpty ? "guest" : user
+        next.smbPassword = password
+        next.smbDomain = Self.trimmed(domain)
+        next.smbShare = Self.trimmed(share)
+        next.tmdbApiKey = Self.trimmed(tmdb)
+        next.tmdbApiBaseUrl = Self.trimmed(tmdbApiBaseUrl)
+        next.tmdbImageBaseUrl = Self.trimmed(tmdbImageBaseUrl)
+        next.aiAllowRemoteText = aiAllowRemoteText
+        next.aiMemoryEnabled = aiMemoryEnabled
+        next.autoScanOnStartup = autoScan
+        // 扫描目录与本地 Worker 相关字段只在桌面端可编辑；移动端保持已存值不动。
+        if !SmcMetrics.isMobile {
+            next.selectedFolders = folders
+                .split(whereSeparator: \.isNewline)
+                .map { Self.trimmed(String($0)) }
+                .filter { !$0.isEmpty }
+            next.aiWorkerPath = Self.trimmed(aiWorker)
+            next.aiModelDirectory = Self.trimmed(aiModelDirectory)
+            next.aiIndexDirectory = Self.trimmed(aiIndexDirectory)
+            let model = Self.trimmed(aiModel)
+            next.aiModel = model.isEmpty ? "tiny" : model
+            let language = Self.trimmed(aiTargetLanguage)
+            next.aiTargetLanguage = language.isEmpty ? "zh-CN" : language
+        }
+        return next
+    }
+
+    // MARK: 动作
+
+    private func save() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await appState.configSave(buildConfig())
+            appState.showToast("设置已保存")
+        } catch {
+            appState.showToast("保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func scanLibrary() async {
+        guard !scanning else { return }
+        let config = buildConfig()
+        if config.selectedFolders.isEmpty {
+            appState.showToast("请先填写至少一个扫描目录")
+            return
+        }
+        scanning = true
+        defer { scanning = false }
+        do {
+            let message = try await appState.configScanLibrary(config)
+            appState.showToast(message)
+        } catch {
+            appState.showToast("扫描失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func clearImageCache() async {
+        guard !clearingCache else { return }
+        clearingCache = true
+        defer { clearingCache = false }
+        await appState.configClearImageCache()
+        appState.showToast("海报缓存已清除")
+    }
+
+    #if os(macOS)
+    private func generateAiSubtitle() {
+        guard !aiWorking else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ["mkv", "mp4", "mov", "m4v", "avi", "webm", "ts", "m2ts"]
+            .compactMap { UTType(filenameExtension: $0) }
+        panel.message = "视频文件"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        if Self.trimmed(appState.config.aiWorkerPath).isEmpty {
+            appState.showToast("请先填写本地 Worker 路径")
+            return
+        }
+        aiWorking = true
+        Task {
+            defer { aiWorking = false }
+            do {
+                let message = try await appState.configGenerateAiSubtitle(videoPath: url.path)
+                appState.showToast(message)
+            } catch {
+                appState.showToast("AI 转录失败：\(error.localizedDescription)")
+            }
+        }
+    }
+    #endif
+
+    // MARK: 数据迁移动作
+
+    private func discardExportSnapshot() {
+        if let document = exportDocument {
+            try? FileManager.default.removeItem(at: document.url.deletingLastPathComponent())
+        }
+        exportDocument = nil
+    }
+
+    private func beginExport() async {
+        guard !transferring else { return }
+        transferring = true
+        defer { transferring = false }
+        // 上一次导出若在保存面板里被取消，临时快照还留着：先清掉。
+        discardExportSnapshot()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("filmly_export_\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let target = directory.appendingPathComponent("open_filmly-backup.sqlite")
+            _ = try await appState.configExportDatabase(toPath: target.path)
+            exportDocument = ConfigDatabaseDocument(url: target)
+            // 快照已备好，交给系统保存面板选择位置并写出。
+            showExportPicker = true
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            appState.showToast("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func handleExportCompletion(_ result: Result<URL, Error>) {
+        discardExportSnapshot()
+        switch result {
+        case .success(let url):
+            appState.showToast("已导出数据库：\(url.lastPathComponent)")
+        case .failure(let error):
+            // 用户在保存面板里点了取消：与 Flutter 一致，静默结束。
+            if (error as? CocoaError)?.code == .userCancelled { return }
+            appState.showToast("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func beginImport() {
+        guard !transferring else { return }
+        if let staged = appState.configStagedMigrationPath() {
+            pendingImport = PendingImport(
+                path: staged,
+                displayName: URL(fileURLWithPath: staged).lastPathComponent,
+                isStaged: true
+            )
+        } else {
+            showImportPicker = true
+        }
+    }
+
+    private func handleImportSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as? CocoaError)?.code == .userCancelled { return }
+            appState.showToast("导入失败：\(error.localizedDescription)")
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            // 选中的文件在沙盒外：趁安全作用域有效先拷到临时目录，再让 SQLite 只读打开副本。
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("filmly_import_\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let copy = directory.appendingPathComponent(url.lastPathComponent)
+                try FileManager.default.copyItem(at: url, to: copy)
+                pendingImport = PendingImport(path: copy.path, displayName: url.lastPathComponent, isStaged: false)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                appState.showToast("导入失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func cleanupTemporaryImport(_ pending: PendingImport) {
+        guard !pending.isStaged else { return }
+        try? FileManager.default.removeItem(
+            at: URL(fileURLWithPath: pending.path).deletingLastPathComponent()
+        )
+    }
+
+    private func cancelPendingImport() {
+        if let pending = pendingImport { cleanupTemporaryImport(pending) }
+        pendingImport = nil
+    }
+
+    private func runImport(_ pending: PendingImport) async {
+        guard !transferring else { return }
+        transferring = true
+        pendingImport = nil
+        defer {
+            cleanupTemporaryImport(pending)
+            transferring = false
+        }
+        do {
+            let result = try await appState.configImportDatabase(fromPath: pending.path, isStaged: pending.isStaged)
+            // 导入会带来对方设备的配置：用最新配置重新填充表单。
+            filled = false
+            fillIfNeeded()
+            appState.showToast(
+                "导入完成：媒体 \(result.mediaRows) 条，剧集 \(result.episodeRows) 条；当前数据备份已保存在 App 文档目录。"
+            )
+        } catch {
+            appState.showToast("导入失败：\(error.localizedDescription)")
+        }
     }
 }
 
-// MARK: - Open Filmly AI Pro 付费墙（StoreKit 2 买断 + Debug 调试面板）
+// MARK: - 设置页：AI 服务入口行
 
-public struct AiProPaywallView: View {
+/// 「AI 服务与模型」入口：36×36 强调色图标槽 + 标题 + 状态点与当前模型 + 箭头。
+private struct ConfigAiServiceEntry: View {
     @Environment(\.filmlyTokens) private var t
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppState.self) private var appState
 
-    public init() {}
+    let statusText: String
+    let isConfigured: Bool
+    let onTap: () -> Void
 
-    private let features: [(icon: String, title: String, detail: String)] = [
-        ("sparkles", "Media Agent 全能片库管家", "支持斜杠命令与自然语言编排、批量规范命名与快照一键回滚"),
-        ("text.magnifyingglass", "Ask Filmly 语义台词检索", "直接用回忆中的台词或剧情寻找作品并精确跳转到帧时间戳"),
-        ("eye.slash.fill", "播放器内防剧透伴看守卫", "强制锁定已看时间线进度过滤未看剧本，放心聊细节与伏笔"),
-        ("cpu", "11 家大模型接入与本机直连", "支持 Gemini、OpenAI、Claude、DeepSeek、Ollama 及任意兼容端点"),
-        ("rectangle.stack.fill", "智能动态合集与片库体检", "自动识别 4K/HDR/编码兼容性并生成可持久化精选合集"),
-        ("heart.text.square.fill", "本地优先个人观影记忆", "不上传影视原片与密钥，纯本地 SQLite 记录喜好与观影风格"),
-    ]
+    @State private var hovered = false
 
-    public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                FilmlyCard(radius: 22, padding: 20) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            FilmlyBadge("ONE-TIME UNLOCK · 永久买断", tone: .gold)
-                            Spacer()
-                            if appState.entitlementStore.isEntitled {
-                                FilmlyBadge("已激活", tone: .success)
-                            }
-                        }
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Button(action: onTap) {
+            HStack(spacing: 0) {
+                FilmlyIcon("sparkles", size: 19)
+                    .foregroundStyle(t.iconPlateAccentFg)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(t.iconPlateAccentBg)
+                    )
+                    .padding(.trailing, 12)
 
-                        Text("Open Filmly AI Pro")
-                            .font(.system(size: 28, weight: .bold))
-                            .foregroundStyle(t.textPrimary)
-
-                        Text("一次付费永久拥有全部智能体验。无订阅捆绑，支持家庭同账号恢复购买。")
-                            .font(.system(size: 13.5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AI 服务与模型")
+                        .font(.system(size: 15, weight: .semibold))
+                        .smcMetrics(15)
+                        .foregroundStyle(t.textPrimary)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isConfigured ? t.success : t.textMuted)
+                            .frame(width: 6, height: 6)
+                        Text(statusText)
+                            .font(.system(size: 12.5))
+                            .smcMetrics(12.5)
                             .foregroundStyle(t.textSecondary)
-
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(appState.entitlementStore.product.displayPrice)
-                                .font(.system(size: 32, weight: .bold))
-                                .foregroundStyle(t.accent)
-                            Text("非消耗型终身授权 · 支持 iOS 与 macOS")
-                                .font(.system(size: 12))
-                                .foregroundStyle(t.textMuted)
-                        }
-                        .padding(.top, 4)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                FilmlyCard {
-                    VStack(spacing: 14) {
-                        ForEach(features.indices, id: \.self) { idx in
-                            let item = features[idx]
-                            HStack(alignment: .top, spacing: 12) {
-                                FilmlyIconPlate(systemName: item.icon, emphasized: true, size: 34)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(t.textPrimary)
-                                    Text(item.detail)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                            }
-                            if idx < features.count - 1 {
-                                Divider().overlay(t.divider)
-                            }
-                        }
-                    }
-                }
-
-                VStack(spacing: 10) {
-                    if appState.entitlementStore.isEntitled {
-                        FilmlyCard(radius: 14, padding: 14, backgroundColor: t.successSoft) {
-                            HStack {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .foregroundStyle(t.success)
-                                Text(appState.entitlementStore.unlockSource.displayLabel)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Spacer()
-                            }
-                        }
-                    }
-
-                    FilmlyButton(
-                        appState.entitlementStore.isStoreKitPurchased
-                            ? "您已拥有终身 AI Pro 权限"
-                            : "立即一次性解锁 · \(appState.entitlementStore.product.displayPrice)",
-                        systemImage: "crown.fill",
-                        variant: .accent,
-                        fullWidth: true
-                    ) {
-                        Task { _ = await appState.entitlementStore.purchase() }
-                    }
-                    .accessibilityIdentifier("paywall_purchase_button")
-
-                    FilmlyButton("恢复此前已购项目", variant: .secondary, fullWidth: true) {
-                        Task { _ = await appState.entitlementStore.restorePurchases() }
-                    }
-                    .accessibilityIdentifier("paywall_restore_button")
-
-                    if let err = appState.entitlementStore.lastError {
-                        Text(err)
-                            .font(.system(size: 12))
-                            .foregroundStyle(t.danger)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-
-                #if DEBUG
-                FilmlyCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            FilmlyBadge("DEBUG DEVELOPER CONTROLS", tone: .gold)
-                            Spacer()
-                        }
-
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("开发者免付费调试解锁")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("开启后直接放行全部 AI 工具、语义搜索与伴看")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
-                            FilmlySwitch(
-                                isOn: Binding(
-                                    get: { appState.entitlementStore.debugDeveloperUnlockEnabled },
-                                    set: { appState.entitlementStore.debugDeveloperUnlockEnabled = $0 }
-                                )
-                            )
-                            .accessibilityIdentifier("paywall_debug_unlock_switch")
-                        }
-
-                        Divider().overlay(t.divider)
-
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("模拟未解锁预览付费墙")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(t.textPrimary)
-                                Text("强制视为未付费，便于验收付费墙与锁态 UI")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
-                            FilmlySwitch(
-                                isOn: Binding(
-                                    get: { appState.entitlementStore.simulateLockedForDebug },
-                                    set: { appState.entitlementStore.simulateLockedForDebug = $0 }
-                                )
-                            )
-                            .accessibilityIdentifier("paywall_debug_lock_switch")
-                        }
-                    }
-                }
-                #endif
+                SmcChevron(size: 20)
+                    .padding(.leading, 8)
             }
-            #if os(iOS)
-            .padding(18)
-            .padding(.bottom, 108)
-            #else
-            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+            .background(shape.fill(hovered ? t.surface2.opacity(0.55) : Color.clear))
+            .contentShape(shape)
+            .animation(.easeOut(duration: 0.14), value: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - 设置页：导入确认对话框
+
+/// 「导入媒体库数据？」确认对话框（对应 Flutter 自定义样式的 `AlertDialog`）：
+/// surface1 底、圆角 18、0.6px 描边；黑色 54% 遮罩，点遮罩等同取消。
+private struct ConfigImportConfirmDialog: View {
+    @Environment(\.filmlyTokens) private var t
+
+    let pending: ConfigView.PendingImport
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        ZStack {
+            Color.black.opacity(0.54)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onCancel)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text("导入媒体库数据？")
+                    .font(.system(size: 24, weight: .bold))
+                    // AlertDialog 标题继承 M3 headlineSmall：24 / 32、字距 0。
+                    .smcMetrics(24, height: 1.33, tracking: 0)
+                    .foregroundStyle(t.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // verbatim：文件名里的下划线 / 星号不应被当作 Markdown 解析。
+                Text(
+                    verbatim: pending.isStaged
+                        ? "检测到从电脑放入的 Open Filmly 数据库，将合并导入当前设备。当前数据不会被删除。"
+                        : "将把 \(pending.displayName) 合并到当前设备。当前数据不会被删除，同一媒体的收藏会保留，播放进度取较新的记录。"
+                )
+                .font(.system(size: 13.5))
+                .smcMetrics(13.5)
+                .foregroundStyle(t.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 16)
+
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    FilmlyButton("取消", variant: .ghost, height: 36, horizontalPadding: 14, action: onCancel)
+                        .accessibilityIdentifier("config_import_cancel_button")
+                    FilmlyButton("开始导入", variant: .primary, height: 36, horizontalPadding: 16, action: onConfirm)
+                        .accessibilityIdentifier("config_import_confirm_button")
+                }
+                .padding(.top, 24)
+            }
+            .padding(24)
+            .frame(minWidth: 280, maxWidth: 560, alignment: .leading)
+            .background(shape.fill(t.surface1))
+            .overlay(shape.strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth))
+            .shadow(color: Color.black.opacity(0.3), radius: 24, x: 0, y: 12)
+            .padding(.horizontal, 40)
             .padding(.vertical, 24)
-            #endif
+            .accessibilityAddTraits(.isModal)
         }
-        .background(t.canvas.ignoresSafeArea())
-        #if os(iOS)
-        .navigationTitle("AI Pro 会员中心")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("完成") { dismiss() }
-                    .foregroundStyle(t.accent)
-                    .accessibilityIdentifier("paywall_close_button")
-            }
-        }
-        #endif
+    }
+}
+
+// MARK: - 设置页：数据库导出文档
+
+/// 交给系统保存面板写出的 SQLite 快照（内容来自已导出到临时目录的文件）。
+struct ConfigDatabaseDocument: FileDocument {
+    static let sqliteType = UTType(filenameExtension: "sqlite") ?? .data
+    static let importableTypes: [UTType] = {
+        var types: [UTType] = [sqliteType]
+        if let db = UTType(filenameExtension: "db"), !types.contains(db) { types.append(db) }
+        if !types.contains(.database) { types.append(.database) }
+        return types
+    }()
+
+    static var readableContentTypes: [UTType] { [sqliteType] }
+
+    let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        throw CocoaError(.fileReadUnsupportedScheme)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try FileWrapper(url: url, options: .immediate)
     }
 }

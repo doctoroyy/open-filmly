@@ -26,11 +26,88 @@ data class LibraryScanSummary(
     val skippedSamples: Int
 )
 
+/**
+ * 与 Swift/Flutter 对齐的本地文件夹扫描汇总结果（返回已入库媒体 ID 集合供后续刮削与清理）。
+ */
+data class LibraryScanResult(
+    val totalFiles: Int,
+    val importedMovies: Int,
+    val importedShows: Int,
+    val importedEpisodes: Int,
+    val skippedFiles: Int,
+    val importedMediaIds: List<String>
+)
+
 class LibraryScannerService(
     private val mediaRepository: MediaRepository,
     private val episodeRepository: EpisodeRepository,
     private val tmdbService: TmdbMetadataService? = null
 ) {
+    /**
+     * 扫描指定本地目录列表，过滤样本文件并按 Flutter `MediaLibraryEntryFactory` 规则聚类入库。
+     */
+    suspend fun scanFolders(folders: List<String>): LibraryScanResult {
+        var totalFiles = 0
+        var importedMovies = 0
+        var importedShows = 0
+        var importedEpisodes = 0
+        var skippedFiles = 0
+        val importedIds = linkedSetOf<String>()
+        val touchedShowIds = linkedSetOf<String>()
+        val pendingEpisodesByShow = linkedMapOf<String, MutableList<Episode>>()
+        val seenPaths = mutableSetOf<String>()
+
+        for (rawFolder in folders) {
+            val rootDir = File(rawFolder)
+            if (!rootDir.exists() || !rootDir.isDirectory) continue
+            val libraryRoot = MediaLibraryEntryFactory.PosixPath.normalize(rootDir.absolutePath)
+            val files = rootDir.walkTopDown()
+                .onEnter { dir -> !dir.name.startsWith(".") }
+                .filter { it.isFile }
+                .sortedBy { it.absolutePath }
+                .toList()
+            for (file in files) {
+                val normalized = MediaLibraryEntryFactory.PosixPath.normalize(file.absolutePath)
+                if (!MediaLibraryEntryFactory.isVideoPath(normalized)) continue
+                if (!seenPaths.add(normalized)) continue
+                totalFiles += 1
+                if (MediaLibraryEntryFactory.isJunkPath(normalized)) {
+                    skippedFiles += 1
+                    continue
+                }
+                val entry = MediaLibraryEntryFactory.fromLocalPath(
+                    filePath = normalized,
+                    libraryRoot = libraryRoot
+                )
+                mediaRepository.upsertScanned(entry.media)
+                if (entry.episodes.isEmpty()) {
+                    importedMovies += 1
+                    importedIds += entry.media.id
+                } else {
+                    if (touchedShowIds.add(entry.media.id)) {
+                        importedShows += 1
+                    }
+                    importedEpisodes += entry.episodes.size
+                    pendingEpisodesByShow.getOrPut(entry.media.id) { mutableListOf() } += entry.episodes
+                }
+            }
+        }
+
+        for ((showId, episodes) in pendingEpisodesByShow) {
+            episodeRepository.upsertAll(episodes)
+            val finalShowId = mediaRepository.consolidateTvShow(showId, episodeRepository)
+            importedIds += finalShowId
+        }
+
+        return LibraryScanResult(
+            totalFiles = totalFiles,
+            importedMovies = importedMovies,
+            importedShows = importedShows,
+            importedEpisodes = importedEpisodes,
+            skippedFiles = skippedFiles,
+            importedMediaIds = importedIds.toList()
+        )
+    }
     suspend fun scanDirectory(
         directoryPath: String,
         tmdbApiKey: String = ""

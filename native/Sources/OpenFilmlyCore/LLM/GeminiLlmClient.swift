@@ -6,7 +6,7 @@ public final class GeminiLlmClient: LlmClient, Sendable {
     public let apiKey: String
     public let baseUrl: String
     public let modelName: String
-    private let transport: HTTPTransport
+    let transport: HTTPTransport
 
     public init(
         providerId: String = "gemini",
@@ -35,13 +35,7 @@ public final class GeminiLlmClient: LlmClient, Sendable {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let systemTexts = request.messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
-        let contents: [[String: Any]] = request.messages.filter { $0.role != .system }.map { msg in
-            let role = msg.role == .assistant ? "model" : "user"
-            return [
-                "role": role,
-                "parts": [["text": msg.text]],
-            ]
-        }
+        let contents = Self.encodeContents(request.messages)
 
         var generationConfig: [String: Any] = [
             "temperature": request.temperature,
@@ -74,12 +68,71 @@ public final class GeminiLlmClient: LlmClient, Sendable {
         return urlRequest
     }
 
+    /// 将统一消息序列化为 Gemini `contents`：助手工具调用 → `functionCall` part（携带思考签名），
+    /// 工具结果 → user 角色下的 `functionResponse` part（连续结果自动合并为一条）。
+    static func encodeContents(_ source: [LlmMessage]) -> [[String: Any]] {
+        var output: [[String: Any]] = []
+        var pendingResponses: [[String: Any]] = []
+
+        func flushResponses() {
+            guard !pendingResponses.isEmpty else { return }
+            output.append(["role": "user", "parts": pendingResponses])
+            pendingResponses.removeAll()
+        }
+
+        for msg in source where msg.role != .system {
+            if msg.role == .tool {
+                var payload = LlmToolJson.object(from: msg.text)
+                if payload.isEmpty {
+                    payload = ["result": msg.text]
+                }
+                pendingResponses.append([
+                    "functionResponse": [
+                        "name": msg.toolName ?? "",
+                        "response": payload,
+                    ] as [String: Any],
+                ])
+                continue
+            }
+            flushResponses()
+            if msg.role == .assistant, !msg.toolCalls.isEmpty {
+                var parts: [[String: Any]] = []
+                if !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parts.append(["text": msg.text])
+                }
+                for call in msg.toolCalls {
+                    var part: [String: Any] = [
+                        "functionCall": [
+                            "name": call.name,
+                            "args": LlmToolJson.object(from: call.argumentsJson),
+                        ] as [String: Any],
+                    ]
+                    if let signature = call.thoughtSignature, !signature.isEmpty {
+                        part["thoughtSignature"] = signature
+                    }
+                    parts.append(part)
+                }
+                output.append(["role": "model", "parts": parts])
+            } else {
+                output.append([
+                    "role": msg.role == .assistant ? "model" : "user",
+                    "parts": [["text": msg.text]],
+                ])
+            }
+        }
+        flushResponses()
+        return output
+    }
+
     public func complete(_ request: LlmRequest) async throws -> LlmResponse {
         let urlRequest = try buildURLRequest(for: request, stream: false)
         let response = try await transport.send(urlRequest)
         guard (200...299).contains(response.statusCode) else {
             let clean = LlmSecretRedactor.sanitize(response.utf8Text, knownSecrets: [apiKey])
             throw LlmClientError.apiError(statusCode: response.statusCode, message: clean)
+        }
+        if let upstream = LlmHttpSupport.upstreamErrorPayload(in: response.body, apiKey: apiKey) {
+            throw upstream
         }
         return try parseGeminiResponse(response.body)
     }
@@ -106,19 +159,20 @@ public final class GeminiLlmClient: LlmClient, Sendable {
         }
     }
 
-    private func parseGeminiResponse(_ data: Data) throws -> LlmResponse {
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let candidates = obj["candidates"] as? [[String: Any]],
-              let first = candidates.first else {
-            throw LlmClientError.invalidResponse("Gemini 响应缺少 candidates 字段")
+    func parseGeminiResponse(_ data: Data) throws -> LlmResponse {
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LlmClientError.invalidResponse("Gemini 返回格式异常，无法解析响应。")
         }
+        // 与 Flutter `_parseChunk` 一致：缺少 candidates（如仅返回 usage / promptFeedback）时按空响应处理
+        let first = (obj["candidates"] as? [[String: Any]])?.first ?? [:]
         let content = first["content"] as? [String: Any]
         let parts = content?["parts"] as? [[String: Any]] ?? []
         var textParts: [String] = []
         var toolCalls: [LlmToolCall] = []
 
         for part in parts {
-            if let text = part["text"] as? String {
+            // 思考摘要 part（`thought: true`）不属于最终回答文本
+            if let text = part["text"] as? String, (part["thought"] as? Bool) != true {
                 textParts.append(text)
             }
             if let fnCall = part["functionCall"] as? [String: Any],
@@ -126,7 +180,13 @@ public final class GeminiLlmClient: LlmClient, Sendable {
                 let argsObj = fnCall["args"] as? [String: Any] ?? [:]
                 let argsData = (try? JSONSerialization.data(withJSONObject: argsObj)) ?? Data("{}".utf8)
                 let argsJson = String(data: argsData, encoding: .utf8) ?? "{}"
-                toolCalls.append(LlmToolCall(name: name, argumentsJson: argsJson))
+                toolCalls.append(
+                    LlmToolCall(
+                        name: name,
+                        argumentsJson: argsJson,
+                        thoughtSignature: part["thoughtSignature"] as? String
+                    )
+                )
             }
         }
         return LlmResponse(

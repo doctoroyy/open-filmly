@@ -1,11 +1,22 @@
 import OpenFilmlyCore
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-// MARK: - 跨端应用壳体（iOS 悬浮坞站 + macOS 212pt 侧边栏与全窗口影院播放器）
+// MARK: - 跨端应用壳体
+//
+// 对应 Flutter `lib/features/shell/app_shell.dart` + `lib/core/router/app_router.dart`：
+// - 宽度 ≥ 840 且非手机（macOS、iPad 宽屏）：212pt 侧边栏 + 0.5px 分隔线 + 内容区；
+// - 其余（iPhone、iPad 窄分屏）：4 个一级 Tab + 悬浮磨砂坞站，仅在 Tab 根页面显示坞站；
+// - 全局搜索（⌘F）、命令面板（⌘K）、AI Pro 付费墙与 Snackbar 都作为壳层之上的浮层呈现；
+// - 启动后自动扫描 / 补全元数据 / 静默建立智能索引。
 
 public struct AppShellView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(AppState.self) private var appState
+
+    @State private var palette = ShellCommandPaletteModel()
 
     public init() {}
 
@@ -20,76 +31,184 @@ public struct AppShellView: View {
     public var body: some View {
         @Bindable var state = appState
 
-        Group {
-            #if os(iOS)
-            iosShell(state: $state)
-            #else
-            macosShell(state: $state)
-            #endif
-        }
-        .environment(\.filmlyTokens, tokens)
-        .preferredColorScheme(appState.resolvedColorScheme)
-        .overlay(alignment: toastAlignment) {
-            if let banner = appState.statusBanner, !banner.isEmpty {
-                toastBanner(banner)
+        GeometryReader { geo in
+            let useSidebar = Self.resolveUsesSidebar(geo)
+            ZStack {
+                tokens.canvas.ignoresSafeArea()
+
+                Group {
+                    if useSidebar {
+                        sidebarShell(state: $state)
+                    } else {
+                        mobileShell(state: $state)
+                    }
+                }
+                #if os(macOS)
+                // Flutter 桌面端没有系统安全区：侧边栏自留 38pt 给红绿灯，页面自带顶部留白。
+                .ignoresSafeArea(.container, edges: .top)
+                #endif
+
+                toastHost(useSidebar: useSidebar)
+                overlayHost
+                playerLaunchLoadingHost
+
+                #if os(iOS)
+                hardwareKeyboardShortcuts
+                #endif
+            }
+            .environment(\.filmlyUsesSidebarLayout, useSidebar)
+            .onChange(of: useSidebar, initial: true) { _, value in
+                appState.shellSetUsesSidebarLayout(value)
             }
         }
-        #if os(iOS)
+        #if os(macOS)
+        .frame(minWidth: ShellWindowConfigurator.minimumSize.width, minHeight: ShellWindowConfigurator.minimumSize.height)
+        .background(
+            ShellWindowAccessor { window in
+                ShellWindowConfigurator.configure(window)
+                ShellKeyMonitor.shared.attach(window: window, appState: appState, palette: palette)
+            }
+        )
+        #endif
+        .aiProPaywallHost()
+        .environment(\.filmlyTokens, tokens)
+        .tint(tokens.accent)
+        // 状态栏 / 系统控件样式随主题切换（对应 `AnnotatedRegion<SystemUiOverlayStyle>`）。
+        // iOS 不能再在根视图挂 `.preferredColorScheme`，否则切到 `.light`/`.dark` 再回 `nil` 时会锁死外观。
+        #if os(macOS)
+        .preferredColorScheme(appState.resolvedColorScheme)
+        #elseif os(iOS)
+        .onAppear {
+            Self.syncWindowUserInterfaceStyle(appState.themePreference)
+        }
+        .onChange(of: appState.themePreference, initial: true) { _, preference in
+            Self.syncWindowUserInterfaceStyle(preference)
+        }
         .fullScreenCover(item: $state.activePlayback) { playbackCtx in
             PlayerView(context: playbackCtx)
+                // 伴看面板里点「解锁」时，付费墙要盖在全屏播放器之上（多个宿主并存时只有最上层渲染）。
+                .aiProPaywallHost()
                 .environment(appState)
                 .environment(\.filmlyTokens, .cinemaDark)
         }
         #endif
-        .sheet(isPresented: $state.showCommandPalette) {
-            commandPaletteSheet
+        .onChange(of: appState.showCommandPalette, initial: true) { _, shown in
+            if shown { palette.prepareForPresentation() }
         }
+        #if os(iOS)
+        .onChange(of: appState.activePlayback != nil) { _, isPlaying in
+            ShellOrientationLock.playbackPresentationDidChange(isPlaying: isPlaying)
+        }
+        #endif
         .task {
+            palette.attach(appState)
+            #if os(iOS)
+            ShellOrientationLock.appState = appState
+            #endif
             if !appState.isReady {
                 await appState.bootstrap()
             }
+            await appState.runStartupScanIfNeeded()
         }
     }
 
-    // MARK: - iOS 4 Tab + 悬浮胶囊坞站
-
+    /// SwiftUI 在从 `.light/.dark` 切回 `.preferredColorScheme(nil)` 时不会重置底层 UIWindow 外观，
+    /// 这里显式同步给各窗口，确保「跟随系统」立即生效。
     #if os(iOS)
-    private func iosShell(state: Bindable<AppState>) -> some View {
-        ZStack(alignment: .bottom) {
+    private static func syncWindowUserInterfaceStyle(_ preference: FilmlyThemePreference) {
+        let style: UIUserInterfaceStyle
+        switch preference {
+        case .dark: style = .dark
+        case .light: style = .light
+        case .system: style = .unspecified
+        }
+        let apply = {
+            for scene in UIApplication.shared.connectedScenes {
+                guard let windowScene = scene as? UIWindowScene else { continue }
+                for window in windowScene.windows {
+                    window.overrideUserInterfaceStyle = style
+                }
+            }
+        }
+        apply()
+        DispatchQueue.main.async {
+            apply()
+        }
+    }
+    #endif
+
+    /// 手机端（最短边 < 600）即使在横屏过渡帧也绝不切出桌面侧边栏。
+    private static func resolveUsesSidebar(_ geo: GeometryProxy) -> Bool {
+        #if os(macOS)
+        return true
+        #else
+        let insets = geo.safeAreaInsets
+        let fullWidth = geo.size.width + insets.leading + insets.trailing
+        let fullHeight = geo.size.height + insets.top + insets.bottom
+        let isPhone = min(fullWidth, fullHeight) < 600
+        return !isPhone && fullWidth >= 840
+        #endif
+    }
+
+    // MARK: - 移动端：4 Tab + 悬浮胶囊坞站
+
+    private func mobileShell(state: Bindable<AppState>) -> some View {
+        let showDock = isOnRootTabPage
+        return ZStack(alignment: .bottom) {
+            // Tab 切换不带转场（对应 iOS 上的 `NoTransitionPage`）。
             Group {
                 switch appState.selectedDockTab {
                 case .home:
                     NavigationStack(path: state.homeNavPath) {
                         HomeView()
-                            .navigationDestination(for: AppDestination.self, destination: destinationView)
+                            .shellPageChrome(fadesIn: false)
+                            .navigationDestination(for: AppDestination.self) { destination in
+                                destinationView(destination).shellPageChrome(fadesIn: false)
+                            }
                     }
                 case .sources:
                     NavigationStack(path: state.sourcesNavPath) {
                         SourcesView()
-                            .navigationDestination(for: AppDestination.self, destination: destinationView)
+                            .shellPageChrome(fadesIn: false)
+                            .navigationDestination(for: AppDestination.self) { destination in
+                                destinationView(destination).shellPageChrome(fadesIn: false)
+                            }
                     }
                 case .search:
                     NavigationStack(path: state.searchNavPath) {
                         SearchAndAskView()
-                            .navigationDestination(for: AppDestination.self, destination: destinationView)
+                            .shellPageChrome(fadesIn: false)
+                            .navigationDestination(for: AppDestination.self) { destination in
+                                destinationView(destination).shellPageChrome(fadesIn: false)
+                            }
                     }
                 case .me:
                     NavigationStack(path: state.meNavPath) {
                         MeView()
-                            .navigationDestination(for: AppDestination.self, destination: destinationView)
+                            .shellPageChrome(fadesIn: false)
+                            .navigationDestination(for: AppDestination.self) { destination in
+                                destinationView(destination).shellPageChrome(fadesIn: false)
+                            }
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if isOnRootTabPage {
-                FilmlyFloatingDock(selection: state.selectedDockTab)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            // 仅在 4 个一级 Tab 根页面显示底部悬浮玻璃栏（模拟 iOS hidesBottomBarWhenPushed），
+            // 进入详情页、分类页、设置、SMB 浏览、Agent 对话等二级页面后自动隐藏。
+            // 键盘弹出时坞站留在屏幕底部被键盘遮住，而不是被顶到键盘上方（与 Flutter bottomNavigationBar 一致）。
+            if showDock {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    FilmlyFloatingDock(selection: state.selectedDockTab) { tab in
+                        appState.shellSelectDockTab(tab)
+                    }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .transition(.opacity)
             }
         }
-        .background(tokens.canvas.ignoresSafeArea())
+        .animation(.easeOut(duration: 0.18), value: showDock)
     }
 
     private var isOnRootTabPage: Bool {
@@ -100,35 +219,43 @@ public struct AppShellView: View {
         case .me: return appState.meNavPath.isEmpty
         }
     }
-    #endif
 
-    // MARK: - macOS 原版 212pt 侧边栏 + 全窗口黑底播放器覆盖层
+    // MARK: - 桌面 / 宽屏：212pt 侧边栏 + 内容区
 
-    #if os(macOS)
-    @State private var sidebarSearchText: String = ""
-
-    private func macosShell(state: Bindable<AppState>) -> some View {
-        ZStack {
+    private func sidebarShell(state: Bindable<AppState>) -> some View {
+        let root = appState.selectedMacItem ?? .home
+        return ZStack {
             HStack(spacing: 0) {
-                macSidebar
-                    .frame(width: 212)
-                    .frame(maxHeight: .infinity)
-                    .background(tokens.surface1)
-                    .overlay(
-                        Rectangle()
-                            .frame(width: FilmlyThemeTokens.borderWidth)
-                            .foregroundStyle(tokens.divider),
-                        alignment: .trailing
-                    )
+                ShellSidebarView()
+
+                Rectangle()
+                    .fill(tokens.divider)
+                    .frame(width: 0.5)
+                    .padding(.horizontal, 0.25)
+                    .ignoresSafeArea()
 
                 NavigationStack(path: state.homeNavPath) {
-                    macContentView(for: appState.selectedMacItem ?? .home)
+                    macContentView(for: root)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .navigationDestination(for: AppDestination.self, destination: destinationView)
+                        .shellPageChrome()
+                        .id(root.id)
+                        .navigationDestination(for: AppDestination.self) { destination in
+                            destinationView(destination).shellPageChrome()
+                        }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(tokens.canvas)
             }
+
+            #if os(macOS)
+            // 窗口顶部拖拽区：距左 76（避开红绿灯）、高 30，覆盖在内容之上。
+            VStack(spacing: 0) {
+                ShellWindowDragArea()
+                    .frame(height: 30)
+                    .padding(.leading, 76)
+                Spacer(minLength: 0)
+            }
+            .accessibilityHidden(true)
 
             if let playbackCtx = appState.activePlayback {
                 PlayerView(context: playbackCtx)
@@ -138,156 +265,11 @@ public struct AppShellView: View {
                     .zIndex(100)
                     .transition(.opacity.animation(.easeInOut(duration: 0.18)))
             }
-        }
-        .background(tokens.canvas.ignoresSafeArea())
-    }
-
-    private var macSidebar: some View {
-        let libraryItems: [MacSidebarItem] = [
-            .home,
-            .shelf(.movie),
-            .shelf(.tv),
-            .shelf(.anime),
-            .shelf(.variety),
-            .shelf(.concert),
-            .shelf(.documentary),
-            .shelf(.other),
-            .recent,
-        ]
-        let agentItems: [MacSidebarItem] = [.agent, .askFilmly, .intelligence]
-
-        return VStack(alignment: .leading, spacing: 0) {
-            // 顶部品牌区
-            HStack(spacing: 9) {
-                FilmlyBrandIcon(size: 28)
-                Text("Open Filmly")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tokens.textPrimary)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
-
-            // 侧边搜索框
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(tokens.textMuted)
-                TextField("搜索", text: $sidebarSearchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(tokens.textPrimary)
-                    .onSubmit {
-                        appState.searchQuery = sidebarSearchText
-                        appState.selectMacSidebar(.search)
-                    }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tokens.surface2))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(tokens.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
-
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("媒体库")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(tokens.textMuted)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-
-                    ForEach(libraryItems) { item in
-                        macSidebarRow(item)
-                    }
-
-                    Divider().overlay(tokens.divider)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-
-                    Text("Filmly Agent")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(tokens.textMuted)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-
-                    ForEach(agentItems) { item in
-                        macSidebarRow(item)
-                    }
-                }
-                .padding(.bottom, 10)
-            }
-
-            Spacer(minLength: 0)
-
-            Divider().overlay(tokens.divider)
-
-            // 底部 3 个功能图标按钮（收藏 / 文件源 / 设置）
-            HStack(spacing: 4) {
-                macBottomButton(icon: "heart", title: "收藏", selected: appState.selectedMacItem == .favorites) {
-                    appState.selectMacSidebar(.favorites)
-                }
-                macBottomButton(icon: "externaldrive.connected.to.line.below", title: "资源", selected: appState.selectedMacItem == .sources) {
-                    appState.selectMacSidebar(.sources)
-                }
-                macBottomButton(icon: "gearshape", title: "设置", selected: appState.selectedMacItem == .settings) {
-                    appState.selectMacSidebar(.settings)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            #endif
         }
     }
 
-    private func macSidebarRow(_ item: MacSidebarItem) -> some View {
-        let selected = appState.selectedMacItem == item
-        return Button {
-            appState.selectMacSidebar(item)
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: item.sidebarIcon)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? tokens.accent : tokens.textSecondary)
-                    .frame(width: 18)
-
-                Text(item.sidebarLabel)
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? tokens.textPrimary : tokens.textSecondary)
-                    .lineLimit(1)
-
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? tokens.accentSoft : Color.clear)
-            )
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-    }
-
-    private func macBottomButton(icon: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? tokens.accent : tokens.textSecondary)
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(selected ? tokens.accent : tokens.textMuted)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? tokens.accentSoft : Color.clear))
-        }
-        .buttonStyle(.plain)
-    }
+    // MARK: - 侧边栏根页面路由（等价 `context.go(...)` 的目标）
 
     @ViewBuilder
     private func macContentView(for item: MacSidebarItem) -> some View {
@@ -303,7 +285,10 @@ public struct AppShellView: View {
         case .askFilmly:
             AskFilmlyView()
         case .agent:
-            AgentWorkbenchView()
+            // AI 路由守卫：未解锁 AI Pro 时展示整页买断门控视图，解锁后立即呈现目标页面。
+            AiProRouteGuard {
+                AgentWorkbenchView()
+            }
         case .intelligence:
             IntelligenceHubView()
         case .favorites:
@@ -318,9 +303,8 @@ public struct AppShellView: View {
             AiProPaywallView()
         }
     }
-    #endif
 
-    // MARK: - 统一导航目标路由
+    // MARK: - 统一导航目标路由（等价 `context.push(...)` 的目标）
 
     @ViewBuilder
     private func destinationView(_ dest: AppDestination) -> some View {
@@ -328,7 +312,10 @@ public struct AppShellView: View {
         case .mediaDetail(let mediaId):
             MediaDetailView(mediaId: mediaId)
         case .agentWorkbench:
-            AgentWorkbenchView()
+            // AI 路由守卫：未解锁 AI Pro 时展示整页买断门控视图，解锁后立即呈现目标页面。
+            AiProRouteGuard {
+                AgentWorkbenchView()
+            }
         case .askFilmly:
             AskFilmlyView()
         case .intelligenceHub:
@@ -353,126 +340,143 @@ public struct AppShellView: View {
             EmbyBrowserView(source: source)
         case .localFolders:
             LocalFoldersView()
+        case .addResourceSource:
+            AddResourceSourceView()
+        case .editResourceSource(let type, let sourceId):
+            ResourceSourceEditorView(type: type, sourceId: sourceId)
         }
     }
 
-    private var toastAlignment: Alignment {
-        #if os(macOS)
-        return .bottomTrailing
-        #else
-        return .top
-        #endif
-    }
+    // MARK: - 全局浮层：全局搜索 / 命令面板
 
-    private func toastBanner(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Text(text)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(tokens.textPrimary)
-                .lineLimit(2)
-            Button {
-                appState.statusBanner = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(tokens.textMuted)
+    private var overlayHost: some View {
+        ZStack {
+            if appState.showGlobalSearch {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { appState.showGlobalSearch = false }
+                    .transition(.opacity)
+                    .accessibilityLabel("搜索")
+                    .zIndex(10)
+                ShellGlobalSearchView()
+                    .transition(.opacity.combined(with: .offset(y: -28)))
+                    .zIndex(11)
             }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Capsule().fill(tokens.surface2))
-        .overlay(Capsule().strokeBorder(tokens.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth))
-        .shadow(color: tokens.floatingShadowColor, radius: 10, y: 4)
-        #if os(macOS)
-        .padding(.trailing, 22)
-        .padding(.bottom, 22)
-        #else
-        .padding(.top, 12)
-        #endif
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
 
-    private var commandPaletteSheet: some View {
-        NavigationStack {
-            List {
-                Button("首页") {
-                    appState.showCommandPalette = false
-                    #if os(macOS)
-                    appState.selectMacSidebar(.home)
-                    #else
-                    appState.selectedDockTab = .home
-                    #endif
-                }
-                Button("Filmly Agent 管家") {
-                    appState.showCommandPalette = false
-                    appState.pushDestination(.agentWorkbench)
-                }
-                Button("重建全库语义索引") {
-                    appState.showCommandPalette = false
-                    Task { await appState.rebuildIntelligenceIndex() }
-                }
-                Button("扫描本地媒体目录") {
-                    appState.showCommandPalette = false
-                    Task { await appState.scanLocalFolders() }
-                }
-                Button("系统设置") {
-                    appState.showCommandPalette = false
-                    appState.pushDestination(.config)
-                }
-            }
-            .navigationTitle("命令面板")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { appState.showCommandPalette = false }
-                }
+            if appState.showCommandPalette {
+                Color.black.opacity(0.34)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { appState.showCommandPalette = false }
+                    .transition(.opacity)
+                    .accessibilityLabel("Search your library")
+                    .zIndex(20)
+                ShellCommandPaletteView(model: palette)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+                    .zIndex(21)
             }
         }
-        .environment(\.filmlyTokens, tokens)
-    }
-}
-
-private extension MacSidebarItem {
-    var sidebarLabel: String {
-        switch self {
-        case .home: return "首页"
-        case .shelf(let s): return s.label
-        case .sources: return "资源库"
-        case .search: return "搜索"
-        case .askFilmly: return "问 Filmly"
-        case .agent: return "Filmly Agent"
-        case .intelligence: return "智能中枢"
-        case .favorites: return "收藏"
-        case .recent: return "最近观看"
-        case .settings: return "设置"
-        case .aiSettings: return "AI 服务"
-        case .paywall: return "AI Pro"
-        }
+        .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.22), value: appState.showGlobalSearch)
+        .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.18), value: appState.showCommandPalette)
     }
 
-    var sidebarIcon: String {
-        switch self {
-        case .home: return "house.fill"
-        case .shelf(let s):
-            switch s {
-            case .movie: return "film"
-            case .tv: return "tv"
-            case .anime: return "sparkles.tv"
-            case .variety: return "music.mic"
-            case .concert: return "music.note.list"
-            case .documentary: return "globe.asia.australia"
-            case .other: return "square.grid.2x2"
+    // MARK: - 「正在打开…」播放启动加载层（对应 `withPlayerLaunchLoading`）
+
+    @ViewBuilder
+    private var playerLaunchLoadingHost: some View {
+        let visible = appState.shellPlayerLaunchDepth > 0
+        ZStack {
+            if visible {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.24), lineWidth: 3)
+                            .padding(1.5)
+                        FilmlySpinner(size: 36, lineWidth: 3, color: .white)
+                    }
+                    .frame(width: 36, height: 36)
+                    Text("正在打开…")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.white)
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color(argb: 0xF01C_1C1E))
+                        .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 6)
+                )
+                .transition(.opacity)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isModal)
             }
-        case .sources: return "externaldrive.connected.to.line.below"
-        case .search: return "magnifyingglass"
-        case .askFilmly: return "text.magnifyingglass"
-        case .agent: return "sparkles"
-        case .intelligence: return "cpu"
-        case .favorites: return "heart"
-        case .recent: return "clock"
-        case .settings: return "gearshape"
-        case .aiSettings: return "cpu"
-        case .paywall: return "crown"
+        }
+        .animation(.easeOut(duration: 0.15), value: visible)
+    }
+
+    // MARK: - Snackbar（对应 `ScaffoldMessenger.showSnackBar`）
+
+    private func toastHost(useSidebar: Bool) -> some View {
+        let banner = appState.statusBanner ?? ""
+        // 手机 Tab 根页面上 Snackbar 位于悬浮坞站之上。
+        let bottomInset: CGFloat = (!useSidebar && isOnRootTabPage) ? 80 : (useSidebar ? 16 : 12)
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if !banner.isEmpty {
+                FilmlyToast(banner) {
+                    appState.statusBanner = nil
+                }
+                .frame(maxWidth: 560)
+                .padding(.horizontal, useSidebar ? 16 : 12)
+                .padding(.bottom, bottomInset)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .id(banner)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.25), value: banner)
+        .task(id: "\(appState.shellToastSerial)|\(banner)") {
+            guard !banner.isEmpty else { return }
+            let durationNs: UInt64 = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+                ? 6_000_000_000
+                : 4_000_000_000
+            try? await Task.sleep(nanoseconds: durationNs)
+            guard !Task.isCancelled, appState.statusBanner == banner else { return }
+            appState.statusBanner = nil
         }
     }
+
+    // MARK: - iPad 外接键盘快捷键
+
+    #if os(iOS)
+    /// iPadOS 外接键盘快捷键（macOS 由 `ShellKeyMonitor` 与菜单命令实现同一张表）。
+    private var hardwareKeyboardShortcuts: some View {
+        Group {
+            Button("全局搜索") { appState.performShellCommand(.openSearch) }
+                .keyboardShortcut("f", modifiers: .command)
+            Button("命令面板") { appState.performShellCommand(.toggleCommandPalette) }
+                .keyboardShortcut("k", modifiers: .command)
+            Button("设置") { appState.performShellCommand(.openSettings) }
+                .keyboardShortcut(",", modifiers: .command)
+            Button("首页") { appState.performShellCommand(.navigate(.home)) }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("最近观看") { appState.performShellCommand(.navigate(.recent)) }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("电影") { appState.performShellCommand(.navigate(.shelf(.movie))) }
+                .keyboardShortcut("3", modifiers: .command)
+            Button("电视剧") { appState.performShellCommand(.navigate(.shelf(.tv))) }
+                .keyboardShortcut("4", modifiers: .command)
+            Button("返回") { appState.performShellCommand(.back) }
+                .keyboardShortcut(.leftArrow, modifiers: .option)
+        }
+        .frame(width: 1, height: 1)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+    #endif
 }

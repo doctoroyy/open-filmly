@@ -277,6 +277,8 @@ public struct PlaybackState: Equatable, Sendable {
     public var isCompleted: Bool
     public var positionMs: Int
     public var durationMs: Int
+    /// 已缓冲到的时间点（毫秒）。网络流为估算值，本地文件等于总时长。
+    public var bufferMs: Int
     public var volume: Int
     public var rate: Double
     public var audioTracks: [PlaybackTrack]
@@ -284,6 +286,8 @@ public struct PlaybackState: Equatable, Sendable {
     public var selectedSubtitleId: String?
     public var selectedAudioId: String?
     public var errorMessage: String?
+    /// 当前选中的是外挂字幕时为其地址（与 `PlaybackSubtitleSource.uri` 对应），否则为 `nil`。
+    public var selectedExternalSubtitleUri: String?
 
     public init(
         isPlaying: Bool = false,
@@ -297,13 +301,16 @@ public struct PlaybackState: Equatable, Sendable {
         subtitleTracks: [PlaybackTrack] = [],
         selectedSubtitleId: String? = nil,
         selectedAudioId: String? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        bufferMs: Int = 0,
+        selectedExternalSubtitleUri: String? = nil
     ) {
         self.isPlaying = isPlaying
         self.isBuffering = isBuffering
         self.isCompleted = isCompleted
         self.positionMs = max(0, positionMs)
         self.durationMs = max(0, durationMs)
+        self.bufferMs = max(0, bufferMs)
         self.volume = min(100, max(0, volume))
         self.rate = rate
         self.audioTracks = audioTracks
@@ -311,6 +318,7 @@ public struct PlaybackState: Equatable, Sendable {
         self.selectedSubtitleId = selectedSubtitleId
         self.selectedAudioId = selectedAudioId
         self.errorMessage = errorMessage
+        self.selectedExternalSubtitleUri = selectedExternalSubtitleUri
     }
 }
 
@@ -348,6 +356,15 @@ public protocol PlaybackEngineProtocol: AnyObject {
     func selectSubtitle(id: String?) async
     func addExternalSubtitle(uri: String, title: String) async
     func stop() async
+    /// 彻底释放播放内核（退出播放页时调用）。
+    func teardown() async
+}
+
+public extension PlaybackEngineProtocol {
+    /// 默认等同于 `stop()`。
+    func teardown() async {
+        await stop()
+    }
 }
 
 // MARK: - 播放源解析器（Local / Mounted SMB / Proxy SMB / WebDAV / Emby）
@@ -356,39 +373,58 @@ public enum PlaybackResolverError: Error, LocalizedError, Sendable {
     case smbNotConfigured(String)
     case localFileNotFound(String)
     case noPlayableSource
+    case smbFileNotFound(String)
+    case embyNotConnected
+    case noEpisodes
 
     public var errorDescription: String? {
         switch self {
         case .smbNotConfigured(let msg): return msg
         case .localFileNotFound(let path): return "找不到媒体文件，请确认外置硬盘或网络共享已连接：\(path)"
         case .noPlayableSource: return "当前媒体条目没有可用的播放路径"
+        case .smbFileNotFound(let path): return "在 SMB 共享上找不到该文件，可能已被移动或删除：\(path)"
+        case .embyNotConnected: return "Emby 源未连接，请先在片源设置中登录 Emby / Jellyfin"
+        case .noEpisodes: return "该剧暂无剧集，请先扫描片源或手动匹配元数据"
         }
     }
 }
 
 /// 根据 [Media]（兼容 `detailsJson["source"]` 与路径前缀）与来源配置，解析出播放器就绪的 [PlaybackSource]。
+///
+/// 解析顺序与 Flutter `PlaybackSourceResolver.resolve` 一致：SMB（优先本机挂载）→ WebDAV → Emby → 本地路径。
 public final class PlaybackSourceResolver: Sendable {
+    /// 外挂字幕转码上限（与 Flutter 一致：超过 16 MiB 的字幕不做内存转码）。
+    public static let maxSubtitleBytes: Int64 = 16 * 1024 * 1024
+
     private let smbService: SmbService?
     private let proxyServer: LocalHttpRangeProxyServer?
     private let smbConfigProvider: (@Sendable () -> SmbConfig?)?
+    private let smbConfigForHost: (@Sendable (String) -> SmbConfig?)?
     private let webDavConfigProvider: (@Sendable () -> WebDavConfig?)?
     private let embyService: EmbyService?
     private let embySessionProvider: (@Sendable () async throws -> EmbySession?)?
+    private let webDavServiceFactory: (@Sendable (WebDavConfig) -> WebDavService)?
 
+    /// - Parameter smbConfigForHost: 按主机查找已保存的 SMB 凭据（多台 NAS 时避免拿错账号）；
+    ///   未提供或返回 `nil` 时回退到 `smbConfigProvider`。
     public init(
         smbService: SmbService? = nil,
         proxyServer: LocalHttpRangeProxyServer? = nil,
         smbConfigProvider: (@Sendable () -> SmbConfig?)? = nil,
         webDavConfigProvider: (@Sendable () -> WebDavConfig?)? = nil,
         embyService: EmbyService? = nil,
-        embySessionProvider: (@Sendable () async throws -> EmbySession?)? = nil
+        embySessionProvider: (@Sendable () async throws -> EmbySession?)? = nil,
+        smbConfigForHost: (@Sendable (String) -> SmbConfig?)? = nil,
+        webDavServiceFactory: (@Sendable (WebDavConfig) -> WebDavService)? = nil
     ) {
         self.smbService = smbService
         self.proxyServer = proxyServer
         self.smbConfigProvider = smbConfigProvider
+        self.smbConfigForHost = smbConfigForHost
         self.webDavConfigProvider = webDavConfigProvider
         self.embyService = embyService
         self.embySessionProvider = embySessionProvider
+        self.webDavServiceFactory = webDavServiceFactory
     }
 
     /// 根据媒体记录及可选分集覆盖路径解析最终播放流地址与外挂字幕。
@@ -399,45 +435,27 @@ public final class PlaybackSourceResolver: Sendable {
         if let smbSource = MediaSourceMetadata.smbSourceFor(effectiveMedia) {
             let playPath = SmbService.normalizePlayPath(smbSource.path)
             if let localMount = SmbService.localMountPathIfExists(share: smbSource.share, path: playPath) {
-                let subs = await buildNormalizedLocalSubtitles(for: localMount)
                 return PlaybackSource(
                     uri: URL(fileURLWithPath: localMount).absoluteString,
-                    subtitles: subs,
+                    subtitles: Self.localSidecarSubtitles(for: localMount),
                     sourceKind: .local,
                     prefersVlcEngine: true
                 )
             }
-
-            if let smbService {
-                try await ensureSmbConnected(service: smbService, source: smbSource)
-            }
-            guard let proxyServer else {
-                return PlaybackSource(uri: effectiveMedia.path, sourceKind: .smb, prefersVlcEngine: true)
-            }
-            try await proxyServer.start()
-            let subtitles = await findSmbSubtitles(playPath: playPath, proxy: proxyServer)
-            let displayName = (playPath as NSString).lastPathComponent
-            let playUrl = await proxyServer.urlFor(sourceId: playPath, displayName: displayName) ?? effectiveMedia.path
-            return PlaybackSource(
-                uri: playUrl,
-                subtitles: subtitles,
-                sourceKind: .smb,
-                prefersVlcEngine: true
-            )
+            return try await resolveSmbStream(source: smbSource, playPath: playPath, fallbackUri: effectiveMedia.path)
         }
 
         // 2. WebDAV 来源
         if let davSource = MediaSourceMetadata.webDavSourceFor(effectiveMedia) {
             let cfg = webDavConfigProvider?()
-            let base = (cfg != nil && !cfg!.baseUrl.isEmpty) ? cfg!.baseUrl : davSource.baseUrl
-            let cleanBase = base.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
-            let sub = davSource.path.hasPrefix("/") ? davSource.path : "/\(davSource.path)"
-            let resolvedUri = "\(cleanBase)\(sub)"
+            // 优先用当前配置的根地址与凭据；凭据被清空或来自缓存条目时回退到入库时记录的根地址。
+            let base = (cfg.map { !$0.baseUrl.isEmpty } ?? false) ? cfg!.baseUrl : davSource.baseUrl
+            let resolvedUri = WebDavService.buildFileUrl(baseUrl: base, relativePath: davSource.path)
             var headers: [String: String] = [:]
             if let auth = cfg?.authorizationHeader {
                 headers["Authorization"] = auth
             }
-            let subs = await findWebDavSubtitles(base: cleanBase, mediaPath: sub, config: cfg, proxy: proxyServer)
+            let subs = await findWebDavSubtitles(base: base, mediaPath: davSource.path, config: cfg)
             return PlaybackSource(
                 uri: resolvedUri,
                 httpHeaders: headers,
@@ -449,39 +467,45 @@ public final class PlaybackSourceResolver: Sendable {
 
         // 3. Emby / Jellyfin 来源
         if let embySource = MediaSourceMetadata.embySourceFor(effectiveMedia) {
-            if let embyService, let session = try await embySessionProvider?() {
-                let streamUrl = embyService.streamUrl(session: session, itemId: embySource.itemId)
-                return PlaybackSource(uri: streamUrl, sourceKind: .emby, prefersVlcEngine: true)
-            }
+            return try await resolveEmbyStream(itemId: embySource.itemId)
         }
 
         let targetPath = effectiveMedia.fullPath?.isEmpty == false ? effectiveMedia.fullPath! : effectiveMedia.path
         guard !targetPath.isEmpty else {
             throw PlaybackResolverError.noPlayableSource
         }
+        // 剧集占位 id（`tv:…`）不是可播放文件，调用方必须先选定具体分集。
+        if targetPath.hasPrefix("tv:") {
+            throw PlaybackResolverError.noEpisodes
+        }
 
         if targetPath.hasPrefix("emby://") {
             let itemId = String(targetPath.dropFirst("emby://".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if let embyService, let session = try await embySessionProvider?() {
-                let url = embyService.streamUrl(session: session, itemId: itemId)
-                return PlaybackSource(uri: url, sourceKind: .emby, prefersVlcEngine: true)
-            }
-            return PlaybackSource(uri: targetPath, sourceKind: .emby, prefersVlcEngine: true)
+            return try await resolveEmbyStream(itemId: itemId)
         }
 
-        if targetPath.hasPrefix("webdav://") || targetPath.hasPrefix("http://") || targetPath.hasPrefix("https://") {
+        if targetPath.hasPrefix("webdav://") || targetPath.hasPrefix("webdavs://")
+            || targetPath.hasPrefix("http://") || targetPath.hasPrefix("https://") {
             let cfg = webDavConfigProvider?()
             var headers: [String: String] = [:]
-            if let auth = cfg?.authorizationHeader {
-                headers["Authorization"] = auth
-            }
             let resolvedUri: String
-            if targetPath.hasPrefix("webdav://"), let cfg, !cfg.baseUrl.isEmpty {
-                let subPath = String(targetPath.dropFirst("webdav://".count))
-                let base = cfg.baseUrl.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
-                resolvedUri = subPath.hasPrefix("/") ? "\(base)\(subPath)" : "\(base)/\(subPath)"
+            if targetPath.hasPrefix("webdav://") || targetPath.hasPrefix("webdavs://") {
+                let secure = targetPath.hasPrefix("webdavs://")
+                let subPath = String(targetPath.dropFirst(secure ? "webdavs://".count : "webdav://".count))
+                if let cfg, !cfg.baseUrl.isEmpty {
+                    resolvedUri = WebDavService.buildFileUrl(baseUrl: cfg.baseUrl, relativePath: subPath)
+                    if let auth = cfg.authorizationHeader {
+                        headers["Authorization"] = auth
+                    }
+                } else {
+                    resolvedUri = (secure ? "https://" : "http://") + subPath
+                }
             } else {
-                resolvedUri = targetPath.replacingOccurrences(of: "webdav://", with: "http://")
+                resolvedUri = targetPath
+                // 只有直链确实落在已配置的 WebDAV 根地址下才附带凭据，避免把账号发给无关主机。
+                if let cfg, let auth = cfg.authorizationHeader, Self.url(targetPath, isUnder: cfg.baseUrl) {
+                    headers["Authorization"] = auth
+                }
             }
             return PlaybackSource(uri: resolvedUri, httpHeaders: headers, sourceKind: .webdav, prefersVlcEngine: true)
         }
@@ -496,7 +520,8 @@ public final class PlaybackSourceResolver: Sendable {
         if !FileManager.default.fileExists(atPath: localPath),
            localPath.hasPrefix("/Volumes/"),
            let storedSmb = smbConfigProvider?(),
-           !storedSmb.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+           !storedSmb.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           smbService != nil, proxyServer != nil {
             let playPath = "/" + String(localPath.dropFirst("/Volumes/".count))
             let firstSeg = playPath.split(separator: "/").first.map(String.init) ?? ""
             let remapped = SmbMediaSource(
@@ -506,33 +531,51 @@ public final class PlaybackSourceResolver: Sendable {
                 domain: storedSmb.domain,
                 username: storedSmb.username
             )
-            if let smbService {
-                try await ensureSmbConnected(service: smbService, source: remapped)
-            }
-            if let proxyServer {
-                try await proxyServer.start()
-                let subtitles = await findSmbSubtitles(playPath: playPath, proxy: proxyServer)
-                let displayName = (playPath as NSString).lastPathComponent
-                let playUrl = await proxyServer.urlFor(sourceId: playPath, displayName: displayName) ?? localPath
-                return PlaybackSource(
-                    uri: playUrl,
-                    subtitles: subtitles,
-                    sourceKind: .smb,
-                    prefersVlcEngine: true
-                )
-            }
+            return try await resolveSmbStream(source: remapped, playPath: playPath, fallbackUri: localPath)
         }
 
-        let subtitleSources = await buildNormalizedLocalSubtitles(for: localPath)
-        let fileUrl = URL(fileURLWithPath: localPath).absoluteString
         return PlaybackSource(
-            uri: fileUrl,
-            subtitles: subtitleSources,
+            uri: URL(fileURLWithPath: localPath).absoluteString,
+            subtitles: Self.localSidecarSubtitles(for: localPath),
             sourceKind: .local,
             prefersVlcEngine: true
         )
     }
 
+    // MARK: SMB
+
+    private func resolveSmbStream(
+        source: SmbMediaSource,
+        playPath: String,
+        fallbackUri: String
+    ) async throws -> PlaybackSource {
+        if let smbService {
+            try await ensureSmbConnected(service: smbService, source: source)
+        }
+        guard let proxyServer else {
+            return PlaybackSource(uri: fallbackUri, sourceKind: .smb, prefersVlcEngine: true)
+        }
+        if let smbService {
+            // 起播前先确认文件可打开：否则播放器只会拿到一个笼统的 HTTP 500。
+            do {
+                _ = try await smbService.length(of: playPath)
+            } catch SmbServiceError.fileNotFound {
+                throw PlaybackResolverError.smbFileNotFound(playPath)
+            }
+        }
+        try await proxyServer.start()
+        let subtitles = await findSmbSubtitles(playPath: playPath, proxy: proxyServer)
+        let displayName = (playPath as NSString).lastPathComponent
+        let playUrl = await proxyServer.urlFor(sourceId: playPath, displayName: displayName) ?? fallbackUri
+        return PlaybackSource(
+            uri: playUrl,
+            subtitles: subtitles,
+            sourceKind: .smb,
+            prefersVlcEngine: true
+        )
+    }
+
+    /// 冷启动后按需用已保存的凭据重连目标 NAS（对齐 Flutter `_ensureSmbConnected`）。
     private func ensureSmbConnected(service: SmbService, source: SmbMediaSource) async throws {
         let activeCfg = await service.config
         let isConnected = await service.isConnected
@@ -540,42 +583,35 @@ public final class PlaybackSourceResolver: Sendable {
             return
         }
 
-        guard let stored = smbConfigProvider?(), !stored.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let wantedHost = source.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stored = (wantedHost.isEmpty ? nil : smbConfigForHost?(wantedHost)) ?? smbConfigProvider?()
+        guard let stored, !stored.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw PlaybackResolverError.smbNotConfigured("SMB 源未连接，请先在设置或资源库中配置 SMB 凭据")
         }
 
-        let targetHost = source.host.isEmpty ? stored.host : source.host
+        let targetHost = wantedHost.isEmpty ? stored.host : wantedHost
+        if stored.host.caseInsensitiveCompare(targetHost) != .orderedSame {
+            // 已保存的凭据属于另一台 NAS——不要悄悄拿去登录别的主机。
+            throw PlaybackResolverError.smbNotConfigured(
+                "该片源位于 \(targetHost)，但已保存的 SMB 凭据属于 \(stored.host)，请先添加对应的 SMB 源"
+            )
+        }
+
+        // 播放路径始终以共享名开头（`/share/dir/file`），连接时不绑定默认共享，
+        // 否则同一会话内切换到另一个共享上的影片会被错误地拼到旧共享下。
         let effectiveCfg = SmbConfig(
             host: targetHost,
             port: stored.port,
             username: stored.username.isEmpty ? (source.username.isEmpty ? "guest" : source.username) : stored.username,
             password: stored.password,
             domain: stored.domain.isEmpty ? source.domain : stored.domain,
-            share: stored.share.isEmpty ? source.share : stored.share
+            share: ""
         )
-        try await service.connect(effectiveCfg)
-    }
-
-    private func buildNormalizedLocalSubtitles(for localPath: String) async -> [PlaybackSubtitleSource] {
-        let sidecars = ExternalSubtitleFinder.findForLocalVideo(localPath)
-        var result: [PlaybackSubtitleSource] = []
-        for sub in sidecars {
-            if let proxyServer,
-               let rawData = try? Data(contentsOf: URL(fileURLWithPath: sub.path)),
-               !rawData.isEmpty {
-                let utf8Data = SubtitleTextNormalizer.toUtf8Data(rawData)
-                try? await proxyServer.start()
-                if let normalizedUrl = await proxyServer.urlForBytes(
-                    utf8Data,
-                    displayName: URL(fileURLWithPath: sub.path).lastPathComponent
-                ) {
-                    result.append(PlaybackSubtitleSource(uri: normalizedUrl, title: sub.label, language: sub.languageHint))
-                    continue
-                }
-            }
-            result.append(PlaybackSubtitleSource(uri: sub.uriString, title: sub.label, language: sub.languageHint))
+        do {
+            try await service.connect(effectiveCfg)
+        } catch {
+            throw PlaybackResolverError.smbNotConfigured("SMB 源连接失败：\(error.localizedDescription)")
         }
-        return result
     }
 
     private func findSmbSubtitles(playPath: String, proxy: LocalHttpRangeProxyServer) async -> [PlaybackSubtitleSource] {
@@ -589,57 +625,108 @@ public final class PlaybackSourceResolver: Sendable {
         let matched = ExternalSubtitleFinder.findAmongSiblings(mediaPath: playPath, siblingPaths: siblingPaths)
         var sources: [PlaybackSubtitleSource] = []
         for sub in matched {
+            let filename = (sub.path as NSString).lastPathComponent
+            let title = ExternalSubtitleFinder.playerLabel(fileName: filename, language: sub.languageHint)
             if let size = try? await smbService.length(of: sub.path),
-               size > 0, size <= 16 * 1024 * 1024,
+               size > 0, size <= Self.maxSubtitleBytes,
                let rawData = try? await smbService.read(sourceId: sub.path, start: 0, end: size - 1),
                !rawData.isEmpty {
                 let utf8Data = SubtitleTextNormalizer.toUtf8Data(rawData)
-                let filename = (sub.path as NSString).lastPathComponent
                 if let urlStr = await proxy.urlForBytes(utf8Data, displayName: filename) {
-                    sources.append(PlaybackSubtitleSource(uri: urlStr, title: sub.label, language: sub.languageHint))
+                    sources.append(PlaybackSubtitleSource(uri: urlStr, title: title, language: sub.languageHint))
                     continue
                 }
             }
-            let fallbackName = (sub.path as NSString).lastPathComponent
-            if let urlStr = await proxy.urlFor(sourceId: sub.path, displayName: fallbackName) {
-                sources.append(PlaybackSubtitleSource(uri: urlStr, title: sub.label, language: sub.languageHint))
+            if let urlStr = await proxy.urlFor(sourceId: sub.path, displayName: filename) {
+                sources.append(PlaybackSubtitleSource(uri: urlStr, title: title, language: sub.languageHint))
             }
         }
         return sources
     }
 
+    // MARK: WebDAV
+
     private func findWebDavSubtitles(
         base: String,
         mediaPath: String,
-        config: WebDavConfig?,
-        proxy: LocalHttpRangeProxyServer?
+        config: WebDavConfig?
     ) async -> [PlaybackSubtitleSource] {
         guard let config else { return [] }
-        let service = WebDavService(config: config)
-        let dirPath = (mediaPath as NSString).deletingLastPathComponent
-        guard let entries = try? await service.listDirectory(path: dirPath) else { return [] }
+        let service = webDavServiceFactory?(config) ?? WebDavService(config: config)
+        let normalizedMediaPath = mediaPath.hasPrefix("/") ? mediaPath : "/\(mediaPath)"
+        let dirPath = (normalizedMediaPath as NSString).deletingLastPathComponent
+        // `listDir` 返回相对 WebDAV 根地址的路径（`listDirectory` 是服务器绝对路径，根地址带路径前缀时会被拼两遍）。
+        guard let entries = try? await service.listDir(dirPath) else { return [] }
         let matched = ExternalSubtitleFinder.findAmongSiblings(
-            mediaPath: mediaPath,
+            mediaPath: normalizedMediaPath,
             siblingPaths: entries.filter { !$0.isDirectory }.map(\.path)
         )
         var results: [PlaybackSubtitleSource] = []
         for sub in matched {
             let subRel = sub.path.hasPrefix("/") ? sub.path : "/\(sub.path)"
-            if let proxy,
+            let name = (subRel as NSString).lastPathComponent
+            let title = ExternalSubtitleFinder.playerLabel(fileName: name, language: sub.languageHint)
+            if let proxyServer,
                let len = try? await service.length(of: subRel),
-               len > 0, len <= 16 * 1024 * 1024,
-               let rawData = try? await service.read(sourceId: subRel, start: 0, end: len - 1) {
-                try? await proxy.start()
+               len > 0, len <= Self.maxSubtitleBytes,
+               let rawData = try? await service.read(sourceId: subRel, start: 0, end: len - 1),
+               !rawData.isEmpty,
+               (try? await proxyServer.start()) != nil {
                 let utf8Data = SubtitleTextNormalizer.toUtf8Data(rawData)
-                let name = (subRel as NSString).lastPathComponent
-                if let proxiedUrl = await proxy.urlForBytes(utf8Data, displayName: name) {
-                    results.append(PlaybackSubtitleSource(uri: proxiedUrl, title: sub.label, language: sub.languageHint))
+                if let proxiedUrl = await proxyServer.urlForBytes(utf8Data, displayName: name) {
+                    results.append(PlaybackSubtitleSource(uri: proxiedUrl, title: title, language: sub.languageHint))
                     continue
                 }
             }
-            results.append(PlaybackSubtitleSource(uri: "\(base)\(subRel)", title: sub.label, language: sub.languageHint))
+            results.append(
+                PlaybackSubtitleSource(
+                    uri: WebDavService.buildFileUrl(baseUrl: base, relativePath: subRel),
+                    title: title,
+                    language: sub.languageHint
+                )
+            )
         }
         return results
+    }
+
+    private static func url(_ candidate: String, isUnder base: String) -> Bool {
+        guard let baseUrl = WebDavService.normalizeBaseUrl(base),
+              let target = URL(string: candidate) ?? URL(string: candidate.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
+            return false
+        }
+        guard baseUrl.scheme?.lowercased() == target.scheme?.lowercased(),
+              baseUrl.host?.lowercased() == target.host?.lowercased(),
+              (baseUrl.port ?? -1) == (target.port ?? -1) else {
+            return false
+        }
+        let basePath = baseUrl.path.hasSuffix("/") ? baseUrl.path : baseUrl.path + "/"
+        return (target.path + "/").hasPrefix(basePath) || baseUrl.path.isEmpty || baseUrl.path == "/"
+    }
+
+    // MARK: Emby
+
+    private func resolveEmbyStream(itemId: String) async throws -> PlaybackSource {
+        guard let embyService, let session = try await embySessionProvider?() else {
+            throw PlaybackResolverError.embyNotConnected
+        }
+        let streamUrl = embyService.streamUrl(session: session, itemId: itemId)
+        return PlaybackSource(uri: streamUrl, sourceKind: .emby, prefersVlcEngine: true)
+    }
+
+    // MARK: 本地
+
+    /// 同目录外挂字幕（保持原始文件 URI；编码归一化在挂载字幕时由 `SubtitleFileNormalizer` 完成）。
+    static func localSidecarSubtitles(for localPath: String) -> [PlaybackSubtitleSource] {
+        ExternalSubtitleFinder.findForLocalVideo(localPath).map { sub in
+            PlaybackSubtitleSource(
+                uri: sub.uriString,
+                title: ExternalSubtitleFinder.playerLabel(
+                    fileName: (sub.path as NSString).lastPathComponent,
+                    language: sub.languageHint
+                ),
+                language: sub.languageHint
+            )
+        }
     }
 }
 
@@ -682,7 +769,8 @@ public final class PlaybackCoordinator {
 
         try await engine.open(source: source, startPositionMs: resumeMs)
         if let preferredSub = SubtitlePreference.selectPreferredSubtitle(from: source.subtitles) {
-            await engine.selectSubtitle(id: preferredSub.id)
+            // 外挂字幕要走「挂载」而不是按内嵌轨 id 选择。
+            await engine.addExternalSubtitle(uri: preferredSub.uri, title: preferredSub.title)
         }
         await engine.play()
 

@@ -55,10 +55,15 @@ public final class WebDavService: RangeSource, Sendable {
     }
 
     public static func normalizeBaseUrl(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
+        guard !trimmed.isEmpty else { return nil }
+        // 与 Flutter `WebDavService._normalizeBase` 一致：用户省略协议时默认补 https://。
+        let lowered = trimmed.lowercased()
+        if !lowered.hasPrefix("http://"), !lowered.hasPrefix("https://") {
+            trimmed = "https://\(trimmed)"
+        }
+        guard let url = URL(string: trimmed) ?? URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return nil
@@ -79,7 +84,12 @@ public final class WebDavService: RangeSource, Sendable {
 
     /// 发送 `PROPFIND (Depth: 1)` 列出目录子项。
     public func listDirectory(path: String = "/") async throws -> [WebDavEntry] {
-        let url = try buildURL(forPath: path)
+        var url = try buildURL(forPath: path)
+        // 目录请求保留结尾斜杠：不少 WebDAV 服务对不带斜杠的集合地址返回 301，PROPFIND 跟随重定向后会失败。
+        if path.hasSuffix("/"), !url.absoluteString.hasSuffix("/"),
+           let withSlash = URL(string: url.absoluteString + "/") {
+            url = withSlash
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "PROPFIND"
         request.setValue("1", forHTTPHeaderField: "Depth")
@@ -204,6 +214,63 @@ public final class WebDavService: RangeSource, Sendable {
         let decoded = raw.removingPercentEncoding ?? raw
         let trimmed = decoded.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
         return trimmed.isEmpty ? "/" : trimmed
+    }
+}
+
+// MARK: - Flutter `webdav_client` 语义的浏览与取流辅助
+
+public extension WebDavService {
+    /// 列出 [dirPath] 的子项，返回**相对 WebDAV 根地址**的路径（目录以 `/` 结尾），
+    /// 与 Flutter `WebDavService.listDir` 的返回值口径一致：`path = 目录 + 名称`。
+    ///
+    /// `listDirectory(path:)` 返回的是服务器绝对路径（含根地址自身的路径前缀），
+    /// 直接拿去再次请求会把前缀拼两遍；浏览与导入请统一使用本方法。
+    func listDir(_ dirPath: String = "/") async throws -> [WebDavEntry] {
+        let dir = Self.fixSlashes(dirPath)
+        let raw = try await listDirectory(path: dir)
+        return raw.compactMap { entry in
+            let name = PathUtil.basename(entry.path)
+            guard !name.isEmpty, name != "/" else { return nil }
+            return WebDavEntry(
+                name: name,
+                path: dir + name + (entry.isDirectory ? "/" : ""),
+                isDirectory: entry.isDirectory,
+                sizeBytes: entry.sizeBytes,
+                contentType: entry.contentType
+            )
+        }
+    }
+
+    /// 当前会话下某个相对路径文件的完整、已编码地址。
+    func fileUrl(_ relativePath: String) -> String {
+        Self.buildFileUrl(baseUrl: config.baseUrl, relativePath: relativePath)
+    }
+
+    /// 把 WebDAV 根地址与相对路径拼成完整地址，逐段做百分号编码，保证空格与中文可正常取流
+    /// （对齐 Flutter `WebDavService.buildFileUrl`）。
+    static func buildFileUrl(baseUrl: String, relativePath: String) -> String {
+        var base = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = base.lowercased()
+        if !lowered.hasPrefix("http://"), !lowered.hasPrefix("https://") {
+            base = "https://\(base)"
+        }
+        while base.hasSuffix("/") { base.removeLast() }
+
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-_.!~*'()")
+        let segments = relativePath
+            .components(separatedBy: "/")
+            .filter { !$0.isEmpty }
+            .map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0 }
+        return "\(base)/\(segments.joined(separator: "/"))"
+    }
+
+    /// 保证目录路径以 `/` 开头并以 `/` 结尾。
+    internal static func fixSlashes(_ path: String) -> String {
+        var result = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !result.hasPrefix("/") { result = "/" + result }
+        if !result.hasSuffix("/") { result += "/" }
+        return result
     }
 }
 

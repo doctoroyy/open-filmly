@@ -96,7 +96,13 @@ class JdbcSqlDriver(
             connection = null
             val target = File(path)
             target.parentFile?.mkdirs()
+            File("$path-wal").delete()
+            File("$path-shm").delete()
             src.copyTo(target, overwrite = true)
+            // WAL 模式的备份：尚未回写主文件的内容在 `-wal` 边车里，一并带上，重新打开时由 SQLite 自动恢复。
+            File("$sourcePath-wal").takeIf { it.isFile }?.copyTo(File("$path-wal"), overwrite = true)
+            File("$path-journal").delete()
+            File("$sourcePath-journal").takeIf { it.isFile }?.copyTo(File("$path-journal"), overwrite = true)
             connection = DriverManager.getConnection("jdbc:sqlite:$path")
         }
     }

@@ -1,0 +1,716 @@
+import Foundation
+
+/// Filmly Agent 统一 ReAct 运行时循环（移植自 Flutter `agent_loop.dart`）。
+///
+/// - 斜杠命令：无需模型 Key，直接调度正交工具并产出统一 `AgentEvent` 流。
+/// - 在线模式（已解锁且配置了任意 `LlmClient`）：多轮 Function Calling ReAct 循环（最多 6 轮），
+///   优先走实时 SSE 流式输出，流失败且未产生输出前自动回退非流式补全。
+/// - 本地模式（未配置远程模型或未解锁 Pro）：本地意图路由器，严格复用同一套工具与事件流协议。
+public final class AgentLoop: Sendable {
+    public let toolbox: AgentToolbox
+    public let llmClient: LlmClient?
+    /// 是否已解锁 AI Pro（未解锁时禁止调用云端大模型，并返回 `.notEntitled`）。
+    public let isEntitled: Bool
+    public let maxSteps: Int
+    private let explicitModeLabel: String
+    private let apiKeyForSanitize: String
+
+    public init(
+        toolbox: AgentToolbox,
+        llmClient: LlmClient? = nil,
+        modeLabel: String? = nil,
+        apiKeyForSanitize: String = "",
+        isEntitled: Bool = true,
+        maxSteps: Int = 6
+    ) {
+        self.toolbox = toolbox
+        self.llmClient = llmClient
+        self.explicitModeLabel = modeLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.apiKeyForSanitize = apiKeyForSanitize.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isEntitled = isEntitled
+        self.maxSteps = maxSteps
+    }
+
+    /// 当前是否具备可用的在线大模型客户端（且已解锁权限）。
+    public var hasApiKey: Bool { isEntitled && llmClient != nil }
+
+    /// 用于 UI 展示的当前运行模式标签。
+    public var modeLabel: String {
+        if !explicitModeLabel.isEmpty { return explicitModeLabel }
+        guard hasApiKey, let client = llmClient else { return "本地模式" }
+        if client.providerId == "gemini" && client.modelName == "gemini-2.5-flash" {
+            return "Gemini 2.5 Flash"
+        }
+        return client.modelName
+    }
+
+    private typealias Emit = @Sendable (AgentEvent) -> Void
+
+    public func runTurn(
+        prompt: String,
+        history: [AgentModelContextMessage] = [],
+        cancelToken: AgentCancellationToken? = nil
+    ) -> AsyncStream<AgentEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                await self.run(prompt: prompt, history: history, cancelToken: cancelToken) { event in
+                    continuation.yield(event)
+                }
+                continuation.finish()
+            }
+            cancelToken?.onCancel { task.cancel() }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func run(
+        prompt: String,
+        history: [AgentModelContextMessage],
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            emit(.error(message: "请输入有效的内容或以 / 开头的命令", isMissingKey: false, kind: .unknown))
+            return
+        }
+        if isCancelled(cancelToken) { return }
+
+        // 1. 优先解析斜杠命令（离线/在线一致）
+        if let slash = AgentSlashCommands.parse(trimmed) {
+            await runSlashCommand(slash, cancelToken: cancelToken, emit: emit)
+            return
+        }
+        // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
+        if hasApiKey, let client = llmClient {
+            await runRemoteReactLoop(client: client, prompt: trimmed, history: history, cancelToken: cancelToken, emit: emit)
+            return
+        }
+        // 3. 否则走本地规则执行器，严格输出同一事件流
+        await runLocalExecutor(prompt: trimmed, cancelToken: cancelToken, emit: emit)
+    }
+
+    private func isCancelled(_ token: AgentCancellationToken?) -> Bool {
+        token?.isCancelled == true || Task.isCancelled
+    }
+
+    // MARK: 斜杠命令
+
+    private func runSlashCommand(
+        _ command: ParsedSlashCommand,
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async {
+        if command.type == .clear {
+            let text = "已清空当前对话并准备开启新会话。"
+            emit(.textDelta(text))
+            emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
+            return
+        }
+
+        emit(.thinking("正在执行 \(command.spec.command)…"))
+
+        var traces: [AgentToolTrace] = []
+        var resultItems: [AgentResultItem] = []
+        var plan: AgentPlan?
+        let finalText: String
+
+        switch command.type {
+        case .find:
+            let query = command.argument
+            if query.isEmpty {
+                finalText = "请在 `/find` 后输入关键词，例如：`/find 科幻` 或 `/find 诺兰`。"
+                break
+            }
+            let searchOut = await executeToolStep(
+                "search_library", ["query": .string(query)],
+                traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+            )
+            if isCancelled(cancelToken) { return }
+
+            // 若媒体库未直接命中，自动追加对白场景检索
+            if searchOut.resultItems.isEmpty {
+                let dialogueOut = await executeToolStep(
+                    "search_dialogue", ["query": .string(query)],
+                    traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+                )
+                if isCancelled(cancelToken) { return }
+                finalText = !dialogueOut.resultItems.isEmpty
+                    ? "在已索引对白与场景中为“\(query)”找到 \(dialogueOut.resultItems.count) 条线索，点击下方条目可直接跳转。"
+                    : "未在媒体库或字幕索引中找到与“\(query)”相关的内容。"
+            } else {
+                finalText = formatLocalReply("search_library", searchOut)
+            }
+
+        case .audit:
+            let out = await executeToolStep(
+                "library_overview", ["scope": .string(Self.parseAuditScope(command.argument))],
+                traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+            )
+            if isCancelled(cancelToken) { return }
+            finalText = formatLocalReply("library_overview", out)
+
+        case .recommend:
+            let out = await executeToolStep(
+                "recommend_media",
+                command.argument.isEmpty ? [:] : ["preference": .string(command.argument)],
+                traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+            )
+            if isCancelled(cancelToken) { return }
+            finalText = formatLocalReply("recommend_media", out)
+
+        case .rename:
+            var arguments: [String: AnyCodableValue] = ["action": .string("naming")]
+            if !command.argument.isEmpty { arguments["query"] = .string(command.argument) }
+            let out = await executeToolStep(
+                "propose_library_maintenance", arguments,
+                traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+            )
+            if isCancelled(cancelToken) { return }
+            plan = out.plan
+            if let plan { emit(.planProposal(plan)) }
+            finalText = formatLocalReply("propose_library_maintenance", out)
+
+        case .memory:
+            let out = await executeToolStep(
+                "get_watch_memory", [:],
+                traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+            )
+            if isCancelled(cancelToken) { return }
+            finalText = formatLocalReply("get_watch_memory", out)
+
+        case .clear:
+            finalText = ""
+        }
+
+        if isCancelled(cancelToken) { return }
+        emit(.textDelta(finalText))
+        emit(
+            .turnComplete(
+                finalText: finalText,
+                toolTraces: traces,
+                resultItems: Self.dedupeResultItems(resultItems),
+                plan: plan
+            )
+        )
+    }
+
+    // MARK: 在线 ReAct 循环
+
+    private func runRemoteReactLoop(
+        client: LlmClient,
+        prompt: String,
+        history: [AgentModelContextMessage],
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async {
+        emit(.thinking("正在思考并规划工具调用…"))
+
+        var messages: [LlmMessage] = [LlmMessage(role: .system, text: Self.systemInstruction)]
+        for message in history {
+            let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if content.isEmpty { continue }
+            messages.append(LlmMessage(role: message.isModel ? .assistant : .user, text: content))
+        }
+        messages.append(LlmMessage(role: .user, text: prompt))
+
+        let tools = toolbox.llmToolDeclarations
+        var traces: [AgentToolTrace] = []
+        var resultItems: [AgentResultItem] = []
+        var latestPlan: AgentPlan?
+        var finalReply = ""
+
+        do {
+            for _ in 0..<maxSteps {
+                if isCancelled(cancelToken) { return }
+
+                let request = LlmRequest(
+                    messages: messages,
+                    temperature: 0.2,
+                    maxOutputTokens: 2048,
+                    tools: tools
+                )
+                var stepText = ""
+                var stepToolCalls: [LlmToolCall] = []
+                var emittedOutput = false
+
+                do {
+                    let stream = try await client.streamEvents(request)
+                    for try await event in stream {
+                        if isCancelled(cancelToken) { return }
+                        switch event {
+                        case .textDelta(let delta):
+                            if !delta.isEmpty {
+                                emittedOutput = true
+                                stepText += delta
+                                emit(.textDelta(delta))
+                            }
+                        case .toolCall(let call):
+                            emittedOutput = true
+                            stepToolCalls.append(call)
+                        case .done(let response):
+                            if stepText.isEmpty && !response.text.isEmpty {
+                                emittedOutput = true
+                                stepText += response.text
+                                emit(.textDelta(response.text))
+                            }
+                            if stepToolCalls.isEmpty && !response.toolCalls.isEmpty {
+                                emittedOutput = true
+                                stepToolCalls.append(contentsOf: response.toolCalls)
+                            }
+                        }
+                    }
+                } catch {
+                    if isCancelled(cancelToken) { return }
+                    let noFallbackKinds: Set<LlmErrorKind> = [.auth, .rateLimit, .timeout, .notConfigured, .notEntitled]
+                    let classified = LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize)
+                    if emittedOutput || noFallbackKinds.contains(classified.kind) {
+                        throw error
+                    }
+                    // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
+                    let response = try await client.complete(request)
+                    if isCancelled(cancelToken) { return }
+                    if !response.text.isEmpty {
+                        stepText += response.text
+                        for chunk in Self.chunkText(response.text) {
+                            if isCancelled(cancelToken) { return }
+                            emit(.textDelta(chunk))
+                        }
+                    }
+                    stepToolCalls.append(contentsOf: response.toolCalls)
+                }
+
+                if isCancelled(cancelToken) { return }
+
+                if !stepToolCalls.isEmpty {
+                    messages.append(LlmMessage(role: .assistant, text: stepText, toolCalls: stepToolCalls))
+
+                    for call in stepToolCalls {
+                        if isCancelled(cancelToken) { return }
+                        let outcome = await executeToolStep(
+                            call.name, AgentJson.decodeObject(call.argumentsJson),
+                            traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+                        )
+                        if isCancelled(cancelToken) { return }
+
+                        if let plan = outcome.plan {
+                            latestPlan = plan
+                            emit(.planProposal(plan))
+                        }
+
+                        var payload = outcome.output
+                        payload["success"] = .bool(outcome.success)
+                        payload["summary"] = .string(outcome.summary)
+                        messages.append(
+                            LlmMessage(
+                                role: .tool,
+                                text: AgentJson.encode(payload),
+                                toolCallId: call.id,
+                                toolName: call.name
+                            )
+                        )
+                    }
+
+                    emit(.thinking("正在汇总工具结果…"))
+                    continue
+                }
+
+                finalReply = stepText.trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+
+            if isCancelled(cancelToken) { return }
+
+            let resolvedText = !finalReply.isEmpty
+                ? finalReply
+                : (latestPlan != nil ? "已为你生成可审批的操作计划，请在下方确认后再执行。" : "处理完成。")
+            if finalReply.isEmpty {
+                for chunk in Self.chunkText(resolvedText) {
+                    if isCancelled(cancelToken) { return }
+                    emit(.textDelta(chunk))
+                }
+            }
+            emit(
+                .turnComplete(
+                    finalText: resolvedText,
+                    toolTraces: traces,
+                    resultItems: Self.dedupeResultItems(resultItems),
+                    plan: latestPlan
+                )
+            )
+        } catch {
+            if isCancelled(cancelToken) || error is CancellationError { return }
+            if let known = error as? LlmException {
+                let kind = AgentErrorKind(known.kind)
+                emit(.error(message: known.message, isMissingKey: kind == .notConfigured, kind: kind))
+                return
+            }
+            let mapped = LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize)
+            let sanitizedInput = LlmHttpSupport.sanitizeErrorText(error.localizedDescription, apiKey: apiKeyForSanitize)
+            let kind = AgentErrorKind(mapped.kind)
+            emit(
+                .error(
+                    message: mapped.kind == .unknown ? "Agent 执行失败：\(sanitizedInput)" : mapped.message,
+                    isMissingKey: kind == .notConfigured,
+                    kind: kind
+                )
+            )
+        }
+    }
+
+    // MARK: 本地规则执行器
+
+    private func runLocalExecutor(
+        prompt: String,
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async {
+        emit(.thinking("本地模式解析意图中…"))
+        if isCancelled(cancelToken) { return }
+
+        guard let route = Self.routeLocalIntent(prompt) else {
+            if !isEntitled {
+                emit(
+                    .error(
+                        message: "当前尚未解锁 Filmly AI Pro，无法使用多模型自然语言对话；请解锁后重试，或使用 /find、/audit、/recommend、/rename、/memory 命令。",
+                        isMissingKey: false,
+                        kind: .notEntitled
+                    )
+                )
+                return
+            }
+            emit(
+                .error(
+                    message: "当前为本地模式，无法理解该自由自然语言请求。请在「AI 服务」中配置模型开启完整对话，或使用 /find、/audit、/recommend、/rename、/memory 命令。",
+                    isMissingKey: true,
+                    kind: .notConfigured
+                )
+            )
+            return
+        }
+
+        var traces: [AgentToolTrace] = []
+        var resultItems: [AgentResultItem] = []
+        let outcome = await executeToolStep(
+            route.toolName, route.arguments,
+            traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
+        )
+        if isCancelled(cancelToken) { return }
+
+        if let plan = outcome.plan { emit(.planProposal(plan)) }
+
+        let body = formatLocalReply(route.toolName, outcome)
+        let replyText = route.customReplyPrefix.map { "\($0)\n\(body)" } ?? body
+        emit(.textDelta(replyText))
+        emit(
+            .turnComplete(
+                finalText: replyText,
+                toolTraces: traces,
+                resultItems: Self.dedupeResultItems(resultItems),
+                plan: outcome.plan
+            )
+        )
+    }
+
+    // MARK: 工具步骤
+
+    private func executeToolStep(
+        _ toolName: String,
+        _ arguments: [String: AnyCodableValue],
+        traces: inout [AgentToolTrace],
+        resultItems: inout [AgentResultItem],
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async -> AgentToolOutcome {
+        let callId = "call-\(Int64(Date().timeIntervalSince1970 * 1_000_000))-\(traces.count)"
+        let displayName = AgentToolbox.find(toolName)?.displayName ?? toolName
+        let argumentsJson = AgentJson.encode(arguments)
+        emit(.toolCallStart(callId: callId, toolName: toolName, displayName: displayName, argumentsJson: argumentsJson))
+
+        let started = DispatchTime.now().uptimeNanoseconds
+        let outcome = await toolbox.invoke(toolName, arguments: arguments)
+        let durationMs = Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000)
+
+        if isCancelled(cancelToken) { return outcome }
+
+        traces.append(
+            AgentToolTrace(
+                id: callId,
+                toolName: toolName,
+                argumentsJson: argumentsJson,
+                outputSummary: outcome.summary,
+                durationMs: durationMs,
+                succeeded: outcome.success
+            )
+        )
+        resultItems.append(contentsOf: outcome.resultItems)
+        emit(
+            .toolCallResult(
+                callId: callId,
+                toolName: toolName,
+                displayName: displayName,
+                success: outcome.success,
+                summary: outcome.summary,
+                durationMs: durationMs,
+                resultItems: outcome.resultItems
+            )
+        )
+        return outcome
+    }
+
+    // MARK: 本地意图路由
+
+    struct LocalToolRoute {
+        let toolName: String
+        let arguments: [String: AnyCodableValue]
+        var customReplyPrefix: String?
+    }
+
+    private static func has(_ pattern: String, _ text: String, caseInsensitive: Bool = false) -> Bool {
+        text.range(of: pattern, options: caseInsensitive ? [.regularExpression, .caseInsensitive] : .regularExpression) != nil
+    }
+
+    private static func strip(_ text: String, _ pattern: String, caseInsensitive: Bool = true) -> String {
+        text.replacingOccurrences(
+            of: pattern,
+            with: "",
+            options: caseInsensitive ? [.regularExpression, .caseInsensitive] : .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let quotedName = AgentRegex.make(#"[「"“](.+?)[」"”]"#)
+
+    static func routeLocalIntent(_ prompt: String) -> LocalToolRoute? {
+        let lower = prompt.lowercased()
+
+        // 破坏性删除意图：绝不静默删文件，改为只读重复/体检报告
+        if has(#"删除|移除|清空|rm\b|delete|remove\s+files?"#, lower) {
+            let scope = has("重复|duplicate", lower) ? "duplicates" : "health"
+            return LocalToolRoute(
+                toolName: "library_overview",
+                arguments: ["scope": .string(scope)],
+                customReplyPrefix: "为保障媒体文件安全，Agent 不会静默删除文件；已为你执行只读检查："
+            )
+        }
+
+        // 写操作提案：智能合集
+        if has("建一个|创建.*合集|新建.*合集|生成.*合集|智能合集", lower), !has("查看|列出|有哪些|list", lower) {
+            let groups = AgentRegex.groups(quotedName, prompt)
+            let collectionName = groups?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var withoutName = prompt
+            if let whole = groups?[0], let range = prompt.range(of: whole) {
+                withoutName = prompt.replacingCharacters(in: range, with: "")
+            }
+            let stripped = strip(withoutName, "帮我|用|按|把|建一个|创建|新建|生成|智能合集|合集|名叫|叫做|叫|一下|吧|的", caseInsensitive: false)
+            let fallbackQuery = strip(collectionName ?? prompt, #"[「」"“”]|精选|合集|片单"#, caseInsensitive: false)
+            let query = !stripped.isEmpty ? stripped : (!fallbackQuery.isEmpty ? fallbackQuery : prompt)
+            return LocalToolRoute(
+                toolName: "propose_smart_collection",
+                arguments: [
+                    "collectionName": .string(collectionName ?? (query.isEmpty ? "智能合集" : query)),
+                    "query": .string(query),
+                ]
+            )
+        }
+
+        // 写操作提案：元数据重新匹配
+        if has("重新匹配|修正.*匹配|重新刮削|修复.*元数据|rematch|rescrape", lower) {
+            let query = strip(prompt, "帮我|重新匹配|修正|匹配|重新刮削|刮削|修复|元数据|一下|的|rematch|rescrape")
+            return LocalToolRoute(toolName: "propose_fix_metadata", arguments: ["query": .string(query)])
+        }
+
+        // 写操作提案：命名规范 dry-run
+        if has("命名|重命名|文件名|rename", lower) {
+            let query = strip(prompt, "帮我|检查|整理|规范|批量|重命名|命名|文件名|计划|dry.?run|rename|一下|的")
+            var arguments: [String: AnyCodableValue] = ["action": .string("naming")]
+            if !query.isEmpty { arguments["query"] = .string(query) }
+            return LocalToolRoute(toolName: "propose_library_maintenance", arguments: arguments)
+        }
+
+        // 写操作提案：批量生成字幕
+        if has("字幕|subtitle", lower), has("生成|批量|补|generate|batch", lower) {
+            let query = strip(prompt, "帮我|批量|生成|补全|补|缺失|没有|字幕|影片|电影|subtitle|batch|generate|一下|的")
+            var arguments: [String: AnyCodableValue] = ["action": .string("subtitles")]
+            if !query.isEmpty { arguments["query"] = .string(query) }
+            return LocalToolRoute(toolName: "propose_library_maintenance", arguments: arguments)
+        }
+
+        // 写操作提案：重建 AI 索引
+        if has("索引|index", lower), has("重建|修复|重新|rebuild|reindex|repair", lower) {
+            return LocalToolRoute(toolName: "propose_library_maintenance", arguments: ["action": .string("reindex")])
+        }
+
+        // 只读：查看智能合集
+        if has("合集|collection", lower) {
+            return LocalToolRoute(toolName: "list_collections", arguments: [:])
+        }
+
+        // 只读：观看记忆 / 继续观看 / 观看习惯
+        if has(#"观看记忆|记忆|继续观看|继续看|接着看|观看习惯|最近看过|memory|continue\s*watching"#, lower) {
+            return LocalToolRoute(toolName: "get_watch_memory", arguments: [:])
+        }
+
+        // 只读：推荐观影
+        if has("推荐|今晚看|看什么|片荒|recommend", lower) {
+            let preference = strip(prompt, "帮我|给我|推荐|几部|一部|今晚看|看什么|片荒|影片|电影|剧集|recommend|一下|的")
+            return LocalToolRoute(
+                toolName: "recommend_media",
+                arguments: preference.isEmpty ? [:] : ["preference": .string(preference)]
+            )
+        }
+
+        // 只读：体检 / 统计 / 查重复 / 低画质 / 缺字幕
+        if has("体检|健康度|统计|有多少|重复|低画质|缺字幕|无字幕|audit|health|stats|duplicate", lower) {
+            return LocalToolRoute(
+                toolName: "library_overview",
+                arguments: ["scope": .string(parseAuditScope(lower))]
+            )
+        }
+
+        // 只读：对白 / 场景 / 台词检索
+        if has("对白|台词|场景|哪一幕|说过|dialogue|scene", lower) {
+            let query = strip(prompt, "帮我|找一下|查找|搜索|对白|台词|场景|哪一幕|说过|关于|的|dialogue|scene")
+            return LocalToolRoute(
+                toolName: "search_dialogue",
+                arguments: ["query": .string(query.isEmpty ? prompt : query)]
+            )
+        }
+
+        // 只读：播放兼容性诊断
+        if has("卡顿|发灰|无声|没声音|编码|分辨率|ffprobe|兼容|播放问题", lower) {
+            let query = strip(prompt, "为什么|播放|卡顿|发灰|无声|没声音|检查|一下|编码|分辨率|兼容|问题|的", caseInsensitive: false)
+            return LocalToolRoute(
+                toolName: "get_media_detail",
+                arguments: ["query": .string(query.isEmpty ? prompt : query), "checkPlayback": .bool(true)]
+            )
+        }
+
+        // 只读：最近加入
+        if has(#"最近加入|新加入|新入库|recently\s*added"#, lower) {
+            return LocalToolRoute(toolName: "search_library", arguments: ["sortBy": .string("recent")])
+        }
+
+        // 只读：未观看
+        if has("未观看|没看过|unwatched", lower) {
+            return LocalToolRoute(
+                toolName: "search_library",
+                arguments: ["unwatchedOnly": .bool(true), "sortBy": .string("rating")]
+            )
+        }
+
+        // 只读：找片 / 搜索
+        if has("找|搜索|查一下|有没有|search|find", lower) {
+            let query = strip(prompt, "帮我|找一下|找|搜索|搜一下|查一下|有没有|关于|影片|电影|剧集|片子|search|find|的")
+            return LocalToolRoute(toolName: "search_library", arguments: ["query": .string(query)])
+        }
+
+        return nil
+    }
+
+    static func parseAuditScope(_ input: String) -> String {
+        let lower = input.lowercased()
+        if has("重复|duplicate", lower) { return "duplicates" }
+        if has(#"低画质|480p|720p|low\s*quality"#, lower) { return "lowQuality" }
+        if has("字幕|subtitle", lower) { return "subtitles" }
+        if has("统计|有多少|stats", lower), !has("体检|健康|health|audit", lower) { return "stats" }
+        return "health"
+    }
+
+    // MARK: 本地回复文案
+
+    private func formatLocalReply(_ toolName: String, _ result: AgentToolOutcome) -> String {
+        guard result.success else { return result.summary }
+        let out = result.output
+        func int(_ key: String, in object: [String: AnyCodableValue]? = nil) -> Int {
+            (object ?? out)[key]?.intValue ?? 0
+        }
+
+        switch toolName {
+        case "search_library":
+            let count = int("count")
+            if count == 0 {
+                return "\(result.summary)。你可以换个关键词或使用 `/recommend` 查看推荐。"
+            }
+            return "共找到 \(count) 部相关影片，点击下方海报卡片即可查看详情。"
+
+        case "library_overview":
+            let stats = out["stats"]?.objectValue ?? [:]
+            if out["scope"]?.stringValue == "stats" {
+                return "媒体库概览：共 \(int("totalCount", in: stats)) 项（电影 \(int("movieCount", in: stats)) · 剧集 \(int("tvCount", in: stats))），"
+                    + "收藏 \(int("favoriteCount", in: stats)) 项，已观看 \(int("watchedCount", in: stats)) 项。"
+            }
+            return "媒体库只读体检完成（共检查 \(int("totalChecked")) 项）：\n"
+                + "· 确定问题 \(int("confirmedIssueCount")) 项 · 待确认候选 \(int("candidateCount")) 项\n"
+                + "· 电影 \(int("movieCount", in: stats)) · 剧集 \(int("tvCount", in: stats)) · 已观看 \(int("watchedCount", in: stats))\n"
+                + "本次体检为只读操作，不会修改任何文件。"
+
+        case "get_watch_memory":
+            let topGenres = out["topGenres"]?.stringListValue ?? []
+            let genreText = topGenres.isEmpty ? "暂无明显偏好" : topGenres.prefix(4).joined(separator: "、")
+            return "观看记忆摘要：\n"
+                + "· 正在追看 / 可继续播放：\(int("continueWatchingCount")) 部\n"
+                + "· 常看类型：\(genreText)\n"
+                + "点击下方条目可直接续播。"
+
+        case "recommend_media":
+            let count = int("count")
+            if count == 0 { return "当前媒体库暂无待推荐的未看影片。" }
+            return "结合你的观看偏好与评分，挑选了 \(count) 部影片，点击海报可查看详情。"
+
+        case "search_dialogue":
+            let count = int("count")
+            if count == 0 { return "未在已索引字幕中找到匹配对白。若刚导入字幕，可先执行索引维护。" }
+            return "在字幕与场景索引中找到 \(count) 条匹配记录，点击下方条目可直接跳转播放。"
+
+        case "list_collections":
+            let count = int("count")
+            if count == 0 { return "当前还没有智能合集。你可以对我说“建一个科幻高分合集”来生成创建方案。" }
+            let lines = (out["collections"]?.objectListValue ?? []).prefix(8).map {
+                "· \($0["name"]?.stringValue ?? "")（\($0["itemCount"]?.intValue ?? 0) 部）"
+            }.joined(separator: "\n")
+            return "当前共有 \(count) 个智能合集：\n\(lines)"
+
+        case "get_media_detail":
+            let title = out["title"]?.stringValue ?? "影片"
+            let year = out["year"]?.stringValue ?? ""
+            let rating = out["rating"]?.stringValue ?? ""
+            let header = "《\(title)》" + (year.isEmpty ? "" : " (\(year))") + (rating.isEmpty ? "" : " · ★ \(rating)")
+            if let diagnosis = out["playbackDiagnosis"]?.objectValue {
+                return "\(header)\n已完成 \(diagnosis["targetLabel"]?.stringValue ?? "") 播放兼容性诊断，"
+                    + "需关注提示 \(diagnosis["attentionCount"]?.intValue ?? 0) 条。"
+            }
+            return "\(header)\n\((out["overview"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines))"
+
+        case "propose_smart_collection", "propose_fix_metadata", "propose_library_maintenance":
+            guard let plan = result.plan else { return result.summary }
+            return "已生成可审批计划 **\(plan.title)**（涉及 \(plan.preview.count) 项）。\n"
+                + "\(plan.description)\n"
+                + "请在下方审批卡片中确认后再执行；在批准前不会改动媒体库或文件。"
+
+        default:
+            return result.summary
+        }
+    }
+
+    static func dedupeResultItems(_ items: [AgentResultItem]) -> [AgentResultItem] {
+        var seen: Set<String> = []
+        return items.filter { seen.insert($0.dedupeKey).inserted }
+    }
+
+    private static func chunkText(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let characters = Array(text)
+        return stride(from: 0, to: characters.count, by: 48).map {
+            String(characters[$0..<min($0 + 48, characters.count)])
+        }
+    }
+
+    private static let systemInstruction = """
+    你是 Open Filmly 的内置影视库 Agent（Filmly Agent）。
+    你拥有一组精简正交的本地媒体库工具，请遵循以下原则：
+    1. 回答简洁、克制、专业，使用简体中文。
+    2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。
+    3. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。
+    4. 涉及写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。
+    """
+}

@@ -1,0 +1,744 @@
+package com.openfilmly.core.agent
+
+import com.openfilmly.core.models.AgentResultItem
+import com.openfilmly.core.models.AgentToolTrace
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * Filmly Agent 统一 ReAct 运行时循环（移植自 Flutter `agent_loop.dart`，结构对应 Swift `AgentTurnLoop.swift`）。
+ *
+ * - 斜杠命令：无需模型 Key，直接调度正交工具并产出统一 [AgentEvent] 流。
+ * - 在线模式（已解锁且配置了任意模型网关）：多轮 Function Calling ReAct 循环（最多 6 轮），
+ *   优先走实时 SSE 流式输出，流失败且未产生输出前自动回退非流式补全。
+ * - 本地模式（未配置远程模型或未解锁 Pro）：本地意图路由器，严格复用同一套工具与事件流协议。
+ */
+class AgentTurnLoop(
+    val toolbox: AgentToolbox,
+    val model: AgentModelGateway? = null,
+    modeLabel: String? = null,
+    apiKeyForSanitize: String = "",
+    /** 是否已解锁 AI Pro（未解锁时禁止调用云端大模型，并返回 `NOT_ENTITLED`）。 */
+    val isEntitled: Boolean = true,
+    val maxSteps: Int = 6,
+) {
+    private val explicitModeLabel = modeLabel?.trim().orEmpty()
+    private val apiKeyForSanitize = apiKeyForSanitize.trim()
+
+    /** 当前是否具备可用的在线大模型客户端（且已解锁权限）。 */
+    val hasApiKey: Boolean get() = isEntitled && model != null
+
+    /** 用于 UI 展示的当前运行模式标签。 */
+    val modeLabel: String
+        get() {
+            if (explicitModeLabel.isNotEmpty()) return explicitModeLabel
+            val client = model
+            if (!hasApiKey || client == null) return "本地模式"
+            if (client.providerId == "gemini" && client.modelName == "gemini-2.5-flash") return "Gemini 2.5 Flash"
+            return client.modelName
+        }
+
+    private class TurnState {
+        val traces = ArrayList<AgentToolTrace>()
+        val resultItems = ArrayList<AgentResultItem>()
+    }
+
+    fun runTurn(
+        prompt: String,
+        history: List<AgentModelContextMessage> = emptyList(),
+        cancelToken: AgentCancellationToken? = null,
+    ): Flow<AgentEvent> = flow {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) {
+            emit(AgentEvent.Error("请输入有效的内容或以 / 开头的命令", isMissingKey = false, kind = AgentErrorKind.UNKNOWN))
+            return@flow
+        }
+        if (isCancelled(cancelToken)) return@flow
+
+        // 1. 优先解析斜杠命令（离线/在线一致）
+        val slash = AgentSlashCommands.parse(trimmed)
+        if (slash != null) {
+            runSlashCommand(slash, cancelToken)
+            return@flow
+        }
+        // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
+        val client = model
+        if (hasApiKey && client != null) {
+            runRemoteReactLoop(client, trimmed, history, cancelToken)
+            return@flow
+        }
+        // 3. 否则走本地规则执行器，严格输出同一事件流
+        runLocalExecutor(trimmed, cancelToken)
+    }
+
+    private suspend fun isCancelled(token: AgentCancellationToken?): Boolean =
+        token?.isCancelled == true || !currentCoroutineContext().isActive
+
+    // MARK: 斜杠命令
+
+    private suspend fun FlowCollector<AgentEvent>.runSlashCommand(
+        command: ParsedSlashCommand,
+        cancelToken: AgentCancellationToken?,
+    ) {
+        if (command.type == AgentSlashCommandType.CLEAR) {
+            val text = "已清空当前对话并准备开启新会话。"
+            emit(AgentEvent.TextDelta(text))
+            emit(AgentEvent.TurnComplete(text, emptyList(), emptyList(), null))
+            return
+        }
+
+        emit(AgentEvent.Thinking("正在执行 ${command.spec.command}…"))
+
+        val state = TurnState()
+        var plan: AgentPlan? = null
+        val finalText: String
+
+        when (command.type) {
+            AgentSlashCommandType.FIND -> {
+                val query = command.argument
+                if (query.isEmpty()) {
+                    finalText = "请在 `/find` 后输入关键词，例如：`/find 科幻` 或 `/find 诺兰`。"
+                } else {
+                    val searchOut = executeToolStep("search_library", AgentJson.obj("query" to query), state, cancelToken)
+                    if (isCancelled(cancelToken)) return
+
+                    // 若媒体库未直接命中，自动追加对白场景检索
+                    if (searchOut.resultItems.isEmpty()) {
+                        val dialogueOut =
+                            executeToolStep("search_dialogue", AgentJson.obj("query" to query), state, cancelToken)
+                        if (isCancelled(cancelToken)) return
+                        finalText = if (dialogueOut.resultItems.isNotEmpty()) {
+                            "在已索引对白与场景中为“$query”找到 ${dialogueOut.resultItems.size} 条线索，点击下方条目可直接跳转。"
+                        } else {
+                            "未在媒体库或字幕索引中找到与“$query”相关的内容。"
+                        }
+                    } else {
+                        finalText = formatLocalReply("search_library", searchOut)
+                    }
+                }
+            }
+
+            AgentSlashCommandType.AUDIT -> {
+                val out = executeToolStep(
+                    "library_overview",
+                    AgentJson.obj("scope" to parseAuditScope(command.argument)),
+                    state,
+                    cancelToken,
+                )
+                if (isCancelled(cancelToken)) return
+                finalText = formatLocalReply("library_overview", out)
+            }
+
+            AgentSlashCommandType.RECOMMEND -> {
+                val out = executeToolStep(
+                    "recommend_media",
+                    if (command.argument.isEmpty()) AgentJson.emptyObject else AgentJson.obj("preference" to command.argument),
+                    state,
+                    cancelToken,
+                )
+                if (isCancelled(cancelToken)) return
+                finalText = formatLocalReply("recommend_media", out)
+            }
+
+            AgentSlashCommandType.RENAME -> {
+                val arguments = if (command.argument.isEmpty()) {
+                    AgentJson.obj("action" to "naming")
+                } else {
+                    AgentJson.obj("action" to "naming", "query" to command.argument)
+                }
+                val out = executeToolStep("propose_library_maintenance", arguments, state, cancelToken)
+                if (isCancelled(cancelToken)) return
+                plan = out.plan
+                plan?.let { emit(AgentEvent.PlanProposal(it)) }
+                finalText = formatLocalReply("propose_library_maintenance", out)
+            }
+
+            AgentSlashCommandType.MEMORY -> {
+                val out = executeToolStep("get_watch_memory", AgentJson.emptyObject, state, cancelToken)
+                if (isCancelled(cancelToken)) return
+                finalText = formatLocalReply("get_watch_memory", out)
+            }
+
+            AgentSlashCommandType.CLEAR -> finalText = ""
+        }
+
+        if (isCancelled(cancelToken)) return
+        emit(AgentEvent.TextDelta(finalText))
+        emit(
+            AgentEvent.TurnComplete(
+                finalText = finalText,
+                toolTraces = state.traces.toList(),
+                resultItems = dedupeResultItems(state.resultItems),
+                plan = plan,
+            )
+        )
+    }
+
+    // MARK: 在线 ReAct 循环
+
+    private suspend fun FlowCollector<AgentEvent>.runRemoteReactLoop(
+        client: AgentModelGateway,
+        prompt: String,
+        history: List<AgentModelContextMessage>,
+        cancelToken: AgentCancellationToken?,
+    ) {
+        emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
+
+        val messages = ArrayList<AgentModelMessage>()
+        messages += AgentModelMessage(AgentModelRole.SYSTEM, SYSTEM_INSTRUCTION)
+        for (message in history) {
+            val content = message.content.trim()
+            if (content.isEmpty()) continue
+            messages += AgentModelMessage(
+                if (message.isModel) AgentModelRole.ASSISTANT else AgentModelRole.USER,
+                content,
+            )
+        }
+        messages += AgentModelMessage(AgentModelRole.USER, prompt)
+
+        val tools = toolbox.modelToolDeclarations
+        val state = TurnState()
+        var latestPlan: AgentPlan? = null
+        var finalReply = ""
+
+        try {
+            for (step in 0 until maxSteps) {
+                if (isCancelled(cancelToken)) return
+
+                val request = AgentModelRequest(
+                    messages = messages.toList(),
+                    temperature = 0.2,
+                    maxOutputTokens = 2048,
+                    tools = tools,
+                )
+                val stepText = StringBuilder()
+                val stepToolCalls = ArrayList<AgentModelToolCall>()
+                var emittedOutput = false
+                var cancelledMidStream = false
+
+                try {
+                    client.streamEvents(request).collect { event ->
+                        if (cancelToken?.isCancelled == true) {
+                            cancelledMidStream = true
+                            throw StreamAborted()
+                        }
+                        when (event) {
+                            is AgentModelStreamEvent.TextDelta -> if (event.delta.isNotEmpty()) {
+                                emittedOutput = true
+                                stepText.append(event.delta)
+                                emit(AgentEvent.TextDelta(event.delta))
+                            }
+
+                            is AgentModelStreamEvent.ToolCall -> {
+                                emittedOutput = true
+                                stepToolCalls += event.call
+                            }
+
+                            is AgentModelStreamEvent.Done -> {
+                                if (stepText.isEmpty() && event.response.text.isNotEmpty()) {
+                                    emittedOutput = true
+                                    stepText.append(event.response.text)
+                                    emit(AgentEvent.TextDelta(event.response.text))
+                                }
+                                if (stepToolCalls.isEmpty() && event.response.toolCalls.isNotEmpty()) {
+                                    emittedOutput = true
+                                    stepToolCalls += event.response.toolCalls
+                                }
+                            }
+                        }
+                    }
+                } catch (aborted: StreamAborted) {
+                    return
+                } catch (error: Throwable) {
+                    if (AgentModelErrors.isCancellation(error)) throw error
+                    if (cancelledMidStream || isCancelled(cancelToken)) return
+                    val classified = AgentModelErrors.classify(error, apiKeyForSanitize)
+                    if (emittedOutput || classified.kind in NO_FALLBACK_KINDS) throw error
+                    // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
+                    val response = client.complete(request)
+                    if (isCancelled(cancelToken)) return
+                    if (response.text.isNotEmpty()) {
+                        stepText.append(response.text)
+                        for (chunk in chunkText(response.text)) {
+                            if (isCancelled(cancelToken)) return
+                            emit(AgentEvent.TextDelta(chunk))
+                        }
+                    }
+                    stepToolCalls += response.toolCalls
+                }
+
+                if (isCancelled(cancelToken)) return
+
+                if (stepToolCalls.isNotEmpty()) {
+                    messages += AgentModelMessage(
+                        role = AgentModelRole.ASSISTANT,
+                        text = stepText.toString(),
+                        toolCalls = stepToolCalls.toList(),
+                    )
+
+                    for (call in stepToolCalls) {
+                        if (isCancelled(cancelToken)) return
+                        val outcome = executeToolStep(
+                            call.name,
+                            AgentJson.decodeObject(call.argumentsJson),
+                            state,
+                            cancelToken,
+                        )
+                        if (isCancelled(cancelToken)) return
+
+                        outcome.plan?.let { plan ->
+                            latestPlan = plan
+                            emit(AgentEvent.PlanProposal(plan))
+                        }
+
+                        val payload = outcome.output.agentWith(
+                            "success" to outcome.success,
+                            "summary" to outcome.summary,
+                        )
+                        messages += AgentModelMessage(
+                            role = AgentModelRole.TOOL,
+                            text = AgentJson.encode(payload),
+                            toolCallId = call.id,
+                            toolName = call.name,
+                        )
+                    }
+
+                    emit(AgentEvent.Thinking("正在汇总工具结果…"))
+                    continue
+                }
+
+                finalReply = stepText.toString().trim()
+                break
+            }
+
+            if (isCancelled(cancelToken)) return
+
+            val resolvedText = finalReply.ifEmpty {
+                if (latestPlan != null) "已为你生成可审批的操作计划，请在下方确认后再执行。" else "处理完成。"
+            }
+            if (finalReply.isEmpty()) {
+                for (chunk in chunkText(resolvedText)) {
+                    if (isCancelled(cancelToken)) return
+                    emit(AgentEvent.TextDelta(chunk))
+                }
+            }
+            emit(
+                AgentEvent.TurnComplete(
+                    finalText = resolvedText,
+                    toolTraces = state.traces.toList(),
+                    resultItems = dedupeResultItems(state.resultItems),
+                    plan = latestPlan,
+                )
+            )
+        } catch (error: Throwable) {
+            if (AgentModelErrors.isCancellation(error)) throw error
+            if (cancelToken?.isCancelled == true) return
+            val mapped = AgentModelErrors.classify(error, apiKeyForSanitize)
+            val message = if (error !is AgentModelException && mapped.kind == AgentErrorKind.UNKNOWN) {
+                "Agent 执行失败：${AgentModelErrors.sanitize(AgentModelErrors.describe(error), apiKeyForSanitize)}"
+            } else {
+                mapped.message
+            }
+            emit(
+                AgentEvent.Error(
+                    message = message,
+                    isMissingKey = mapped.kind == AgentErrorKind.NOT_CONFIGURED,
+                    kind = mapped.kind,
+                )
+            )
+        }
+    }
+
+    /** 流式消费过程中用户点了停止：用它跳出 `collect`，不视为错误。 */
+    private class StreamAborted : RuntimeException() {
+        override fun fillInStackTrace(): Throwable = this
+    }
+
+    // MARK: 本地规则执行器
+
+    private suspend fun FlowCollector<AgentEvent>.runLocalExecutor(
+        prompt: String,
+        cancelToken: AgentCancellationToken?,
+    ) {
+        emit(AgentEvent.Thinking("本地模式解析意图中…"))
+        if (isCancelled(cancelToken)) return
+
+        val route = routeLocalIntent(prompt)
+        if (route == null) {
+            if (!isEntitled) {
+                emit(
+                    AgentEvent.Error(
+                        message = "当前尚未解锁 Filmly AI Pro，无法使用多模型自然语言对话；请解锁后重试，或使用 /find、/audit、/recommend、/rename、/memory 命令。",
+                        isMissingKey = false,
+                        kind = AgentErrorKind.NOT_ENTITLED,
+                    )
+                )
+                return
+            }
+            emit(
+                AgentEvent.Error(
+                    message = "当前为本地模式，无法理解该自由自然语言请求。请在「AI 服务」中配置模型开启完整对话，或使用 /find、/audit、/recommend、/rename、/memory 命令。",
+                    isMissingKey = true,
+                    kind = AgentErrorKind.NOT_CONFIGURED,
+                )
+            )
+            return
+        }
+
+        val state = TurnState()
+        val outcome = executeToolStep(route.toolName, route.arguments, state, cancelToken)
+        if (isCancelled(cancelToken)) return
+
+        outcome.plan?.let { emit(AgentEvent.PlanProposal(it)) }
+
+        val body = formatLocalReply(route.toolName, outcome)
+        val replyText = route.customReplyPrefix?.let { "$it\n$body" } ?: body
+        emit(AgentEvent.TextDelta(replyText))
+        emit(
+            AgentEvent.TurnComplete(
+                finalText = replyText,
+                toolTraces = state.traces.toList(),
+                resultItems = dedupeResultItems(state.resultItems),
+                plan = outcome.plan,
+            )
+        )
+    }
+
+    // MARK: 工具步骤
+
+    private suspend fun FlowCollector<AgentEvent>.executeToolStep(
+        toolName: String,
+        arguments: JsonObject,
+        state: TurnState,
+        cancelToken: AgentCancellationToken?,
+    ): AgentToolOutcome {
+        val callId = "call-${System.nanoTime() / 1000}-${state.traces.size}"
+        val displayName = AgentToolbox.find(toolName)?.displayName ?: toolName
+        val argumentsJson = AgentJson.encode(arguments)
+        emit(AgentEvent.ToolCallStart(callId, toolName, displayName, argumentsJson))
+
+        val started = System.nanoTime()
+        val outcome = toolbox.invoke(toolName, arguments)
+        val durationMs = ((System.nanoTime() - started) / 1_000_000).toInt()
+
+        if (isCancelled(cancelToken)) return outcome
+
+        state.traces += AgentToolTrace(
+            id = callId,
+            toolName = toolName,
+            argumentsJson = argumentsJson,
+            outputSummary = outcome.summary,
+            durationMs = durationMs,
+            succeeded = outcome.success,
+        )
+        state.resultItems += outcome.resultItems
+        emit(
+            AgentEvent.ToolCallResult(
+                callId = callId,
+                toolName = toolName,
+                displayName = displayName,
+                success = outcome.success,
+                summary = outcome.summary,
+                durationMs = durationMs,
+                resultItems = outcome.resultItems,
+            )
+        )
+        return outcome
+    }
+
+    // MARK: 本地回复文案
+
+    private fun formatLocalReply(toolName: String, result: AgentToolOutcome): String {
+        if (!result.success) return result.summary
+        val out = result.output
+        fun int(key: String, source: JsonObject? = null): Int = (source ?: out)[key].agentInt ?: 0
+
+        return when (toolName) {
+            "search_library" -> {
+                val count = int("count")
+                if (count == 0) {
+                    "${result.summary}。你可以换个关键词或使用 `/recommend` 查看推荐。"
+                } else {
+                    "共找到 $count 部相关影片，点击下方海报卡片即可查看详情。"
+                }
+            }
+
+            "library_overview" -> {
+                val stats = out["stats"].agentObject ?: AgentJson.emptyObject
+                if (out["scope"].agentString == "stats") {
+                    "媒体库概览：共 ${int("totalCount", stats)} 项（电影 ${int("movieCount", stats)} · 剧集 ${int("tvCount", stats)}），" +
+                        "收藏 ${int("favoriteCount", stats)} 项，已观看 ${int("watchedCount", stats)} 项。"
+                } else {
+                    "媒体库只读体检完成（共检查 ${int("totalChecked")} 项）：\n" +
+                        "· 确定问题 ${int("confirmedIssueCount")} 项 · 待确认候选 ${int("candidateCount")} 项\n" +
+                        "· 电影 ${int("movieCount", stats)} · 剧集 ${int("tvCount", stats)} · 已观看 ${int("watchedCount", stats)}\n" +
+                        "本次体检为只读操作，不会修改任何文件。"
+                }
+            }
+
+            "get_watch_memory" -> {
+                val topGenres = out["topGenres"].agentStringList
+                val genreText = if (topGenres.isEmpty()) "暂无明显偏好" else topGenres.take(4).joinToString("、")
+                "观看记忆摘要：\n" +
+                    "· 正在追看 / 可继续播放：${int("continueWatchingCount")} 部\n" +
+                    "· 常看类型：$genreText\n" +
+                    "点击下方条目可直接续播。"
+            }
+
+            "recommend_media" -> {
+                val count = int("count")
+                if (count == 0) "当前媒体库暂无待推荐的未看影片。" else "结合你的观看偏好与评分，挑选了 $count 部影片，点击海报可查看详情。"
+            }
+
+            "search_dialogue" -> {
+                val count = int("count")
+                if (count == 0) {
+                    "未在已索引字幕中找到匹配对白。若刚导入字幕，可先执行索引维护。"
+                } else {
+                    "在字幕与场景索引中找到 $count 条匹配记录，点击下方条目可直接跳转播放。"
+                }
+            }
+
+            "list_collections" -> {
+                val count = int("count")
+                if (count == 0) {
+                    "当前还没有智能合集。你可以对我说“建一个科幻高分合集”来生成创建方案。"
+                } else {
+                    val lines = out["collections"].agentObjectList.take(8).joinToString("\n") {
+                        "· ${it["name"].agentString.orEmpty()}（${it["itemCount"].agentInt ?: 0} 部）"
+                    }
+                    "当前共有 $count 个智能合集：\n$lines"
+                }
+            }
+
+            "get_media_detail" -> {
+                val title = out["title"].agentString ?: "影片"
+                val year = out["year"].agentString.orEmpty()
+                val rating = out["rating"].agentString.orEmpty()
+                val header = "《$title》" + (if (year.isEmpty()) "" else " ($year)") +
+                    (if (rating.isEmpty()) "" else " · ★ $rating")
+                val diagnosis = out["playbackDiagnosis"].agentObject
+                if (diagnosis != null) {
+                    "$header\n已完成 ${diagnosis["targetLabel"].agentString.orEmpty()} 播放兼容性诊断，" +
+                        "需关注提示 ${diagnosis["attentionCount"].agentInt ?: 0} 条。"
+                } else {
+                    "$header\n${out["overview"].agentString.orEmpty().trim()}"
+                }
+            }
+
+            "propose_smart_collection", "propose_fix_metadata", "propose_library_maintenance" -> {
+                val plan = result.plan ?: return result.summary
+                "已生成可审批计划 **${plan.title}**（涉及 ${plan.preview.size} 项）。\n" +
+                    "${plan.description}\n" +
+                    "请在下方审批卡片中确认后再执行；在批准前不会改动媒体库或文件。"
+            }
+
+            else -> result.summary
+        }
+    }
+
+    // MARK: 本地意图路由
+
+    data class LocalToolRoute(
+        val toolName: String,
+        val arguments: JsonObject,
+        val customReplyPrefix: String? = null,
+    )
+
+    companion object {
+        private val NO_FALLBACK_KINDS = setOf(
+            AgentErrorKind.AUTH,
+            AgentErrorKind.RATE_LIMIT,
+            AgentErrorKind.TIMEOUT,
+            AgentErrorKind.NOT_CONFIGURED,
+            AgentErrorKind.NOT_ENTITLED,
+        )
+
+        private val regexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+        private fun regex(pattern: String, caseInsensitive: Boolean): Regex =
+            regexCache.getOrPut(if (caseInsensitive) "i:$pattern" else "s:$pattern") {
+                if (caseInsensitive) Regex(pattern, RegexOption.IGNORE_CASE) else Regex(pattern)
+            }
+
+        private fun has(pattern: String, text: String, caseInsensitive: Boolean = false): Boolean =
+            regex(pattern, caseInsensitive).containsMatchIn(text)
+
+        private fun strip(text: String, pattern: String, caseInsensitive: Boolean = true): String =
+            regex(pattern, caseInsensitive).replace(text, "").trim()
+
+        private val quotedName = Regex("""[「"“](.+?)[」"”]""")
+
+        fun routeLocalIntent(prompt: String): LocalToolRoute? {
+            val lower = prompt.lowercase()
+
+            // 破坏性删除意图：绝不静默删文件，改为只读重复/体检报告
+            if (has("""删除|移除|清空|rm\b|delete|remove\s+files?""", lower)) {
+                val scope = if (has("重复|duplicate", lower)) "duplicates" else "health"
+                return LocalToolRoute(
+                    toolName = "library_overview",
+                    arguments = AgentJson.obj("scope" to scope),
+                    customReplyPrefix = "为保障媒体文件安全，Agent 不会静默删除文件；已为你执行只读检查：",
+                )
+            }
+
+            // 写操作提案：智能合集
+            if (has("建一个|创建.*合集|新建.*合集|生成.*合集|智能合集", lower) && !has("查看|列出|有哪些|list", lower)) {
+                val match = quotedName.find(prompt)
+                val collectionName = match?.groupValues?.getOrNull(1)?.trim()
+                val withoutName = if (match != null) prompt.replaceFirst(match.value, "") else prompt
+                val stripped = strip(
+                    withoutName,
+                    "帮我|用|按|把|建一个|创建|新建|生成|智能合集|合集|名叫|叫做|叫|一下|吧|的",
+                    caseInsensitive = false,
+                )
+                val fallbackQuery = strip(
+                    collectionName ?: prompt,
+                    """[「」"“”]|精选|合集|片单""",
+                    caseInsensitive = false,
+                )
+                val query = stripped.ifEmpty { fallbackQuery.ifEmpty { prompt } }
+                return LocalToolRoute(
+                    toolName = "propose_smart_collection",
+                    arguments = AgentJson.obj(
+                        "collectionName" to (collectionName ?: query.ifEmpty { "智能合集" }),
+                        "query" to query,
+                    ),
+                )
+            }
+
+            // 写操作提案：元数据重新匹配
+            if (has("重新匹配|修正.*匹配|重新刮削|修复.*元数据|rematch|rescrape", lower)) {
+                val query = strip(prompt, "帮我|重新匹配|修正|匹配|重新刮削|刮削|修复|元数据|一下|的|rematch|rescrape")
+                return LocalToolRoute("propose_fix_metadata", AgentJson.obj("query" to query))
+            }
+
+            // 写操作提案：命名规范 dry-run
+            if (has("命名|重命名|文件名|rename", lower)) {
+                val query = strip(prompt, "帮我|检查|整理|规范|批量|重命名|命名|文件名|计划|dry.?run|rename|一下|的")
+                return LocalToolRoute(
+                    "propose_library_maintenance",
+                    if (query.isEmpty()) AgentJson.obj("action" to "naming")
+                    else AgentJson.obj("action" to "naming", "query" to query),
+                )
+            }
+
+            // 写操作提案：批量生成字幕
+            if (has("字幕|subtitle", lower) && has("生成|批量|补|generate|batch", lower)) {
+                val query = strip(prompt, "帮我|批量|生成|补全|补|缺失|没有|字幕|影片|电影|subtitle|batch|generate|一下|的")
+                return LocalToolRoute(
+                    "propose_library_maintenance",
+                    if (query.isEmpty()) AgentJson.obj("action" to "subtitles")
+                    else AgentJson.obj("action" to "subtitles", "query" to query),
+                )
+            }
+
+            // 写操作提案：重建 AI 索引
+            if (has("索引|index", lower) && has("重建|修复|重新|rebuild|reindex|repair", lower)) {
+                return LocalToolRoute("propose_library_maintenance", AgentJson.obj("action" to "reindex"))
+            }
+
+            // 只读：查看智能合集
+            if (has("合集|collection", lower)) {
+                return LocalToolRoute("list_collections", AgentJson.emptyObject)
+            }
+
+            // 只读：观看记忆 / 继续观看 / 观看习惯
+            if (has("""观看记忆|记忆|继续观看|继续看|接着看|观看习惯|最近看过|memory|continue\s*watching""", lower)) {
+                return LocalToolRoute("get_watch_memory", AgentJson.emptyObject)
+            }
+
+            // 只读：推荐观影
+            if (has("推荐|今晚看|看什么|片荒|recommend", lower)) {
+                val preference = strip(prompt, "帮我|给我|推荐|几部|一部|今晚看|看什么|片荒|影片|电影|剧集|recommend|一下|的")
+                return LocalToolRoute(
+                    "recommend_media",
+                    if (preference.isEmpty()) AgentJson.emptyObject else AgentJson.obj("preference" to preference),
+                )
+            }
+
+            // 只读：体检 / 统计 / 查重复 / 低画质 / 缺字幕
+            if (has("体检|健康度|统计|有多少|重复|低画质|缺字幕|无字幕|audit|health|stats|duplicate", lower)) {
+                return LocalToolRoute("library_overview", AgentJson.obj("scope" to parseAuditScope(lower)))
+            }
+
+            // 只读：对白 / 场景 / 台词检索
+            if (has("对白|台词|场景|哪一幕|说过|dialogue|scene", lower)) {
+                val query = strip(prompt, "帮我|找一下|查找|搜索|对白|台词|场景|哪一幕|说过|关于|的|dialogue|scene")
+                return LocalToolRoute("search_dialogue", AgentJson.obj("query" to query.ifEmpty { prompt }))
+            }
+
+            // 只读：播放兼容性诊断
+            if (has("卡顿|发灰|无声|没声音|编码|分辨率|ffprobe|兼容|播放问题", lower)) {
+                val query = strip(
+                    prompt,
+                    "为什么|播放|卡顿|发灰|无声|没声音|检查|一下|编码|分辨率|兼容|问题|的",
+                    caseInsensitive = false,
+                )
+                return LocalToolRoute(
+                    "get_media_detail",
+                    AgentJson.obj("query" to query.ifEmpty { prompt }, "checkPlayback" to true),
+                )
+            }
+
+            // 只读：最近加入
+            if (has("""最近加入|新加入|新入库|recently\s*added""", lower)) {
+                return LocalToolRoute("search_library", AgentJson.obj("sortBy" to "recent"))
+            }
+
+            // 只读：未观看
+            if (has("未观看|没看过|unwatched", lower)) {
+                return LocalToolRoute("search_library", AgentJson.obj("unwatchedOnly" to true, "sortBy" to "rating"))
+            }
+
+            // 只读：找片 / 搜索
+            if (has("找|搜索|查一下|有没有|search|find", lower)) {
+                val query = strip(prompt, "帮我|找一下|找|搜索|搜一下|查一下|有没有|关于|影片|电影|剧集|片子|search|find|的")
+                return LocalToolRoute("search_library", AgentJson.obj("query" to query))
+            }
+
+            return null
+        }
+
+        fun parseAuditScope(input: String): String {
+            val lower = input.lowercase()
+            if (has("重复|duplicate", lower)) return "duplicates"
+            if (has("""低画质|480p|720p|low\s*quality""", lower)) return "lowQuality"
+            if (has("字幕|subtitle", lower)) return "subtitles"
+            if (has("统计|有多少|stats", lower) && !has("体检|健康|health|audit", lower)) return "stats"
+            return "health"
+        }
+
+        fun dedupeResultItems(items: List<AgentResultItem>): List<AgentResultItem> {
+            val seen = HashSet<String>()
+            return items.filter { seen.add(it.dedupeKey) }
+        }
+
+        private fun chunkText(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            val chunks = ArrayList<String>()
+            var index = 0
+            while (index < text.length) {
+                var end = minOf(index + 48, text.length)
+                // 不在代理对中间切开，避免把一个 emoji / 生僻字拆成两半。
+                if (end < text.length && Character.isHighSurrogate(text[end - 1])) end += 1
+                chunks += text.substring(index, end)
+                index = end
+            }
+            return chunks
+        }
+
+        private const val SYSTEM_INSTRUCTION =
+            "你是 Open Filmly 的内置影视库 Agent（Filmly Agent）。\n" +
+                "你拥有一组精简正交的本地媒体库工具，请遵循以下原则：\n" +
+                "1. 回答简洁、克制、专业，使用简体中文。\n" +
+                "2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。\n" +
+                "3. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。\n" +
+                "4. 涉及写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。"
+    }
+}

@@ -14,19 +14,28 @@ import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
+import com.openfilmly.core.purchase.BillingEntitlementQuery
 import com.openfilmly.core.purchase.BillingGateway
+import com.openfilmly.core.purchase.BillingProductInfo
 import com.openfilmly.core.purchase.BillingPurchaseOutcome
 import com.openfilmly.core.purchase.ProAccessSource
+import com.openfilmly.core.purchase.ProProductConstants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 
 /**
  * Google Play Billing Library v7 一次性买断支付网关实现。
- * 持有当前前台 Activity 弱引用以拉起 Google Play 支付弹窗，并在购买成功后自动确认 (Acknowledge)。
+ * 持有当前前台 Activity 弱引用以拉起 Google Play 支付弹窗，并在购买成功后自动确认 (Acknowledge)，
+ * 同时支持 Pending 订单的异步完成推送。
  */
 class PlayBillingGatewayImpl(
     context: Context
@@ -34,7 +43,11 @@ class PlayBillingGatewayImpl(
 
     private val appContext = context.applicationContext
     private var activityRef: WeakReference<Activity>? = null
+    private val connectMutex = Mutex()
     private var pendingPurchaseDeferred: CompletableDeferred<BillingPurchaseOutcome>? = null
+    private var pendingProductId: String = ProProductConstants.LIFETIME_PRODUCT_ID
+
+    private val _purchaseUpdates = MutableSharedFlow<BillingPurchaseOutcome>(extraBufferCapacity = 8)
 
     private val billingClient: BillingClient = BillingClient.newBuilder(appContext)
         .setListener(this)
@@ -49,7 +62,12 @@ class PlayBillingGatewayImpl(
         activityRef = activity?.let { WeakReference(it) }
     }
 
-    override suspend fun fetchPriceLabel(productId: String): String? {
+    override suspend fun isAvailable(): Boolean = ensureConnected()
+
+    override suspend fun fetchPriceLabel(productId: String): String? =
+        fetchProductDetails(productId)?.formattedPrice
+
+    override suspend fun fetchProductDetails(productId: String): BillingProductInfo? {
         if (!ensureConnected()) return null
         val productList = listOf(
             QueryProductDetailsParams.Product.newBuilder()
@@ -59,13 +77,43 @@ class PlayBillingGatewayImpl(
         )
         val params = QueryProductDetailsParams.newBuilder().setProductList(productList).build()
         val result = billingClient.queryProductDetails(params)
-        val details = result.productDetailsList?.firstOrNull() ?: return null
-        return details.oneTimePurchaseOfferDetails?.formattedPrice
+        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) return null
+        val details = result.productDetailsList?.firstOrNull { it.productId == productId }
+            ?: result.productDetailsList?.firstOrNull()
+            ?: return null
+        val price = details.oneTimePurchaseOfferDetails?.formattedPrice ?: return null
+        return BillingProductInfo(
+            id = details.productId,
+            title = details.name.ifBlank { details.title },
+            description = details.description,
+            formattedPrice = price,
+        )
+    }
+
+    override suspend fun queryEntitlement(productId: String): BillingEntitlementQuery {
+        if (!ensureConnected()) return BillingEntitlementQuery.None
+        val params = QueryPurchasesParams.newBuilder()
+            .setProductType(BillingClient.ProductType.INAPP)
+            .build()
+        val result = billingClient.queryPurchasesAsync(params)
+        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            return BillingEntitlementQuery.None
+        }
+        val matching = result.purchasesList.filter { it.products.contains(productId) }
+        val purchased = matching.firstOrNull { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+        if (purchased != null) {
+            acknowledgeIfNeeded(purchased)
+            return BillingEntitlementQuery.Purchased
+        }
+        if (matching.any { it.purchaseState == Purchase.PurchaseState.PENDING }) {
+            return BillingEntitlementQuery.Pending
+        }
+        return BillingEntitlementQuery.None
     }
 
     override suspend fun purchaseLifetime(productId: String): BillingPurchaseOutcome {
         val activity = activityRef?.get()
-            ?: return BillingPurchaseOutcome.Error("当前页面尚未绑定活动窗口，请稍后重试或开启开发者调试免付费模式。")
+            ?: return BillingPurchaseOutcome.Error("当前页面尚未绑定活动窗口，请稍后重试。")
 
         if (!ensureConnected()) {
             return BillingPurchaseOutcome.Error("当前设备未接入 Google Play 商店服务。")
@@ -90,6 +138,7 @@ class PlayBillingGatewayImpl(
             .build()
 
         val deferred = CompletableDeferred<BillingPurchaseOutcome>()
+        pendingProductId = productId
         pendingPurchaseDeferred = deferred
 
         val launchResult = withContext(Dispatchers.Main) {
@@ -125,40 +174,48 @@ class PlayBillingGatewayImpl(
         return true
     }
 
-    override fun onPurchasesUpdated(billingResult: BillingResult, purchases: MutableList<Purchase>?) {
-        val deferred = pendingPurchaseDeferred ?: return
-        pendingPurchaseDeferred = null
+    override fun purchaseUpdates(): Flow<BillingPurchaseOutcome> = _purchaseUpdates.asSharedFlow()
 
-        when (billingResult.responseCode) {
+    override fun onPurchasesUpdated(billingResult: BillingResult, purchases: MutableList<Purchase>?) {
+        val outcome: BillingPurchaseOutcome = when (billingResult.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
-                val purchased = purchases?.firstOrNull {
-                    it.purchaseState == Purchase.PurchaseState.PURCHASED
-                }
-                if (purchased != null) {
-                    acknowledgeIfNeededAsync(purchased)
-                    deferred.complete(
+                val relevant = purchases.orEmpty().filter { it.products.contains(pendingProductId) }
+                val candidates = relevant.ifEmpty { purchases.orEmpty() }
+                val purchased = candidates.firstOrNull { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                val pending = candidates.firstOrNull { it.purchaseState == Purchase.PurchaseState.PENDING }
+                when {
+                    purchased != null -> {
+                        acknowledgeIfNeededAsync(purchased)
                         BillingPurchaseOutcome.Success(
                             source = ProAccessSource.PURCHASED,
-                            transactionId = purchased.orderId
+                            transactionId = purchased.orderId,
                         )
+                    }
+                    pending != null -> BillingPurchaseOutcome.Pending(
+                        "购买请求已提交，正在等待家长控制或 Google Play 确认，通过后将自动解锁。"
                     )
-                } else {
-                    deferred.complete(BillingPurchaseOutcome.Pending("订单正在处理中，请稍候确认。"))
+                    else -> BillingPurchaseOutcome.Pending(
+                        "购买请求已提交，正在等待 Google Play 确认，通过后将自动解锁。"
+                    )
                 }
             }
-            BillingClient.BillingResponseCode.USER_CANCELED ->
-                deferred.complete(BillingPurchaseOutcome.Cancelled)
-            BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED ->
-                deferred.complete(
-                    BillingPurchaseOutcome.Success(
-                        source = ProAccessSource.RESTORED,
-                        transactionId = "already-owned"
-                    )
-                )
-            else ->
-                deferred.complete(
-                    BillingPurchaseOutcome.Error("支付失败 (${billingResult.responseCode}): ${billingResult.debugMessage}")
-                )
+            BillingClient.BillingResponseCode.USER_CANCELED -> BillingPurchaseOutcome.Cancelled
+            BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> BillingPurchaseOutcome.Success(
+                source = ProAccessSource.RESTORED,
+                transactionId = "already-owned",
+            )
+            else -> BillingPurchaseOutcome.Error(
+                "支付失败 (${billingResult.responseCode}): ${billingResult.debugMessage}"
+            )
+        }
+
+        val deferred = pendingPurchaseDeferred
+        if (deferred != null) {
+            pendingPurchaseDeferred = null
+            deferred.complete(outcome)
+        } else {
+            // 延迟到账或家长审批完成的异步回调
+            _purchaseUpdates.tryEmit(outcome)
         }
     }
 
@@ -182,9 +239,9 @@ class PlayBillingGatewayImpl(
         }
     }
 
-    private suspend fun ensureConnected(): Boolean {
-        if (billingClient.isReady) return true
-        return suspendCancellableCoroutine { cont ->
+    private suspend fun ensureConnected(): Boolean = connectMutex.withLock {
+        if (billingClient.isReady) return@withLock true
+        return@withLock suspendCancellableCoroutine { cont ->
             billingClient.startConnection(object : BillingClientStateListener {
                 override fun onBillingSetupFinished(result: BillingResult) {
                     if (cont.isActive) {

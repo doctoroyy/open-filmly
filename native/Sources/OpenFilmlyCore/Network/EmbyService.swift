@@ -107,8 +107,13 @@ public final class EmbyService: Sendable {
     }
 
     public static func normalizeBaseUrl(_ raw: String) throws -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
+        // 与 Flutter `EmbyService._normalizeBase` 一致：用户省略协议时默认补 http://。
+        let lowered = trimmed.lowercased()
+        if !trimmed.isEmpty, !lowered.hasPrefix("http://"), !lowered.hasPrefix("https://") {
+            trimmed = "http://\(trimmed)"
+        }
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
@@ -212,6 +217,35 @@ public final class EmbyService: Sendable {
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let items = obj?["Items"] as? [[String: Any]] ?? []
         return items.compactMap(Self.parseMediaItem)
+    }
+
+    /// 拉取用户媒体库中的全部电影与剧集（按名称排序、自动翻页），
+    /// 对齐 Flutter `EmbyService.fetchLibrary`——后者不设条数上限。
+    public func fetchLibrary(session: EmbySession, pageSize: Int = 500) async throws -> [EmbyMediaItem] {
+        let size = max(1, pageSize)
+        var all: [EmbyMediaItem] = []
+        var startIndex = 0
+        while true {
+            let data = try await sendAuthedGet(
+                session: session,
+                path: "/Users/\(session.userId)/Items",
+                queryItems: [
+                    URLQueryItem(name: "Recursive", value: "true"),
+                    URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series"),
+                    URLQueryItem(name: "Fields", value: "ProductionYear,Overview"),
+                    URLQueryItem(name: "SortBy", value: "SortName"),
+                    URLQueryItem(name: "SortOrder", value: "Ascending"),
+                    URLQueryItem(name: "Limit", value: "\(size)"),
+                    URLQueryItem(name: "StartIndex", value: "\(startIndex)"),
+                ]
+            )
+            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let rows = obj?["Items"] as? [[String: Any]] ?? []
+            all.append(contentsOf: rows.compactMap(Self.parseMediaItem))
+            if rows.count < size { break }
+            startIndex += rows.count
+        }
+        return all
     }
 
     /// 构造直链视频流地址，确保带静态直放参数及有效令牌。

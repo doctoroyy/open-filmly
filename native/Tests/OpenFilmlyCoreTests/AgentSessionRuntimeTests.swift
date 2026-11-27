@@ -1,0 +1,365 @@
+import Foundation
+import XCTest
+@testable import OpenFilmlyCore
+
+/// Filmly Agent 对话页运行时（斜杠命令、统一事件流、审批计划、流式工具调用）的回归测试。
+final class AgentSessionRuntimeTests: XCTestCase {
+    private struct Fixture {
+        let appDb: AppDatabase
+        let intel: IntelligenceStore
+        let mediaRepo: MediaRepository
+        let progressRepo: PlaybackProgressRepository
+        let runs: AgentPlanRunRepository
+        let planService: AgentPlanService
+        let toolbox: AgentToolbox
+    }
+
+    private func makeFixture() async throws -> Fixture {
+        let appDb = try await AppDatabase.open()
+        let intel = try await IntelligenceStore.open()
+        let mediaRepo = MediaRepository(appDatabase: appDb)
+        let progressRepo = PlaybackProgressRepository(appDatabase: appDb)
+        let runs = AgentPlanRunRepository(database: intel.database)
+        let planService = AgentPlanService(
+            mediaRepository: mediaRepo,
+            progressRepository: progressRepo,
+            runs: runs,
+            intelligenceStore: intel
+        )
+        let toolbox = AgentToolbox(
+            appDatabase: appDb,
+            progressRepository: progressRepo,
+            intelligenceStore: intel,
+            planService: planService
+        )
+        try await mediaRepo.upsertAllMedia([
+            Media(
+                id: "m-dune", title: "沙丘2", year: "2024", type: .movie,
+                path: "/NAS/Movies/Dune.Part.Two.2024.2160p.HEVC.mkv",
+                posterPath: "/dune.jpg", rating: "8.6", overview: "厄拉科斯的复仇之路", genres: ["科幻", "冒险"],
+                tmdbId: 693134
+            ),
+            Media(
+                id: "m-opp", title: "奥本海默", year: "2023", type: .movie,
+                path: "/NAS/Movies/Oppenheimer.2023.1080p.mkv",
+                posterPath: "/opp.jpg", rating: "8.8", overview: "曼哈顿计划", genres: ["剧情", "历史"],
+                tmdbId: 872585
+            ),
+            Media(
+                id: "m-raw", title: "Home.Video.720p", year: "", type: .movie,
+                path: "smb://nas/share/Home.Video.720p.mp4"
+            ),
+        ])
+        return Fixture(
+            appDb: appDb, intel: intel, mediaRepo: mediaRepo, progressRepo: progressRepo,
+            runs: runs, planService: planService, toolbox: toolbox
+        )
+    }
+
+    private func collect(_ stream: AsyncStream<AgentEvent>) async -> [AgentEvent] {
+        var events: [AgentEvent] = []
+        for await event in stream { events.append(event) }
+        return events
+    }
+
+    func testSlashCommandCatalogMatchesFlutter() {
+        XCTAssertEqual(AgentSlashCommands.all.map(\.command), ["/find", "/audit", "/recommend", "/rename", "/memory", "/clear"])
+        XCTAssertEqual(AgentSlashCommands.parse("  /find 诺兰 2024 ")?.argument, "诺兰 2024")
+        XCTAssertEqual(AgentSlashCommands.parse("/AUDIT")?.type, .audit)
+        XCTAssertNil(AgentSlashCommands.parse("/collection 科幻"))
+        XCTAssertEqual(AgentSlashCommands.matchSuggestions("/re").map(\.command), ["/recommend", "/rename"])
+        XCTAssertTrue(AgentSlashCommands.matchSuggestions("/find 科幻").isEmpty)
+        XCTAssertTrue(AgentSlashCommands.shouldSendImmediately(.audit))
+        XCTAssertFalse(AgentSlashCommands.shouldSendImmediately(.find))
+    }
+
+    func testLocalIntentRouting() {
+        XCTAssertEqual(AgentLoop.routeLocalIntent("体检我的影视库健康度")?.toolName, "library_overview")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("推荐几部高分未看的科幻片")?.toolName, "recommend_media")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("查看我的观看记忆与口味")?.toolName, "get_watch_memory")
+        let collection = AgentLoop.routeLocalIntent("帮我建一个「诺兰精选」合集")
+        XCTAssertEqual(collection?.toolName, "propose_smart_collection")
+        XCTAssertEqual(collection?.arguments["collectionName"]?.stringValue, "诺兰精选")
+        let deletion = AgentLoop.routeLocalIntent("删除重复的文件")
+        XCTAssertEqual(deletion?.arguments["scope"]?.stringValue, "duplicates")
+        XCTAssertNotNil(deletion?.customReplyPrefix)
+        XCTAssertNil(AgentLoop.routeLocalIntent("今天天气怎么样"))
+        XCTAssertEqual(AgentLoop.parseAuditScope("统计一下有多少"), "stats")
+    }
+
+    func testAuditSlashCommandEmitsUnifiedEventStream() async throws {
+        let fixture = try await makeFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        XCTAssertEqual(loop.modeLabel, "本地模式")
+
+        let events = await collect(loop.runTurn(prompt: "/audit"))
+        var sawStart = false
+        var sawResult = false
+        var finalText = ""
+        var traces: [AgentToolTrace] = []
+        var items: [AgentResultItem] = []
+        for event in events {
+            switch event {
+            case .toolCallStart(_, let toolName, let displayName, _):
+                sawStart = true
+                XCTAssertEqual(toolName, "library_overview")
+                XCTAssertEqual(displayName, "媒体库体检与统计")
+            case .toolCallResult(_, _, _, let success, _, _, _):
+                sawResult = success
+            case .turnComplete(let text, let toolTraces, let resultItems, let plan):
+                finalText = text
+                traces = toolTraces
+                items = resultItems
+                XCTAssertNil(plan)
+            default:
+                break
+            }
+        }
+        XCTAssertTrue(sawStart && sawResult)
+        XCTAssertTrue(finalText.contains("媒体库只读体检完成（共检查 3 项）"))
+        XCTAssertEqual(traces.count, 1)
+        // 远程来源无法做可达性检查，应带「无法检查」证据标签
+        XCTAssertTrue(items.contains { $0.mediaId == "m-raw" || $0.evidenceLevel != .info })
+    }
+
+    func testFreeTextWithoutModelReportsNotConfiguredOrNotEntitled() async throws {
+        let fixture = try await makeFixture()
+        let locked = await collect(AgentLoop(toolbox: fixture.toolbox, isEntitled: false).runTurn(prompt: "今天天气怎么样"))
+        guard case .error(_, _, let lockedKind)? = locked.last else { return XCTFail("应返回错误事件") }
+        XCTAssertEqual(lockedKind, .notEntitled)
+
+        let offline = await collect(AgentLoop(toolbox: fixture.toolbox, isEntitled: true).runTurn(prompt: "今天天气怎么样"))
+        guard case .error(_, let isMissingKey, let offlineKind)? = offline.last else { return XCTFail("应返回错误事件") }
+        XCTAssertEqual(offlineKind, .notConfigured)
+        XCTAssertTrue(isMissingKey)
+    }
+
+    func testRenameDryRunPlanApprovalNeverWritesLibrary() async throws {
+        let fixture = try await makeFixture()
+        let events = await collect(AgentLoop(toolbox: fixture.toolbox).runTurn(prompt: "/rename"))
+        var proposed: AgentPlan?
+        for event in events {
+            if case .planProposal(let plan) = event { proposed = plan }
+        }
+        let plan = try XCTUnwrap(proposed)
+        XCTAssertEqual(plan.operation, .namingDryRun)
+        XCTAssertEqual(plan.title, "命名规范 dry-run")
+        // 未匹配身份的条目被拦截，不进入计划
+        XCTAssertEqual(Set(plan.preview.compactMap(\.mediaId)), ["m-dune", "m-opp"])
+        XCTAssertTrue(plan.preview.contains { $0.detail.contains("→ 沙丘2 (2024).mkv") })
+
+        // 确认前排除一条
+        let excluded = try await fixture.planService.excludeFromPlan(plan.id, mediaId: "m-opp")
+        XCTAssertEqual(excluded.plan.preview.compactMap(\.mediaId), ["m-dune"])
+
+        let confirmed = try await fixture.planService.confirm(plan.id)
+        XCTAssertEqual(confirmed.status, .confirmed)
+        let executed = try await fixture.planService.execute(plan.id)
+        XCTAssertEqual(executed.status, .succeeded)
+        XCTAssertTrue(executed.resultSummary?.contains("将改名 1 项") == true)
+        XCTAssertTrue(executed.resultSummary?.contains("已排除 1 项") == true)
+        XCTAssertFalse(executed.operation.canUndo)
+
+        // dry-run 不改动媒体库
+        let untouched = try await fixture.mediaRepo.findById("m-dune")
+        XCTAssertEqual(untouched?.path, "/NAS/Movies/Dune.Part.Two.2024.2160p.HEVC.mkv")
+        XCTAssertEqual(untouched?.title, "沙丘2")
+    }
+
+    func testSmartCollectionPlanExecuteUndoAndCancel() async throws {
+        let fixture = try await makeFixture()
+        let outcome = await fixture.toolbox.invoke(
+            "propose_smart_collection",
+            arguments: ["collectionName": .string("科幻精选"), "query": .string("科幻")]
+        )
+        let plan = try XCTUnwrap(outcome.plan)
+        XCTAssertEqual(plan.preview.compactMap(\.mediaId), ["m-dune"])
+        let created = try await fixture.runs.getById(plan.id)
+        XCTAssertEqual(created?.status, .planned)
+
+        _ = try await fixture.planService.confirm(plan.id)
+        let executed = try await fixture.planService.execute(plan.id)
+        XCTAssertEqual(executed.status, .succeeded)
+        let collections = try await fixture.intel.smartCollections.fetchAll()
+        XCTAssertEqual(collections.first?.name, "科幻精选")
+        XCTAssertEqual(collections.first?.mediaIds, ["m-dune"])
+
+        let undone = try await fixture.planService.undo(plan.id)
+        XCTAssertEqual(undone.status, .undone)
+        let remaining = try await fixture.intel.smartCollections.fetchAll()
+        XCTAssertTrue(remaining.isEmpty)
+
+        // 取消另一份待审批计划
+        let second = try await fixture.planService.plan(.smartCollection, query: "剧情", collectionName: "剧情片")
+        let cancelled = try await fixture.planService.cancel(second.id)
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertEqual(cancelled.resultSummary, "计划已取消，未执行任何操作。")
+    }
+
+    func testConversationStorePersistsTracesItemsAndPlanLink() async throws {
+        let fixture = try await makeFixture()
+        let store = AgentConversationStore(store: fixture.intel)
+        let conversation = try await store.create(id: "conversation-1", title: "体检")
+        try await store.appendMessage(conversationId: conversation.id, id: "message-1", role: .user, content: "/audit")
+        try await store.appendMessage(
+            conversationId: conversation.id,
+            id: "message-2",
+            role: .assistant,
+            content: "完成",
+            toolTraces: [AgentToolTrace(id: "call-1", toolName: "library_overview", outputSummary: "体检 3 项", durationMs: 12)],
+            resultItems: [
+                AgentResultItem(
+                    action: .playAt, mediaId: "m-dune", title: "沙丘2", subtitle: "继续播放",
+                    category: "继续观看", evidence: .candidate, posterPath: "/dune.jpg", startMs: 90_000
+                ),
+            ],
+            planId: "plan-1",
+            status: .cancelled
+        )
+        let messages = try await store.listMessages(conversation.id)
+        XCTAssertEqual(messages.map(\.id), ["message-1", "message-2"])
+        let reply = try XCTUnwrap(messages.last)
+        XCTAssertEqual(reply.runId, "plan-1")
+        XCTAssertEqual(reply.status, .cancelled)
+        XCTAssertEqual(reply.toolTraces.first?.id, "call-1")
+        let item = try XCTUnwrap(reply.items.first)
+        XCTAssertTrue(item.isPlayable)
+        XCTAssertEqual(item.startMs, 90_000)
+        XCTAssertEqual(item.evidenceLevel, .candidate)
+        XCTAssertEqual(item.posterPath, "/dune.jpg")
+
+        try await store.rename(conversation.id, title: "媒体库体检")
+        let renamed = try await store.list()
+        XCTAssertEqual(renamed.first?.title, "媒体库体检")
+        try await store.deleteById(conversation.id)
+        let afterDelete = try await store.list()
+        XCTAssertTrue(afterDelete.isEmpty)
+        let orphanMessages = try await store.listMessages(conversation.id)
+        XCTAssertTrue(orphanMessages.isEmpty)
+    }
+
+    // MARK: 在线 ReAct：流式工具调用 → 工具结果回传 → 流式最终回答
+
+    private final class ScriptedSseTransport: HTTPTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var bodies: [String]
+        private(set) var requests: [[String: Any]] = []
+
+        init(_ bodies: [String]) {
+            self.bodies = bodies
+        }
+
+        func send(_ request: URLRequest) async throws -> HTTPResponseData {
+            let next = record(request)
+            return HTTPResponseData(statusCode: 200, headers: ["Content-Type": "text/event-stream"], body: Data(next.utf8))
+        }
+
+        private func record(_ request: URLRequest) -> String {
+            lock.withLock {
+                if let body = request.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    requests.append(json)
+                }
+                return bodies.isEmpty ? "data: [DONE]\n\n" : bodies.removeFirst()
+            }
+        }
+    }
+
+    func testRemoteReactLoopStreamsToolCallsAndFinalAnswer() async throws {
+        let fixture = try await makeFixture()
+        let first = """
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"search_library","arguments":"{\\"que"}}]}}]}
+
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ry\\":\\"沙丘\\"}"}}]}}]}
+
+        data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+        data: [DONE]
+
+        """
+        let second = """
+        data: {"choices":[{"delta":{"content":"库里有《沙丘2》，"}}]}
+
+        data: {"choices":[{"delta":{"content":"点击海报查看。"},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """
+        let transport = ScriptedSseTransport([first, second])
+        let client = OpenAICompatibleLlmClient(apiKey: "sk-test-key-000000000000", transport: transport)
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client, modeLabel: "OpenAI · gpt-4o-mini")
+        XCTAssertTrue(loop.hasApiKey)
+
+        let events = await collect(
+            loop.runTurn(prompt: "有沙丘吗", history: [AgentModelContextMessage(isModel: false, content: "你好")])
+        )
+        var deltas = ""
+        var completion: (text: String, traces: [AgentToolTrace], items: [AgentResultItem])?
+        for event in events {
+            switch event {
+            case .textDelta(let delta): deltas += delta
+            case .turnComplete(let text, let traces, let items, _): completion = (text, traces, items)
+            case .error(let message, _, _): XCTFail("不应出错：\(message)")
+            default: break
+            }
+        }
+        let done = try XCTUnwrap(completion)
+        XCTAssertEqual(deltas, "库里有《沙丘2》，点击海报查看。")
+        XCTAssertEqual(done.text, deltas)
+        XCTAssertEqual(done.traces.map(\.toolName), ["search_library"])
+        XCTAssertEqual(done.items.map(\.mediaId), ["m-dune"])
+
+        // 第二轮请求必须携带助手的 tool_calls 与对应的 tool 结果消息
+        XCTAssertEqual(transport.requests.count, 2)
+        let followUp = try XCTUnwrap(transport.requests.last?["messages"] as? [[String: Any]])
+        let assistant = try XCTUnwrap(followUp.first { ($0["tool_calls"] as? [[String: Any]])?.isEmpty == false })
+        let toolCallId = ((assistant["tool_calls"] as? [[String: Any]])?.first?["id"]) as? String
+        XCTAssertEqual(toolCallId, "call_abc")
+        let toolMessage = try XCTUnwrap(followUp.first { ($0["role"] as? String) == "tool" })
+        XCTAssertEqual(toolMessage["tool_call_id"] as? String, "call_abc")
+        XCTAssertTrue((toolMessage["content"] as? String)?.contains("\"count\":1") == true)
+    }
+
+    func testAuthFailureMapsToAuthErrorKind() async throws {
+        final class UnauthorizedTransport: HTTPTransport, Sendable {
+            func send(_ request: URLRequest) async throws -> HTTPResponseData {
+                HTTPResponseData(statusCode: 401, body: Data(#"{"error":{"message":"Incorrect API key sk-test-key-000000000000"}}"#.utf8))
+            }
+        }
+        let fixture = try await makeFixture()
+        let client = OpenAICompatibleLlmClient(apiKey: "sk-test-key-000000000000", transport: UnauthorizedTransport())
+        let events = await collect(AgentLoop(toolbox: fixture.toolbox, llmClient: client).runTurn(prompt: "随便聊聊"))
+        guard case .error(let message, _, let kind)? = events.last else { return XCTFail("应返回错误事件") }
+        XCTAssertEqual(kind, .auth)
+        XCTAssertFalse(message.contains("sk-test-key"))
+    }
+
+    func testAnthropicAndGeminiSerializeToolRoundTrip() throws {
+        let call = LlmToolCall(id: "toolu_1", name: "search_library", argumentsJson: #"{"query":"沙丘"}"#, thoughtSignature: "sig-1")
+        let messages = [
+            LlmMessage(role: .system, text: "sys"),
+            LlmMessage(role: .user, text: "有沙丘吗"),
+            LlmMessage(role: .assistant, text: "", toolCalls: [call]),
+            LlmMessage(role: .tool, text: #"{"count":1}"#, toolCallId: "toolu_1", toolName: "search_library"),
+        ]
+
+        let anthropic = AnthropicLlmClient.encodeMessages(messages)
+        XCTAssertEqual(anthropic.count, 3)
+        let toolUse = try XCTUnwrap((anthropic[1]["content"] as? [[String: Any]])?.first)
+        XCTAssertEqual(toolUse["type"] as? String, "tool_use")
+        XCTAssertEqual((toolUse["input"] as? [String: Any])?["query"] as? String, "沙丘")
+        let toolResult = try XCTUnwrap((anthropic[2]["content"] as? [[String: Any]])?.first)
+        XCTAssertEqual(toolResult["tool_use_id"] as? String, "toolu_1")
+        XCTAssertEqual(anthropic[2]["role"] as? String, "user")
+
+        let gemini = GeminiLlmClient.encodeContents(messages)
+        XCTAssertEqual(gemini.count, 3)
+        let callPart = try XCTUnwrap((gemini[1]["parts"] as? [[String: Any]])?.first)
+        XCTAssertEqual((callPart["functionCall"] as? [String: Any])?["name"] as? String, "search_library")
+        XCTAssertEqual(callPart["thoughtSignature"] as? String, "sig-1")
+        let responsePart = try XCTUnwrap((gemini[2]["parts"] as? [[String: Any]])?.first)
+        let functionResponse = try XCTUnwrap(responsePart["functionResponse"] as? [String: Any])
+        XCTAssertEqual(functionResponse["name"] as? String, "search_library")
+        XCTAssertEqual((functionResponse["response"] as? [String: Any])?["count"] as? Int, 1)
+    }
+}

@@ -601,6 +601,31 @@ data class Smb2Header(
     }
 }
 
+// MARK: - 错误模型
+
+/**
+ * SMB 访问错误（消息均为可直接展示给用户的中文）。
+ *
+ * 继承 [java.io.IOException]：旧调用方按通用异常 `runCatching` / `catch (e: Exception)` 处理不受影响。
+ */
+sealed class SmbServiceException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause) {
+    class NotConnected : SmbServiceException("尚未连接到 SMB 服务器")
+    class ConnectionFailed(val detail: String, cause: Throwable? = null) :
+        SmbServiceException("SMB 连接失败：$detail", cause)
+    class AuthenticationFailed : SmbServiceException("SMB 认证失败，请检查用户名或密码")
+    class AccessDenied(val path: String) : SmbServiceException("没有权限访问 SMB 共享：$path，请检查该账号的共享权限")
+    class FileNotFound(val path: String) : SmbServiceException("找不到 SMB 文件：$path")
+}
+
+/** 可注入的 SMB 会话抽象：生产环境是 [NetworkSmb2Session]，单测可用内存桩。 */
+interface SmbClientSession {
+    suspend fun close()
+    suspend fun listShares(): List<SmbFileEntry>
+    suspend fun listDirectory(path: String): List<SmbFileEntry>
+    suspend fun fileSize(path: String): Long
+    suspend fun readRange(path: String, startInclusive: Long, endInclusive: Long): ByteArray
+}
+
 // MARK: - 网络 SMB2 会话实现
 
 private data class CachedOpenFile(
@@ -611,17 +636,92 @@ private data class CachedOpenFile(
     val sizeBytes: Long
 )
 
-class NetworkSmb2Session(private val config: SmbConfig) {
+/**
+ * 生产级 SMB2 客户端会话（阻塞 Socket + 协程互斥锁串行化请求-响应往返）。
+ *
+ * 与 Swift `NetworkSmb2Session` 的最终实现保持一致，修掉了旧版的三个播放链路问题：
+ * 1. SMB 2.1 多 credit 读取后 MessageId 只前进 1（应前进 CreditCharge）——真实 NAS（Samba）会直接断开 TCP，
+ *    每读 512KB 就整套重连一次；
+ * 2. 建连 / 读写没有可感知的超时与中文错误，NAS 不可达时起播一直转圈；
+ * 3. 路径首段不等于默认共享就强行拼到默认共享下，同一会话先后播放两个共享上的影片必然 404。
+ */
+/** SMB 会话的各级超时（毫秒）。默认值面向真实 NAS；单测可缩短。 */
+data class SmbTimeouts(
+    /** TCP 建连总超时。 */
+    val connectMs: Int = NetworkSmb2Session.CONNECT_TIMEOUT_MS,
+    /** 握手阶段单次往返超时。 */
+    val handshakeMs: Int = NetworkSmb2Session.HANDSHAKE_TIMEOUT_MS,
+    /** 握手完成后单次请求-响应往返超时。 */
+    val roundTripMs: Int = NetworkSmb2Session.ROUND_TRIP_TIMEOUT_MS
+)
+
+class NetworkSmb2Session(
+    private val config: SmbConfig,
+    private val timeouts: SmbTimeouts = SmbTimeouts()
+) : SmbClientSession {
+    companion object {
+        /** TCP 建连总超时。 */
+        const val CONNECT_TIMEOUT_MS = 10_000
+
+        /** 握手阶段单次往返超时（NAS 已可达，握手不该慢）。 */
+        const val HANDSHAKE_TIMEOUT_MS = 12_000
+
+        /**
+         * 单次请求-响应往返的最长等待时间。NAS 休眠盘唤醒通常在 10–20 秒内完成；
+         * 超时后断开连接走「重连 + 重试一次」，而不是让播放器永远卡在缓冲。
+         */
+        const val ROUND_TRIP_TIMEOUT_MS = 30_000
+
+        /** 主机名解析超时（纯 IP 不走 DNS）。 */
+        const val DNS_TIMEOUT_MS = 8_000L
+
+        /** 多 credit 单次读取上限（每 64KB 消耗 1 个 credit）。 */
+        const val MAX_MULTI_CREDIT_READ = 524_288
+
+        private const val STATUS_END_OF_FILE = 0xC0000011.toInt()
+        private const val STATUS_ACCESS_DENIED = 0xC0000022.toInt()
+        private const val STATUS_NETWORK_ACCESS_DENIED = 0xC00000CA.toInt()
+        private const val STATUS_ACCOUNT_RESTRICTION = 0xC000006E.toInt()
+        private const val STATUS_PASSWORD_EXPIRED = 0xC0000071.toInt()
+        private const val STATUS_ACCOUNT_DISABLED = 0xC0000072.toInt()
+
+        private val dnsExecutor = java.util.concurrent.Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "filmly-smb-dns").apply { isDaemon = true }
+        }
+
+        private fun isAuthStatus(status: Int): Boolean =
+            status == Smb2Header.STATUS_LOGON_FAILURE || status == STATUS_ACCOUNT_RESTRICTION ||
+                status == STATUS_PASSWORD_EXPIRED || status == STATUS_ACCOUNT_DISABLED
+
+        private fun isAccessDenied(status: Int): Boolean =
+            status == STATUS_ACCESS_DENIED || status == STATUS_NETWORK_ACCESS_DENIED
+
+        private fun le16(data: ByteArray, offset: Int): Int =
+            (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
+    }
+
     private val ioMutex = Mutex()
+
+    @Volatile
     private var socket: Socket? = null
     private var input: BufferedInputStream? = null
     private var output: OutputStream? = null
     private var sessionId: Long = 0L
     private var messageId: Long = 0L
-    private var supportsMultiCredit: Boolean = false
+    private var negotiatedDialect: Int = 0x0202
     private var maxReadSize: Int = 65_536
+
+    /** 服务端已授予、尚未消耗的 credit 数（SMB 2.1+ 的多 credit 大块读取必须在额度内）。 */
+    private var availableCredits: Int = 1
     private val connectedTrees = mutableMapOf<String, Int>()
+
+    /** 已确认不存在的共享名（小写），避免每次读取都重复探测。 */
+    private val unavailableShares = mutableSetOf<String>()
     private var cachedFile: CachedOpenFile? = null
+
+    /** 会话已被显式关闭：进行中的读取不要再自动重连。 */
+    @Volatile
+    private var closed = false
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         ioMutex.withLock {
@@ -629,13 +729,18 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         }
     }
 
-    suspend fun close() = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            closeLocked()
+    override suspend fun close() {
+        // 先直接关 Socket 打断可能正阻塞在读取上的请求，再排队做清理。
+        closed = true
+        runCatching { socket?.close() }
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                closeLocked(graceful = false)
+            }
         }
     }
 
-    suspend fun fileSize(path: String): Long = withContext(Dispatchers.IO) {
+    override suspend fun fileSize(path: String): Long = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             runWithReconnect {
                 openFileCachedLocked(path).sizeBytes
@@ -643,47 +748,67 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         }
     }
 
-    suspend fun readRange(path: String, startInclusive: Long, endInclusive: Long): ByteArray = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            runWithReconnect {
-                val entry = openFileCachedLocked(path)
-                val safeStart = maxOf(0L, startInclusive)
-                val safeEnd = minOf(entry.sizeBytes - 1L, endInclusive)
-                if (entry.sizeBytes <= 0L || safeEnd < safeStart) return@runWithReconnect ByteArray(0)
+    override suspend fun readRange(path: String, startInclusive: Long, endInclusive: Long): ByteArray {
+        if (startInclusive < 0L || endInclusive < startInclusive) return ByteArray(0)
+        return withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                runWithReconnect {
+                    val entry = openFileCachedLocked(path)
+                    if (entry.sizeBytes <= 0L || startInclusive >= entry.sizeBytes) return@runWithReconnect ByteArray(0)
+                    val safeEnd = minOf(entry.sizeBytes - 1L, endInclusive)
+                    val totalWanted = (safeEnd - startInclusive + 1L).toInt()
+                    if (totalWanted <= 0) return@runWithReconnect ByteArray(0)
 
-                val totalWanted = (safeEnd - safeStart + 1L).toInt()
-                val chunkMax = minOf(maxReadSize, 1_048_576)
-                val out = ByteArrayOutputStream(totalWanted)
-                var cursor = safeStart
-                while (cursor <= safeEnd) {
-                    val reqLen = minOf(chunkMax.toLong(), safeEnd - cursor + 1L).toInt()
-                    val readPkt = Smb2Header.buildReadPacket(
-                        fileId = entry.fileId,
-                        offset = cursor,
-                        length = reqLen,
-                        multiCredit = supportsMultiCredit,
-                        treeId = entry.treeId,
-                        sessionId = sessionId,
-                        messageId = nextMessageId()
-                    )
-                    val resp = sendAndReceiveLocked(readPkt)
-                    val header = Smb2Header.decode(resp) ?: break
-                    if (header.status != 0) break
-                    val payload = Smb2Header.parseReadPayload(resp)
-                    if (payload.isEmpty()) break
-                    out.write(payload)
-                    cursor += payload.size.toLong()
+                    val multiCredit = negotiatedDialect >= 0x0210
+                    val perReadCap = if (multiCredit) minOf(maxReadSize, MAX_MULTI_CREDIT_READ) else minOf(maxReadSize, 65_536)
+                    val out = ByteArrayOutputStream(totalWanted)
+                    var cursor = startInclusive
+                    while (out.size() < totalWanted) {
+                        val remaining = totalWanted - out.size()
+                        // 多 credit 读取不能超过服务端当前授予的额度（每 64KB 消耗 1 个 credit）。
+                        val affordable = if (multiCredit) maxOf(1, availableCredits).toLong() * 65_536L else 65_536L
+                        val reqLen = minOf(remaining.toLong(), perReadCap.toLong(), affordable).toInt()
+                        val readPkt = Smb2Header.buildReadPacket(
+                            fileId = entry.fileId,
+                            offset = cursor,
+                            length = reqLen,
+                            multiCredit = multiCredit,
+                            treeId = entry.treeId,
+                            sessionId = sessionId,
+                            messageId = nextMessageId()
+                        )
+                        val resp = sendAndReceiveLocked(readPkt)
+                        val header = Smb2Header.decode(resp)
+                            ?: throw SmbServiceException.ConnectionFailed("无效 SMB2 READ 响应头")
+                        if (header.status == STATUS_END_OF_FILE) break
+                        if (header.status != 0) {
+                            throw SmbServiceException.ConnectionFailed(
+                                "SMB2 READ 错误 (0x%08X)".format(Locale.ROOT, header.status)
+                            )
+                        }
+                        val payload = Smb2Header.parseReadPayload(resp)
+                        if (payload.isEmpty()) break
+                        out.write(payload)
+                        cursor += payload.size.toLong()
+                    }
+                    out.toByteArray()
                 }
-                out.toByteArray()
             }
         }
     }
 
-    suspend fun listDirectory(path: String): List<SmbFileEntry> = withContext(Dispatchers.IO) {
+    /** 探测常见共享名并返回可访问的共享列表（SMB2 没有免 RPC 的共享枚举）。 */
+    override suspend fun listShares(): List<SmbFileEntry> = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            runWithReconnect { discoverSharesLocked() }
+        }
+    }
+
+    override suspend fun listDirectory(path: String): List<SmbFileEntry> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             runWithReconnect {
-                val (shareName, subpath) = SmbService.splitShareAndSubpath(path, config.share)
-                if (shareName.isBlank()) return@runWithReconnect emptyList()
+                val (shareName, subpath) = resolveShareLocked(path)
+                if (shareName.isBlank()) return@runWithReconnect discoverSharesLocked()
                 val treeId = ensureTreeConnectedLocked(shareName)
                 val backslash = subpath.replace("/", "\\")
                 val createPkt = Smb2Header.buildCreatePacket(
@@ -694,8 +819,12 @@ class NetworkSmb2Session(private val config: SmbConfig) {
                     messageId = nextMessageId()
                 )
                 val createResp = sendAndReceiveLocked(createPkt)
-                val hdr = Smb2Header.decode(createResp) ?: return@runWithReconnect emptyList()
-                if (hdr.status != 0 || createResp.size < Smb2Header.SIZE + 80) return@runWithReconnect emptyList()
+                val hdr = Smb2Header.decode(createResp)
+                    ?: throw SmbServiceException.ConnectionFailed("无效 SMB2 CREATE 响应")
+                if (isAccessDenied(hdr.status)) throw SmbServiceException.AccessDenied(path)
+                if (hdr.status != 0 || createResp.size < Smb2Header.SIZE + 80) {
+                    throw SmbServiceException.FileNotFound(path)
+                }
                 val dirId = createResp.copyOfRange(Smb2Header.SIZE + 64, Smb2Header.SIZE + 80)
 
                 val all = mutableListOf<SmbFileEntry>()
@@ -726,74 +855,178 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         }
     }
 
-    private fun <T> runWithReconnect(block: () -> T): T {
-        return try {
-            if (socket == null || socket?.isClosed == true) {
-                connectLocked()
+    private fun discoverSharesLocked(): List<SmbFileEntry> {
+        val candidates = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        val cleanConfigShare = config.share.trim('/', ' ')
+        if (cleanConfigShare.isNotEmpty() && seen.add(cleanConfigShare.lowercase(Locale.ROOT))) {
+            candidates += cleanConfigShare
+        }
+        for (name in SmbService.commonShareNames) {
+            if (seen.add(name.lowercase(Locale.ROOT))) candidates += name
+        }
+        val discovered = mutableListOf<SmbFileEntry>()
+        for (candidate in candidates) {
+            val ok = try {
+                ensureTreeConnectedLocked(candidate)
+                true
+            } catch (_: SmbServiceException.FileNotFound) {
+                false
+            } catch (_: SmbServiceException.AccessDenied) {
+                false
             }
-            block()
-        } catch (first: Exception) {
-            closeLocked()
+            if (ok) discovered += SmbFileEntry(name = candidate, path = "/$candidate", share = candidate, isDirectory = true)
+        }
+        return discovered
+    }
+
+    /** 传输异常时重连并刷新句柄再重试一次；「文件不存在 / 认证失败 / 无权限」不重试。 */
+    private fun <T> runWithReconnect(block: () -> T): T {
+        if (closed) throw SmbServiceException.NotConnected()
+        if (socket == null || socket?.isClosed == true) {
             connectLocked()
+        }
+        return try {
             block()
+        } catch (e: SmbServiceException.FileNotFound) {
+            throw e
+        } catch (e: SmbServiceException.AuthenticationFailed) {
+            throw e
+        } catch (e: SmbServiceException.AccessDenied) {
+            throw e
+        } catch (first: Exception) {
+            if (closed) throw SmbServiceException.NotConnected()
+            closeLocked(graceful = false)
+            connectLocked()
+            try {
+                block()
+            } catch (e: SmbServiceException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                closeLocked(graceful = false)
+                throw SmbServiceException.ConnectionFailed(describeIoFailure(e), e)
+            }
+        }
+    }
+
+    private fun describeIoFailure(error: Throwable): String = when (error) {
+        is java.net.SocketTimeoutException -> "${config.host} 响应超时，请检查 NAS 是否在线"
+        else -> "与 ${config.host} 的连接已中断（${error.message ?: error.javaClass.simpleName}）"
+    }
+
+    private fun resolveHostAddress(): java.net.InetAddress {
+        val host = config.host.trim()
+        if (host.isEmpty()) throw SmbServiceException.ConnectionFailed("未填写 SMB 主机地址")
+        val looksNumeric = host.all { it.isDigit() || it == '.' } || host.contains(':')
+        if (looksNumeric) {
+            return runCatching { java.net.InetAddress.getByName(host) }
+                .getOrElse { throw SmbServiceException.ConnectionFailed("无效的主机地址 $host", it) }
+        }
+        val future = dnsExecutor.submit<java.net.InetAddress> { java.net.InetAddress.getByName(host) }
+        return try {
+            future.get(DNS_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            future.cancel(true)
+            throw SmbServiceException.ConnectionFailed("解析主机名 $host 超时", e)
+        } catch (e: Exception) {
+            throw SmbServiceException.ConnectionFailed("找不到主机 $host，请检查地址是否正确", e)
         }
     }
 
     private fun connectLocked() {
-        closeLocked()
+        closeLocked(graceful = false)
+        if (closed) throw SmbServiceException.NotConnected()
+        val host = config.host.trim()
+        val address = resolveHostAddress()
         val s = Socket()
-        s.soTimeout = 15_000
-        s.connect(InetSocketAddress(config.host, config.port), 6_000)
+        try {
+            s.tcpNoDelay = true
+            s.soTimeout = timeouts.handshakeMs
+            s.connect(InetSocketAddress(address, config.port), timeouts.connectMs)
+        } catch (e: Exception) {
+            runCatching { s.close() }
+            val detail = when (e) {
+                is java.net.SocketTimeoutException ->
+                    "连接 $host 超时，请确认 NAS 已开机且与本设备处于同一网络"
+                is java.net.ConnectException, is java.net.NoRouteToHostException ->
+                    "无法连接到 $host（${e.message ?: "网络不可达"}），请确认 NAS 已开机且已开启 SMB 服务"
+                is SecurityException ->
+                    "系统未允许 Open Filmly 访问本地网络，请在系统设置中开启后重试"
+                else -> "无法连接到 $host（${e.message ?: e.javaClass.simpleName}）"
+            }
+            throw SmbServiceException.ConnectionFailed(detail, e)
+        }
         socket = s
-        input = BufferedInputStream(s.getInputStream())
+        input = BufferedInputStream(s.getInputStream(), 65_536)
         output = s.getOutputStream()
         sessionId = 0L
         messageId = 0L
+        availableCredits = 1
+        negotiatedDialect = 0x0202
+        connectedTrees.clear()
+        unavailableShares.clear()
+        cachedFile = null
 
-        val negResp = sendAndReceiveLocked(Smb2Header.buildNegotiatePacket(nextMessageId()))
-        val negHdr = Smb2Header.decode(negResp) ?: error("无效 SMB2 Negotiate 响应")
-        if (negHdr.status != 0 || negResp.size < Smb2Header.SIZE + 64) {
-            error("SMB2 握手失败: status=0x${negHdr.status.toString(16)}")
-        }
-        val bb = ByteBuffer.wrap(negResp).order(ByteOrder.LITTLE_ENDIAN)
-        val dialect = bb.getShort(Smb2Header.SIZE + 4).toInt() and 0xFFFF
-        val serverMaxRead = bb.getInt(Smb2Header.SIZE + 32)
-        supportsMultiCredit = dialect >= 0x0210
-        maxReadSize = if (supportsMultiCredit && serverMaxRead > 65_536) {
-            minOf(serverMaxRead, 1_048_576)
-        } else {
-            65_536
-        }
+        try {
+            val negResp = sendAndReceiveLocked(Smb2Header.buildNegotiatePacket(nextMessageId()))
+            val negHdr = Smb2Header.decode(negResp)
+            if (negHdr == null || negHdr.status != 0 || negResp.size < Smb2Header.SIZE + 36) {
+                throw SmbServiceException.ConnectionFailed("SMB2 握手协商失败，对端可能不是 SMB2 服务或只支持 SMB1")
+            }
+            val bb = ByteBuffer.wrap(negResp).order(ByteOrder.LITTLE_ENDIAN)
+            negotiatedDialect = bb.getShort(Smb2Header.SIZE + 4).toInt() and 0xFFFF
+            val serverMaxRead = bb.getInt(Smb2Header.SIZE + 32)
+            maxReadSize = if (serverMaxRead > 0) serverMaxRead else 65_536
 
-        val type1 = NtlmV2Codec.buildNegotiateMessage()
-        val setup1Resp = sendAndReceiveLocked(Smb2Header.buildSessionSetupPacket(type1, 0L, nextMessageId()))
-        val h1 = Smb2Header.decode(setup1Resp) ?: error("无效 SMB2 SessionSetup1 响应")
-        sessionId = h1.sessionId
-        if (h1.status == Smb2Header.STATUS_MORE_PROCESSING_REQUIRED) {
-            val secBuf = Smb2Header.extractSecurityBuffer(setup1Resp)
-            val challenge = NtlmV2Codec.parseChallengeMessage(secBuf) ?: error("无法解析 NTLMv2 Challenge")
-            val type3 = NtlmV2Codec.buildAuthenticateMessage(
-                username = config.username,
-                domain = config.domain,
-                password = config.password,
-                challenge = challenge
-            )
-            val setup2Resp = sendAndReceiveLocked(Smb2Header.buildSessionSetupPacket(type3, sessionId, nextMessageId()))
-            val h2 = Smb2Header.decode(setup2Resp) ?: error("无效 SMB2 SessionSetup2 响应")
-            if (h2.status != 0) error("SMB NTLMv2 认证失败 (status=0x${h2.status.toString(16)})")
-            sessionId = h2.sessionId
-        } else if (h1.status != 0) {
-            error("SMB 登录失败 (status=0x${h1.status.toString(16)})")
+            val type1 = NtlmV2Codec.buildNegotiateMessage()
+            val setup1Resp = sendAndReceiveLocked(Smb2Header.buildSessionSetupPacket(type1, 0L, nextMessageId()))
+            val h1 = Smb2Header.decode(setup1Resp) ?: throw SmbServiceException.AuthenticationFailed()
+            sessionId = h1.sessionId
+            if (h1.status == Smb2Header.STATUS_MORE_PROCESSING_REQUIRED) {
+                val secBuf = Smb2Header.extractSecurityBuffer(setup1Resp)
+                val challenge = NtlmV2Codec.parseChallengeMessage(secBuf)
+                    ?: throw SmbServiceException.AuthenticationFailed()
+                val type3 = NtlmV2Codec.buildAuthenticateMessage(
+                    username = config.username,
+                    domain = config.domain,
+                    password = config.password,
+                    challenge = challenge
+                )
+                val setup2Resp = sendAndReceiveLocked(Smb2Header.buildSessionSetupPacket(type3, sessionId, nextMessageId()))
+                val h2 = Smb2Header.decode(setup2Resp)
+                if (h2 == null || h2.status != 0) throw SmbServiceException.AuthenticationFailed()
+                sessionId = h2.sessionId
+            } else if (h1.status != 0) {
+                throw SmbServiceException.AuthenticationFailed()
+            }
+            s.soTimeout = timeouts.roundTripMs
+        } catch (e: SmbServiceException) {
+            closeLocked(graceful = false)
+            throw e
+        } catch (e: java.io.IOException) {
+            closeLocked(graceful = false)
+            val detail = if (e is java.net.SocketTimeoutException) {
+                "$host 握手超时，请检查 NAS 的 SMB 服务是否正常"
+            } else {
+                "与 $host 握手失败（${e.message ?: e.javaClass.simpleName}）"
+            }
+            throw SmbServiceException.ConnectionFailed(detail, e)
         }
     }
 
-    private fun closeLocked() {
-        cachedFile?.let {
-            runCatching { closeHandleQuietly(it.fileId, it.treeId) }
+    private fun closeLocked(graceful: Boolean) {
+        val current = socket
+        if (graceful && current != null && !current.isClosed) {
+            cachedFile?.let { file ->
+                runCatching {
+                    current.soTimeout = 2_000
+                    closeHandleQuietly(file.fileId, file.treeId)
+                }
+            }
         }
         cachedFile = null
         connectedTrees.clear()
-        runCatching { socket?.close() }
+        runCatching { current?.close() }
         socket = null
         input = null
         output = null
@@ -804,15 +1037,44 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         connectedTrees[key]?.let { return it }
         val unc = "\\\\${config.host}\\$shareName"
         val resp = sendAndReceiveLocked(Smb2Header.buildTreeConnectPacket(unc, sessionId, nextMessageId()))
-        val hdr = Smb2Header.decode(resp) ?: error("无效 TreeConnect 响应")
-        if (hdr.status != 0) error("无法挂载共享目录 $shareName")
+        val hdr = Smb2Header.decode(resp) ?: throw SmbServiceException.ConnectionFailed("无效 TreeConnect 响应")
+        if (isAuthStatus(hdr.status)) throw SmbServiceException.AuthenticationFailed()
+        if (isAccessDenied(hdr.status)) throw SmbServiceException.AccessDenied("/$shareName")
+        if (hdr.status != 0) throw SmbServiceException.FileNotFound("/$shareName")
         connectedTrees[key] = hdr.treeId
         return hdr.treeId
     }
 
+    /**
+     * 解析路径所属的共享。
+     *
+     * 媒体库与播放链路里的路径恒为 `/share/dir/file`，所以路径首段只要是一个能连上的共享就优先采用；
+     * 只有它连不上时，才把整条路径当作 `config.share` 下的相对路径。
+     * （旧实现只要首段不等于默认共享就强行拼到默认共享下，同一会话内切换到另一个共享上的影片必然 404。）
+     */
+    private fun resolveShareLocked(path: String): Pair<String, String> {
+        val defaultShare = config.share.trim('/', ' ')
+        val pathFirst = SmbService.splitShareAndSubpath(path, "")
+        if (defaultShare.isEmpty() || pathFirst.first.isEmpty() ||
+            pathFirst.first.equals(defaultShare, ignoreCase = true)
+        ) {
+            return SmbService.splitShareAndSubpath(path, defaultShare)
+        }
+        val key = pathFirst.first.lowercase(Locale.ROOT)
+        if (connectedTrees.containsKey(key)) return pathFirst
+        if (key in unavailableShares) return SmbService.splitShareAndSubpath(path, defaultShare)
+        return try {
+            ensureTreeConnectedLocked(pathFirst.first)
+            pathFirst
+        } catch (_: SmbServiceException.FileNotFound) {
+            unavailableShares += key
+            SmbService.splitShareAndSubpath(path, defaultShare)
+        }
+    }
+
     private fun openFileCachedLocked(path: String): CachedOpenFile {
-        val (shareName, subpath) = SmbService.splitShareAndSubpath(path, config.share)
-        if (shareName.isBlank() || subpath.isBlank()) error("无效 SMB 文件路径: $path")
+        val (shareName, subpath) = resolveShareLocked(path)
+        if (shareName.isBlank() || subpath.isBlank()) throw SmbServiceException.FileNotFound(path)
         val shareKey = shareName.lowercase(Locale.ROOT)
         cachedFile?.let {
             if (it.shareKey == shareKey && it.subpath == subpath) return it
@@ -825,8 +1087,10 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         val resp = sendAndReceiveLocked(
             Smb2Header.buildCreatePacket(backslash, isDirectory = false, treeId = treeId, sessionId = sessionId, messageId = nextMessageId())
         )
-        val hdr = Smb2Header.decode(resp) ?: error("无效 CREATE 响应")
-        if (hdr.status != 0 || resp.size < Smb2Header.SIZE + 80) error("SMB 文件不存在: $path")
+        val hdr = Smb2Header.decode(resp) ?: throw SmbServiceException.ConnectionFailed("无效 SMB2 CREATE 响应")
+        if (isAuthStatus(hdr.status)) throw SmbServiceException.AuthenticationFailed()
+        if (isAccessDenied(hdr.status)) throw SmbServiceException.AccessDenied(path)
+        if (hdr.status != 0 || resp.size < Smb2Header.SIZE + 80) throw SmbServiceException.FileNotFound(path)
         val eof = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN).getLong(Smb2Header.SIZE + 48)
         val fileId = resp.copyOfRange(Smb2Header.SIZE + 64, Smb2Header.SIZE + 80)
         return CachedOpenFile(shareKey, subpath, treeId, fileId, maxOf(0L, eof)).also {
@@ -842,8 +1106,21 @@ class NetworkSmb2Session(private val config: SmbConfig) {
     }
 
     private fun sendAndReceiveLocked(payload: ByteArray): ByteArray {
-        val out = output ?: error("SMB 未连接")
-        val inp = input ?: error("SMB 未连接")
+        val out = output ?: throw SmbServiceException.NotConnected()
+        val inp = input ?: throw SmbServiceException.NotConnected()
+
+        // SMB 2.1+：CreditCharge 为 N 的请求会占用 N 个连续的 MessageId，下一条请求必须从 MessageId+N 开始。
+        // （`nextMessageId()` 在组包时已经前进了 1，这里补上剩余的 N-1。）
+        // 旧实现每次只前进 1：第一块 512KB 读取成功后，下一条请求的 MessageId 落在已占用区间内，
+        // Samba 会直接断开 TCP，于是每读 512KB 就要整套重连一次，流式播放几乎不可用。
+        val charge = if (negotiatedDialect >= 0x0210 && payload.size >= Smb2Header.SIZE) {
+            maxOf(1, le16(payload, 6))
+        } else {
+            1
+        }
+        messageId += (charge - 1).toLong()
+        availableCredits -= charge
+
         out.write(Smb2Header.wrapNetBios(payload))
         out.flush()
 
@@ -853,6 +1130,9 @@ class NetworkSmb2Session(private val config: SmbConfig) {
             if (len <= 0) return ByteArray(0)
             val frame = readExact(inp, len)
             val hdr = Smb2Header.decode(frame)
+            // 中间响应与最终响应都可能携带新授予的 credit。
+            if (hdr != null) availableCredits += (hdr.credits.toInt() and 0xFFFF)
+            // NAS 磁盘唤醒中会先返回 STATUS_PENDING，继续等待真实响应包。
             if (hdr != null && hdr.status == Smb2Header.STATUS_PENDING && (hdr.flags and 0x2) != 0) {
                 continue
             }
@@ -865,7 +1145,7 @@ class NetworkSmb2Session(private val config: SmbConfig) {
         var offset = 0
         while (offset < count) {
             val read = inp.read(buf, offset, count - offset)
-            if (read < 0) error("SMB Socket 提前断开")
+            if (read < 0) throw SmbServiceException.ConnectionFailed("与 ${config.host} 的 SMB TCP 连接已关闭")
             offset += read
         }
         return buf
@@ -898,6 +1178,12 @@ class SmbRangeSource(
             return computed
         }
 
+    /** 挂起版长度查询：出错时向上抛出（代理据此返回 500，而不是一个 0 字节的 200）。 */
+    override suspend fun resolveLength(): Long {
+        if (cachedLength >= 0L) return cachedLength
+        return smbService.length(path).also { cachedLength = it }
+    }
+
     override suspend fun readRange(startInclusive: Long, endInclusive: Long): ByteArray {
         return smbService.readRange(path, startInclusive, endInclusive)
     }
@@ -914,41 +1200,58 @@ data class SmbTarget(
     val username: String
 )
 
-class SmbService {
+class SmbService(
+    private val sessionFactory: (suspend (SmbConfig) -> SmbClientSession)? = null
+) {
+    private val lifecycleMutex = Mutex()
+
     @Volatile
-    private var session: NetworkSmb2Session? = null
+    private var session: SmbClientSession? = null
 
     @Volatile
     var currentConfig: SmbConfig? = null
         private set
 
+    /** 与 Swift / Flutter 同名的别名。 */
+    val config: SmbConfig? get() = currentConfig
+
     val isConnected: Boolean get() = session != null
 
     suspend fun connect(config: SmbConfig) {
-        disconnect()
-        val s = NetworkSmb2Session(config)
-        s.connect()
-        session = s
-        currentConfig = config
+        lifecycleMutex.withLock {
+            session?.close()
+            session = null
+            val created = sessionFactory?.invoke(config)
+                ?: NetworkSmb2Session(config).also { it.connect() }
+            session = created
+            currentConfig = config
+        }
     }
 
     suspend fun disconnect() {
-        session?.close()
-        session = null
+        lifecycleMutex.withLock {
+            session?.close()
+            session = null
+        }
+    }
+
+    suspend fun listShares(): List<SmbFileEntry> {
+        val s = session ?: throw SmbServiceException.NotConnected()
+        return s.listShares()
     }
 
     suspend fun listDirectory(path: String): List<SmbFileEntry> {
-        val s = session ?: error("SMB 尚未连接")
+        val s = session ?: throw SmbServiceException.NotConnected()
         return s.listDirectory(path)
     }
 
     suspend fun length(path: String): Long {
-        val s = session ?: error("SMB 尚未连接")
+        val s = session ?: throw SmbServiceException.NotConnected()
         return s.fileSize(path)
     }
 
     suspend fun readRange(path: String, startInclusive: Long, endInclusive: Long): ByteArray {
-        val s = session ?: error("SMB 尚未连接")
+        val s = session ?: throw SmbServiceException.NotConnected()
         return s.readRange(path, startInclusive, endInclusive)
     }
 
@@ -999,6 +1302,17 @@ class SmbService {
         }
 
     companion object {
+        /** SMB2 没有免 RPC 的共享枚举，这里探测常见共享名（与 Swift 侧一致）。 */
+        val commonShareNames: List<String> = listOf(
+            "Media", "media", "Movies", "movies", "Movie", "Video", "video",
+            "Videos", "videos", "TV", "TVShows", "Series", "multimedia", "Multimedia",
+            "Music", "music", "Photo", "Photos", "photo", "Public", "public",
+            "share", "Share", "shared", "Shared", "Downloads", "Download", "download",
+            "Data", "data", "Files", "files", "NAS", "storage", "Volume1", "volume1",
+            "wd", "wd-downloads", "home", "homes"
+        )
+
+        /** 归一化 SMB 路径（保留完整 UTF-8 中文片段；已被百分号编码的片段会解码）。 */
         fun normalizePlayPath(raw: String): String {
             var clean = raw.trim()
             if (clean.isEmpty()) return ""
@@ -1006,8 +1320,47 @@ class SmbService {
                 clean = clean.replace(Regex("(?i)^smb://[^/]*"), "")
             }
             clean = clean.replace("\\", "/")
+            if (clean.contains('%')) {
+                clean = percentDecodeOrSelf(clean)
+            }
             if (!clean.startsWith("/")) clean = "/$clean"
             return clean
+        }
+
+        /** 只解码合法的 `%XX` 序列（`+` 保持原样）；出现非法转义时原样返回。 */
+        private fun percentDecodeOrSelf(text: String): String {
+            val out = ByteArrayOutputStream(text.length)
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                if (c == '%') {
+                    if (i + 2 >= text.length) return text
+                    val hi = Character.digit(text[i + 1], 16)
+                    val lo = Character.digit(text[i + 2], 16)
+                    if (hi < 0 || lo < 0) return text
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                } else {
+                    val bytes = c.toString().let { single ->
+                        if (Character.isHighSurrogate(c) && i + 1 < text.length) {
+                            i += 1
+                            (single + text[i]).toByteArray(Charsets.UTF_8)
+                        } else {
+                            single.toByteArray(Charsets.UTF_8)
+                        }
+                    }
+                    out.write(bytes)
+                    i += 1
+                }
+            }
+            val decoded = runCatching {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(out.toByteArray()))
+                    .toString()
+            }.getOrNull()
+            return decoded ?: text
         }
 
         fun splitShareAndSubpath(rawPath: String, defaultShare: String = ""): Pair<String, String> {

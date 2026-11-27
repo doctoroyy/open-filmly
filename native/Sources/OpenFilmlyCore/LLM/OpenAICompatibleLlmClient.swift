@@ -6,7 +6,7 @@ public final class OpenAICompatibleLlmClient: LlmClient, Sendable {
     public let apiKey: String
     public let baseUrl: String
     public let modelName: String
-    private let transport: HTTPTransport
+    let transport: HTTPTransport
 
     public init(
         providerId: String = "openai",
@@ -23,7 +23,9 @@ public final class OpenAICompatibleLlmClient: LlmClient, Sendable {
     }
 
     public func buildURLRequest(for request: LlmRequest, stream: Bool) throws -> URLRequest {
-        guard let url = URL(string: "\(baseUrl)/chat/completions") else {
+        // 兼容用户直接填写完整 `/chat/completions` 端点的写法（与 Flutter `_buildUri` 一致）
+        let endpoint = baseUrl.hasSuffix("/chat/completions") ? baseUrl : "\(baseUrl)/chat/completions"
+        guard let url = URL(string: endpoint) else {
             throw LlmClientError.invalidEndpoint(baseUrl)
         }
         var urlRequest = URLRequest(url: url)
@@ -60,10 +62,15 @@ public final class OpenAICompatibleLlmClient: LlmClient, Sendable {
         var body: [String: Any] = [
             "model": modelName,
             "messages": msgs,
-            "temperature": request.temperature,
-            "max_tokens": request.maxOutputTokens,
             "stream": stream,
         ]
+        if isOpenAiReasoningModel {
+            // o1 / o3 / o4 推理模型不接受 `max_tokens` 与自定义 temperature
+            body["max_completion_tokens"] = request.maxOutputTokens
+        } else {
+            body["max_tokens"] = request.maxOutputTokens
+            body["temperature"] = request.temperature
+        }
         if request.jsonMode {
             body["response_format"] = ["type": "json_object"]
         }
@@ -90,7 +97,26 @@ public final class OpenAICompatibleLlmClient: LlmClient, Sendable {
             let cleanMsg = LlmSecretRedactor.sanitize(response.utf8Text, knownSecrets: [apiKey])
             throw LlmClientError.apiError(statusCode: response.statusCode, message: cleanMsg)
         }
+        if let upstream = LlmHttpSupport.upstreamErrorPayload(in: response.body, apiKey: apiKey) {
+            throw upstream
+        }
         return try parseNonStreamingResponse(response.body)
+    }
+
+    /// 轻量连通性探测：与 Flutter `OpenAiLlmClient.testConnection` 一致（`OK` + 32 tokens）。
+    public func testConnection() async throws -> LlmResponse {
+        try await complete(
+            LlmRequest(
+                messages: [LlmMessage(role: .user, text: "OK")],
+                maxOutputTokens: 32
+            )
+        )
+    }
+
+    /// OpenAI 官方 o1 / o3 / o4 系列推理模型。
+    private var isOpenAiReasoningModel: Bool {
+        providerId == "openai"
+            && modelName.range(of: #"^o[134](-|$)"#, options: .regularExpression) != nil
     }
 
     public func streamComplete(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamDelta, Error> {
