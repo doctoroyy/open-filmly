@@ -28,7 +28,7 @@ Recurring evidence:
 | [Subgen](https://github.com/McCloudS/subgen) | Queueing, audio-language policy, offset handling, and cleanup are the useful ASR details. |
 | [Jellyfin MCP](https://github.com/mudler/MCPs) | Search, next-up/latest, playback, favorite, and played-state actions are more useful than open-ended chat. |
 | [Media Server MCP](https://github.com/wyattjoh/media-server-mcp) | Current “media agents” mostly expose Radarr/Sonarr request tools; local file evidence, repair receipts, and playback-aware verification remain open space. |
-| [Maintainerr](https://docs.maintainerr.info/2.19.0/Rules/), [Tdarr](https://github.com/HaveAGitGat/Tdarr), and [Kometa](https://github.com/Kometa-Team/Kometa) | Rules, health evidence, collections, and processing already have mature precedents; Filmly should orchestrate safely rather than reimplement everything. |
+| [Maintainerr](https://docs.maintainerr.info/rules/) (current rules docs; cited at 2.19.0), [Tdarr](https://github.com/HaveAGitGat/Tdarr), and [Kometa](https://github.com/Kometa-Team/Kometa) | Rules, health evidence, collections, and processing already have mature precedents; Filmly should orchestrate safely rather than reimplement everything. |
 | [Scenelet](https://scenelet.monosma.com/) and [Edit Mind](https://github.com/IliasHad/edit-mind) | Local semantic scene search is feasible and differentiating, but it is not the first operational need. |
 
 Revised priority:
