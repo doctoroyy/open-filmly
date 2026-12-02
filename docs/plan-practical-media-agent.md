@@ -429,7 +429,7 @@ explicitly skipped environment-gated tests.
 - [MoviePilot](https://github.com/jxxghp/MoviePilot)
 - [Bazarr](https://www.bazarr.media/)
 - [Subgen](https://github.com/McCloudS/subgen)
-- [Maintainerr rules](https://docs.maintainerr.info/2.19.0/Rules/)
+- [Maintainerr rules](https://docs.maintainerr.info/rules/)
 - [Tdarr library analytics and processing](https://github.com/HaveAGitGat/Tdarr)
 - [Kometa collections and metadata automation](https://github.com/Kometa-Team/Kometa)
 - [Linux.do: large-library scanning resource pressure](https://linux.do/t/topic/430759)
