@@ -34,11 +34,11 @@ jobs:
         run: flutter pub get
 
       - name: Analyze
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze lib test
 
       - name: Run tests
         run: |
-          find test -maxdepth 1 -name '*_test.dart' \
+          find test -name '*_test.dart' \
             ! -name 'integration_smb_real_test.dart' \
             ! -name 'ui_automation_test.dart' \
             -print0 | sort -z | xargs -0 flutter test

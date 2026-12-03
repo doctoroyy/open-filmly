@@ -1,0 +1,110 @@
+name: Native Apple CI (iOS & macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'codex/**']
+    paths:
+      - 'native/**'
+      - 'assets/fonts/**'
+      - 'ios/Podfile*'
+      - 'macos/Podfile*'
+      - '.github/workflows/native-apple-ci.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'assets/fonts/**'
+      - 'ios/Podfile*'
+      - 'macos/Podfile*'
+      - '.github/workflows/native-apple-ci.yml'
+
+concurrency:
+  group: native-apple-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.44.0'
+
+jobs:
+  swift-core-tests:
+    name: OpenFilmlyCore Swift Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift Package tests
+        run: swift test --package-path native
+
+  build-native-macos:
+    name: Build Native macOS (SwiftUI)
+    runs-on: macos-latest
+    needs: swift-core-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter (for VLCKit Pod)
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch CocoaPods VLCKit for macOS
+        run: |
+          flutter pub get
+          cd macos && pod install
+
+      - name: Generate Xcode project and build macOS (unsigned)
+        run: |
+          cd native
+          xcodegen generate
+          xcodebuild build \
+            -project OpenFilmly.xcodeproj \
+            -scheme OpenFilmly-macOS \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+  build-native-ios:
+    name: Build Native iOS (SwiftUI)
+    runs-on: macos-latest
+    needs: swift-core-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter (for MobileVLCKit Pod)
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch CocoaPods MobileVLCKit for iOS
+        run: |
+          flutter pub get
+          cd ios && pod install
+
+      - name: Generate Xcode project and build iOS (unsigned)
+        run: |
+          cd native
+          xcodegen generate
+          xcodebuild build \
+            -project OpenFilmly.xcodeproj \
+            -scheme OpenFilmly-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
