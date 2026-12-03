@@ -65,8 +65,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -191,6 +194,7 @@ private fun CompanionSheetContent(
     onOpenAiSettings: () -> Unit
 ) {
     val c = FilmlyTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val aiAccess = configAiAccess(ui)
@@ -201,15 +205,14 @@ private fun CompanionSheetContent(
     var errorMessage by remember(request.assetId) { mutableStateOf<String?>(null) }
     var errorKind by remember(request.assetId) { mutableStateOf<LlmErrorKind?>(null) }
     var lastQuestion by remember(request.assetId) { mutableStateOf("") }
+    var pendingConsentQuestion by remember(request.assetId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(request.assetId) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    fun ask(override: String? = null) {
-        val text = (override ?: question).trim()
-        if (text.isEmpty() || loading) return
-        if (override != null) question = override
+    fun executeAsk(text: String, fromStarterOverride: Boolean) {
+        if (fromStarterOverride) question = text
         lastQuestion = text
         loading = true
         errorMessage = null
@@ -246,6 +249,37 @@ private fun CompanionSheetContent(
             } finally {
                 loading = false
             }
+        }
+    }
+
+    fun ask(override: String? = null) {
+        val text = (override ?: question).trim()
+        if (text.isEmpty() || loading) return
+        if (AndroidAiPrivacyConsent.needsCloudConsent(context, state, ui)) {
+            if (override != null) question = override
+            pendingConsentQuestion = text
+            return
+        }
+        executeAsk(text, override != null)
+    }
+
+    if (pendingConsentQuestion != null) {
+        Dialog(
+            onDismissRequest = { pendingConsentQuestion = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            AndroidAiPrivacyConsentDialog(
+                providerName = AndroidAiPrivacyConsent.activeProviderName(ui),
+                onDecline = { pendingConsentQuestion = null },
+                onAccept = {
+                    val pending = pendingConsentQuestion
+                    pendingConsentQuestion = null
+                    AndroidAiPrivacyConsent.markConsented(context)
+                    if (!pending.isNullOrEmpty()) {
+                        executeAsk(pending, fromStarterOverride = false)
+                    }
+                }
+            )
         }
     }
 

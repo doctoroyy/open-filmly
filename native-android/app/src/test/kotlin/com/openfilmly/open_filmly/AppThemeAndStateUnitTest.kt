@@ -22,7 +22,7 @@ class AppThemeAndStateUnitTest {
         assertFalse(light.isDark)
         assertEquals(Color(0xFFF5F0E7), light.canvas)
         assertEquals(Color(0xFFC45B33), light.accent)
-        assertEquals(Color(0xEB1A1714), light.dockBackground)
+        assertEquals(Color(0xF0FCF9F3), light.dockBackground)
 
         assertEquals(light, FilmlyPalettes.forThemeMode("light"))
         assertEquals(dark, FilmlyPalettes.forThemeMode("dark"))

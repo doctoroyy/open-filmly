@@ -157,16 +157,30 @@ struct PlayerMobileChrome: View {
 
     private var topBar: some View {
         let rateLabel = model.isNetworkSource ? model.transferRateLabel : ""
-        return HStack(spacing: 0) {
-            PlayerIconButton(systemName: "chevron.left", size: 20, help: "返回", identifier: "player_close_button") {
+        return HStack(spacing: 8) {
+            Button {
                 Task { await model.handleBack() }
+            } label: {
+                PlayerIcon(systemName: "chevron.left", size: 18)
+                    .frame(width: 38, height: 38)
+                    .background(
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Circle().fill(PlayerPalette.card.opacity(0.55)))
+                    )
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
+            .buttonStyle(PlayerPressStyle())
+            .accessibilityLabel("返回")
+            .accessibilityIdentifier("player_close_button")
+
             Text(model.title)
                 .filmlyText(size: 16.5, weight: .semibold, kerning: -0.2)
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 4)
             if !rateLabel.isEmpty {
                 Text(rateLabel)
                     .filmlyText(size: 11.5, weight: .semibold)
@@ -230,16 +244,23 @@ struct PlayerMobileChrome: View {
                     .frame(width: 54, alignment: .trailing)
             }
             HStack(spacing: 0) {
-                PlayerIconButton(
-                    systemName: model.playing ? "pause.circle.fill" : "play.circle.fill",
-                    size: 38,
-                    minSide: 42,
-                    help: model.playing ? "暂停" : "播放",
-                    identifier: "player_play_pause_button"
-                ) {
+                Button {
                     model.togglePlay()
+                } label: {
+                    PlayerIcon(systemName: model.playing ? "pause.fill" : "play.fill", size: 22)
+                        .frame(width: 42, height: 42)
+                        .background(
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Circle().fill(Color.white.opacity(0.16)))
+                        )
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.8))
+                        .frame(width: 46, height: 46)
+                        .contentShape(Circle())
                 }
-                .frame(width: 42, height: 42)
+                .buttonStyle(PlayerPressStyle())
+                .accessibilityLabel(model.playing ? "暂停" : "播放")
+                .accessibilityIdentifier("player_play_pause_button")
                 .padding(.trailing, 4)
                 PlayerIconButton(
                     systemName: model.muted || model.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -698,7 +719,7 @@ private struct PlayerMobileSubtitleDrawer: View {
                                 .padding(EdgeInsets(top: 10, leading: 4, bottom: 8, trailing: 4))
                             ForEach(externals) { subtitle in
                                 PlayerMobileOptionTile(
-                                    label: subtitle.title,
+                                    label: PlayerPalette.cleanSubtitleDisplayTitle(subtitle.title),
                                     selected: model.selectedExternalSubtitleUri == subtitle.uri
                                 ) {
                                     model.selectExternalSubtitle(subtitle)

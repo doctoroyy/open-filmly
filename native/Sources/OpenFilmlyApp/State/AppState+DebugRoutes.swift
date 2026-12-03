@@ -42,11 +42,16 @@ extension AppState {
         guard !specs.isEmpty || snapshotPath != nil else { return }
         Task { @MainActor in
             #if os(macOS)
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
             if let idx = args.firstIndex(of: "--debug-window"), idx + 1 < args.count {
                 let parts = args[idx + 1].lowercased().split(separator: "x").compactMap { Double($0) }
                 if parts.count == 2 {
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    Self.debugMainWindow()?.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                    if let window = Self.debugMainWindow() {
+                        window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                        window.makeKeyAndOrderFront(nil)
+                    }
                 }
             }
             #endif
@@ -59,6 +64,8 @@ extension AppState {
                 try? await Task.sleep(nanoseconds: UInt64(snapshotDelay * 1_000_000_000))
                 Self.debugWriteWindowSnapshot(to: snapshotPath)
                 NSApp.terminate(nil)
+                // 兜底退出，防止后台任务阻止 AppKit 终止导致脚本挂起
+                exit(0)
             }
             #endif
         }
@@ -75,6 +82,7 @@ extension AppState {
     @MainActor
     private static func debugWriteWindowSnapshot(to path: String) {
         guard let window = debugMainWindow(), let view = window.contentView?.superview ?? window.contentView else { return }
+        window.displayIfNeeded()
         let bounds = view.bounds
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
         view.cacheDisplay(in: bounds, to: rep)

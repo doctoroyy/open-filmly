@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.openfilmly.core.media.MediaLibraryBrowser
+import com.openfilmly.core.media.TitleCleanup
 import com.openfilmly.core.models.ContinueWatchingItem
 import com.openfilmly.core.models.LibraryShelf
 import com.openfilmly.core.models.Media
@@ -785,7 +786,7 @@ private fun HomeContinueCard(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = media.title,
+            text = TitleCleanup.cleanDisplayTitle(media.title),
             color = c.textPrimary,
             style = filmlyTextStyle(13.5, FontWeight.SemiBold, letterSpacing = -0.2),
             maxLines = 1,
@@ -958,7 +959,7 @@ fun MediaPosterCard(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = media.title,
+                            text = TitleCleanup.cleanDisplayTitle(media.title),
                             color = Color.White.copy(alpha = 0.88f),
                             style = filmlyTextStyle(12, FontWeight.Medium, lineHeight = 1.3),
                             textAlign = TextAlign.Center,
@@ -1016,7 +1017,7 @@ fun MediaPosterCard(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = media.title,
+            text = TitleCleanup.cleanDisplayTitle(media.title),
             color = c.textPrimary,
             style = filmlyTextStyle(13, FontWeight.SemiBold, lineHeight = 1.25, letterSpacing = -0.2),
             maxLines = 1,

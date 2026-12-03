@@ -6,9 +6,20 @@ import SwiftUI
 struct PlayerDesktopChrome: View {
     @Bindable var model: PlayerSessionModel
 
-    /// 与 Flutter `WindowChromeMetrics` 一致。
-    private static let titlebarHeight: CGFloat = 38
-    private static let trafficLightReservedWidth: CGFloat = 96
+    #if os(macOS)
+    @State private var isFullScreen = false
+    @State private var backHovered = false
+    @State private var playHovered = false
+    @State private var pinHovered = false
+    #else
+    @State private var isFullScreen = false
+    @State private var backHovered = false
+    @State private var playHovered = false
+    @State private var pinHovered = false
+    #endif
+
+    private static let titlebarHeight: CGFloat = 50
+    private var leadingTrafficLightInset: CGFloat { isFullScreen ? 16 : 80 }
 
     var body: some View {
         ZStack {
@@ -78,57 +89,115 @@ struct PlayerDesktopChrome: View {
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.18), value: model.controlsVisible)
         .animation(.easeOut(duration: 0.15), value: model.toast)
+        #if os(macOS)
+        .onAppear {
+            isFullScreen = (NSApp.keyWindow ?? NSApp.mainWindow)?.styleMask.contains(.fullScreen) == true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+            isFullScreen = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            isFullScreen = false
+        }
+        #endif
     }
 
     // MARK: 标题栏
 
     private var titlebar: some View {
         ZStack {
-            // 即使其余控制层已自动隐藏，标题栏仍然可以拖动窗口。
+            // 即使控制层隐藏时，红绿灯右侧仍保留拖拽窗口热区。
             #if os(macOS)
-            PlayerWindowDragArea { model.surfaceTapped() }
+            HStack(spacing: 0) {
+                Color.clear.frame(width: leadingTrafficLightInset).allowsHitTesting(false)
+                PlayerWindowDragArea { model.surfaceTapped() }
+            }
             #endif
 
-            HStack(spacing: 0) {
-                // 红绿灯留白（系统在这里绘制窗口按钮）。
-                Color.clear.frame(width: Self.trafficLightReservedWidth)
-                // 原版桌面端的播放器是独立窗口，关窗即返回；原生版播放器叠在主窗口里，这里补一个返回入口。
-                PlayerIconButton(
-                    systemName: "chevron.left",
-                    size: 16,
-                    color: PlayerPalette.chromeDim,
-                    minSide: 28,
-                    help: "返回 (Esc)",
-                    identifier: "player_close_button"
-                ) {
-                    Task { await model.handleBack() }
+            HStack(spacing: 10) {
+                if !isFullScreen {
+                    Color.clear.frame(width: 72)
+                        .allowsHitTesting(false)
                 }
+
+                Button {
+                    Task { await model.handleBack() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("返回")
+                            .filmlyText(size: 12.5, weight: .semibold)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule().fill(Color.white.opacity(backHovered ? 0.18 : 0.08)))
+                    )
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(backHovered ? 0.30 : 0.18), lineWidth: 0.7))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PlayerPressStyle())
+                .onHover { backHovered = $0 }
+                .help("退出播放 (Esc)")
+                .accessibilityIdentifier("player_close_button")
+                .accessibilityLabel("返回")
+
                 Text(model.title)
-                    .filmlyText(size: 13, weight: .medium, kerning: 0.1)
+                    .filmlyText(size: 13.5, weight: .semibold, kerning: 0.1)
                     .foregroundStyle(PlayerPalette.chromeFg)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .allowsHitTesting(false)
-                // 控制层可见时始终在标题旁显示传输速率。
-                Text(model.transferRateLabel.isEmpty ? "0 KB/s" : model.transferRateLabel)
-                    .filmlyText(size: 12, weight: .medium)
-                    .monospacedDigit()
-                    .foregroundStyle(PlayerPalette.chromeDim)
-                    .padding(.trailing, 6)
-                    .allowsHitTesting(false)
-                PlayerIconButton(
-                    systemName: model.alwaysOnTop ? "pin.fill" : "pin",
-                    size: 16,
-                    color: model.alwaysOnTop ? .white : PlayerPalette.chromeDim,
-                    minSide: 28,
-                    help: model.alwaysOnTop ? "取消置顶" : "窗口置顶"
-                ) {
-                    model.toggleAlwaysOnTop()
+
+                if model.isNetworkSource, !model.transferRateLabel.isEmpty {
+                    Text(model.transferRateLabel)
+                        .filmlyText(size: 11.5, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(PlayerPalette.chromeFg)
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                        .allowsHitTesting(false)
                 }
-                .frame(width: 32)
+
+                Button {
+                    model.toggleAlwaysOnTop()
+                } label: {
+                    Image(systemName: model.alwaysOnTop ? "pin.fill" : "pin")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(model.alwaysOnTop ? PlayerPalette.accent : PlayerPalette.chromeFg)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    Circle().fill(
+                                        model.alwaysOnTop
+                                            ? PlayerPalette.accent.opacity(0.22)
+                                            : Color.white.opacity(pinHovered ? 0.16 : 0.08)
+                                    )
+                                )
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                model.alwaysOnTop ? PlayerPalette.accent.opacity(0.55) : Color.white.opacity(0.16),
+                                lineWidth: 0.7
+                            )
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlayerPressStyle())
+                .onHover { pinHovered = $0 }
+                .help(model.alwaysOnTop ? "取消置顶" : "窗口置顶")
+                .accessibilityLabel(model.alwaysOnTop ? "取消置顶" : "窗口置顶")
             }
-            .padding(.trailing, 8)
+            .padding(.horizontal, 14)
             .opacity(model.controlsVisible ? 1 : 0)
             .allowsHitTesting(model.controlsVisible)
         }
@@ -140,21 +209,21 @@ struct PlayerDesktopChrome: View {
     private var bottomBar: some View {
         let total = Double(model.durationMs)
         let current = total <= 0 ? 0 : min(Double(model.positionMs), total)
-        return VStack(spacing: 2) {
+        return VStack(spacing: 4) {
             // 进度行：时间 — 滑块 — 时间
             HStack(spacing: 0) {
                 Text(PlayerFormatting.formatDuration(milliseconds: model.positionMs))
-                    .filmlyText(size: 12)
+                    .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
-                    .foregroundStyle(PlayerPalette.chromeDim)
+                    .foregroundStyle(PlayerPalette.chromeFg)
                     .frame(width: 64, alignment: .leading)
                 PlayerSlider(
                     value: current,
                     range: 0...(total <= 0 ? 1 : total),
-                    trackHeight: 2.5,
-                    thumbRadius: 5,
+                    trackHeight: 3,
+                    thumbRadius: 5.5,
                     overlayRadius: 12,
-                    activeColor: .white,
+                    activeColor: PlayerPalette.accent,
                     inactiveColor: PlayerPalette.white24,
                     accessibilityName: "播放进度",
                     accessibilityText: "\(PlayerFormatting.formatDuration(milliseconds: model.positionMs)) / \(PlayerFormatting.formatDuration(milliseconds: model.durationMs))",
@@ -164,14 +233,14 @@ struct PlayerDesktopChrome: View {
                 )
                 .accessibilityIdentifier("player_progress_slider")
                 Text(PlayerFormatting.formatDuration(milliseconds: model.durationMs))
-                    .filmlyText(size: 12)
+                    .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.chromeDim)
                     .frame(width: 64, alignment: .trailing)
             }
 
-            // 控制行：音量 | 1.0x | 原画 |     ▶     | 全屏 音轨 伴看 字幕 选集
-            HStack(spacing: 0) {
+            // 控制行：音量 | 1.0x |     ▶     | 全屏 音轨 伴看 字幕 选集
+            HStack(spacing: 2) {
                 PlayerIconButton(
                     systemName: model.muted || model.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
                     size: 20,
@@ -183,10 +252,10 @@ struct PlayerDesktopChrome: View {
                 PlayerSlider(
                     value: model.volume,
                     range: 0...100,
-                    trackHeight: 2,
-                    thumbRadius: 4,
+                    trackHeight: 2.5,
+                    thumbRadius: 4.5,
                     overlayRadius: 8,
-                    activeColor: PlayerPalette.white70,
+                    activeColor: PlayerPalette.accent,
                     inactiveColor: PlayerPalette.white24,
                     accessibilityName: "音量",
                     onChanged: { model.setVolume($0) }
@@ -194,7 +263,7 @@ struct PlayerDesktopChrome: View {
                 .frame(width: 88)
                 PlayerTextButton(
                     title: PlayerFormatting.formatRate(model.rate),
-                    color: PlayerPalette.chromeFg,
+                    color: abs(model.rate - 1.0) > 0.01 ? PlayerPalette.accent : PlayerPalette.chromeFg,
                     identifier: "player_speed_button"
                 ) {
                     model.presentSpeedPopover()
@@ -207,9 +276,6 @@ struct PlayerDesktopChrome: View {
                         )
                     }
                 )
-                PlayerTextButton(title: "原画", color: PlayerPalette.chromeDim) {
-                    model.showOriginalQualityToast()
-                }
 
                 Spacer(minLength: 0)
 
@@ -226,14 +292,27 @@ struct PlayerDesktopChrome: View {
                         Task { await model.playAdjacentEpisode(-1) }
                     }
                 }
-                PlayerIconButton(
-                    systemName: model.playing ? "pause.fill" : "play.fill",
-                    size: 32,
-                    help: model.playing ? "暂停" : "播放",
-                    identifier: "player_play_pause_button"
-                ) {
+                Button {
                     model.togglePlay()
+                } label: {
+                    Image(systemName: model.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Circle().fill(Color.white.opacity(playHovered ? 0.22 : 0.13)))
+                        )
+                        .overlay(Circle().strokeBorder(Color.white.opacity(playHovered ? 0.34 : 0.22), lineWidth: 0.8))
+                        .contentShape(Circle())
                 }
+                .buttonStyle(PlayerPressStyle())
+                .onHover { playHovered = $0 }
+                .help(model.playing ? "暂停 (Space)" : "播放 (Space)")
+                .accessibilityLabel(model.playing ? "暂停" : "播放")
+                .accessibilityIdentifier("player_play_pause_button")
+                .padding(.horizontal, 6)
                 if !model.episodes.isEmpty {
                     PlayerIconButton(
                         systemName: "forward.end.fill",
@@ -250,9 +329,9 @@ struct PlayerDesktopChrome: View {
                 Spacer(minLength: 0)
 
                 PlayerIconButton(
-                    systemName: "arrow.up.left.and.arrow.down.right",
-                    size: 22,
-                    color: PlayerPalette.chromeDim,
+                    systemName: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    size: 21,
+                    color: isFullScreen ? PlayerPalette.accent : PlayerPalette.chromeDim,
                     help: "全屏 (F)"
                 ) {
                     model.toggleFullScreen()
@@ -260,7 +339,7 @@ struct PlayerDesktopChrome: View {
                 PlayerIconButton(
                     systemName: "waveform",
                     size: 20,
-                    color: model.sidePanel == .audio ? .white : PlayerPalette.chromeDim,
+                    color: model.sidePanel == .audio ? PlayerPalette.accent : PlayerPalette.chromeDim,
                     help: "音轨"
                 ) {
                     model.openAudioPanel()
@@ -269,7 +348,7 @@ struct PlayerDesktopChrome: View {
                     systemName: "sparkles",
                     size: 20,
                     color: PlayerPalette.chromeDim,
-                    help: "AI Companion",
+                    help: "AI 伴看",
                     identifier: "player_companion_button"
                 ) {
                     model.openCompanion()
@@ -277,7 +356,7 @@ struct PlayerDesktopChrome: View {
                 PlayerIconButton(
                     systemName: "captions.bubble",
                     size: 20,
-                    color: model.sidePanel == .subtitle ? .white : PlayerPalette.chromeDim,
+                    color: model.sidePanel == .subtitle ? PlayerPalette.accent : PlayerPalette.chromeDim,
                     help: "字幕"
                 ) {
                     model.openSubtitlePanel()
@@ -287,7 +366,7 @@ struct PlayerDesktopChrome: View {
                     PlayerIconButton(
                         systemName: "line.3.horizontal",
                         size: 22,
-                        color: model.sidePanel == .episodes ? .white : PlayerPalette.chromeDim,
+                        color: model.sidePanel == .episodes ? PlayerPalette.accent : PlayerPalette.chromeDim,
                         help: "选集",
                         identifier: "player_episode_list"
                     ) {
@@ -302,7 +381,7 @@ struct PlayerDesktopChrome: View {
 
 // MARK: - 桌面右侧抽屉
 
-/// 爆米花风格右侧抽屉外壳（选集 / 音轨 / 字幕共用）。
+/// 烟熏磨砂右侧抽屉外壳（选集 / 音轨 / 字幕共用）。
 private struct PlayerDesktopDrawer<Content: View>: View {
     let width: CGFloat
     @ViewBuilder var content: Content
@@ -311,7 +390,16 @@ private struct PlayerDesktopDrawer<Content: View>: View {
         content
             .frame(width: width)
             .frame(maxHeight: .infinity, alignment: .top)
-            .background(PlayerPalette.drawer.opacity(0.94))
+            .background(
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Rectangle().fill(PlayerPalette.drawer.opacity(0.84))
+                }
+                .environment(\.colorScheme, .dark)
+            )
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color.white.opacity(0.10)).frame(width: 0.6)
+            }
             .shadow(color: .black.opacity(0.45), radius: 16, x: -4, y: 0)
             // 抽屉自身吞掉点击，避免落到下面的画面手势层上。
             .contentShape(Rectangle())
@@ -395,7 +483,7 @@ private struct PlayerDesktopSubtitlePanel: View {
                         }
                         ForEach(externals) { subtitle in
                             PlayerDrawerTile(
-                                label: subtitle.title,
+                                label: PlayerPalette.cleanSubtitleDisplayTitle(subtitle.title),
                                 selected: model.selectedExternalSubtitleUri == subtitle.uri
                             ) {
                                 model.selectExternalSubtitle(subtitle)

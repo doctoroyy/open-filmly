@@ -10,19 +10,32 @@ import AppKit
 // MARK: - 配色（与 Flutter `player_page.dart` 中的常量一致；播放器始终为深色）
 
 enum PlayerPalette {
-    static let accent = Color(red: 0x2F / 255, green: 0x6B / 255, blue: 0xFF / 255)
-    /// 桌面控制层的柔和灰（爆米花风格）。
-    static let chromeFg = Color(red: 0xE8 / 255, green: 0xE8 / 255, blue: 0xE8 / 255)
-    static let chromeDim = Color(red: 0xB0 / 255, green: 0xB0 / 255, blue: 0xB0 / 255)
-    /// 浮层底色 `#14161F`。
-    static let card = Color(red: 0x14 / 255, green: 0x16 / 255, blue: 0x1F / 255)
-    /// 桌面抽屉底色 `#141418`。
-    static let drawer = Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x18 / 255)
-    static let popover = Color(red: 0x1E / 255, green: 0x1F / 255, blue: 0x28 / 255)
-    static let activeBlue = Color(red: 0x93 / 255, green: 0xC5 / 255, blue: 0xFD / 255)
-    static let hudBlue = Color(red: 0x60 / 255, green: 0xA5 / 255, blue: 0xFA / 255)
+    /// 与主视觉暗夜影院一致的胶片暖琥珀强调色。
+    static let accent = Color(red: 0xE8 / 255, green: 0x9B / 255, blue: 0x3C / 255)
+    /// 桌面控制层的柔和灰。
+    static let chromeFg = Color(red: 0xEE / 255, green: 0xEC / 255, blue: 0xE7 / 255)
+    static let chromeDim = Color(red: 0xB4 / 255, green: 0xB0 / 255, blue: 0xA8 / 255)
+    /// 烟熏玻璃浮层底色 `#111216`。
+    static let card = Color(red: 0x11 / 255, green: 0x12 / 255, blue: 0x16 / 255)
+    /// 桌面抽屉底色 `#101115`。
+    static let drawer = Color(red: 0x10 / 255, green: 0x11 / 255, blue: 0x15 / 255)
+    static let popover = Color(red: 0x17 / 255, green: 0x18 / 255, blue: 0x1E / 255)
+    static let activeBlue = Color(red: 0xF4 / 255, green: 0xCE / 255, blue: 0x8F / 255)
+    static let hudBlue = Color(red: 0xF0 / 255, green: 0xA8 / 255, blue: 0x4B / 255)
     static let hudAmber = Color(red: 0xFB / 255, green: 0xBF / 255, blue: 0x24 / 255)
     static let errorTint = Color(red: 0xFC / 255, green: 0xA5 / 255, blue: 0xA5 / 255)
+
+    /// 提炼外挂字幕显示标题与格式徽章（例如 `SAW (2004) · SRT`），避免直接暴露杂乱压制组长串文件名。
+    static func cleanSubtitleDisplayTitle(_ raw: String) -> String {
+        let stripped = raw
+            .replacingOccurrences(of: "外挂 · ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(fileURLWithPath: stripped)
+        let ext = url.pathExtension.uppercased()
+        let base = TitleCleanup.cleanTitle(url.deletingPathExtension().lastPathComponent)
+        let name = base.isEmpty ? stripped : base
+        return ext.isEmpty ? name : "\(name) · \(ext)"
+    }
 
     static let white70 = Color.white.opacity(0.70)
     static let white60 = Color.white.opacity(0.60)

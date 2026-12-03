@@ -521,54 +521,85 @@ private struct MediaDetailCoverWithIntro<Intro: View>: View {
         min(upper, max(lower, value))
     }
 
+    private func isRenderableArtworkPath(_ raw: String?) -> Bool {
+        let value = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.hasPrefix("demo://") else { return false }
+        if MediaDetailLibrary.networkImageUrl(value, size: "w780", imageBaseUrl: imageBaseUrl) != nil {
+            return true
+        }
+        return FileManager.default.fileExists(atPath: value)
+    }
+
     var body: some View {
         let isMobile = MediaDetailPlatform.isMobile
-        let coverHeight = isMobile
-            ? Self.clamp(mediaWidth / 1.38 + topInset, 248, 340)
-            : Self.clamp(mediaWidth / 1.9, 260, 460)
-        let overlap = isMobile
-            ? Self.clamp(coverHeight * 0.20, 44, 68)
-            : Self.clamp(coverHeight * 0.28, 72, 130)
+        let hasArtwork = isRenderableArtworkPath(backdrop) || isRenderableArtworkPath(poster)
         let hPad: CGFloat = isMobile ? 16 : 36
 
-        intro()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(EdgeInsets(top: coverHeight - overlap, leading: hPad, bottom: 4, trailing: hPad))
-            .frame(minHeight: coverHeight, alignment: .top)
-            .background(alignment: .top) {
-                ZStack(alignment: .top) {
-                    coverImage
-                        .frame(maxWidth: .infinity)
-                        .frame(height: coverHeight)
-                        .clipped()
+        if hasArtwork {
+            let coverHeight = isMobile
+                ? Self.clamp(mediaWidth / 1.38 + topInset, 248, 340)
+                : Self.clamp(mediaWidth / 1.9, 260, 460)
+            let overlap = isMobile
+                ? Self.clamp(coverHeight * 0.20, 44, 68)
+                : Self.clamp(coverHeight * 0.28, 72, 130)
 
-                    if isMobile {
+            intro()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: coverHeight - overlap, leading: hPad, bottom: 4, trailing: hPad))
+                .frame(minHeight: coverHeight, alignment: .top)
+                .background(alignment: .top) {
+                    ZStack(alignment: .top) {
+                        coverImage
+                            .frame(maxWidth: .infinity)
+                            .frame(height: coverHeight)
+                            .clipped()
+
+                        if isMobile {
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.42), Color.clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: topInset + 64)
+                        }
+
+                        // 多段平滑溶入画布底色，避免封面与内容区出现生硬割裂线。
                         LinearGradient(
-                            colors: [Color.black.opacity(0.42), Color.clear],
+                            stops: [
+                                .init(color: t.canvas.opacity(0.0), location: 0.0),
+                                .init(color: t.canvas.opacity(0.22), location: 0.20),
+                                .init(color: t.canvas.opacity(0.60), location: 0.42),
+                                .init(color: t.canvas.opacity(0.93), location: 0.64),
+                                .init(color: t.canvas, location: 0.82),
+                                .init(color: t.canvas, location: 1.0),
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: topInset + 64)
+                        .padding(.top, coverHeight * (isMobile ? 0.34 : 0.42))
                     }
-
-                    // 多段平滑溶入画布底色，避免封面与内容区出现生硬割裂线。
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false)
+                }
+        } else {
+            // 无可用横版剧照 / 海报时收拢为空灵渐变紧凑头部，彻底消除半屏空白黑框。
+            intro()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: isMobile ? topInset + 56 : 18, leading: hPad, bottom: 12, trailing: hPad))
+                .background(alignment: .top) {
                     LinearGradient(
-                        stops: [
-                            .init(color: t.canvas.opacity(0.0), location: 0.0),
-                            .init(color: t.canvas.opacity(0.22), location: 0.20),
-                            .init(color: t.canvas.opacity(0.60), location: 0.42),
-                            .init(color: t.canvas.opacity(0.93), location: 0.64),
-                            .init(color: t.canvas, location: 0.82),
-                            .init(color: t.canvas, location: 1.0),
+                        colors: [
+                            t.accent.opacity(t.isDark ? 0.11 : 0.08),
+                            t.surface2.opacity(t.isDark ? 0.24 : 0.18),
+                            t.canvas.opacity(0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .padding(.top, coverHeight * (isMobile ? 0.34 : 0.42))
+                    .frame(height: isMobile ? topInset + 190 : 180)
+                    .allowsHitTesting(false)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
-            }
+        }
     }
 
     @ViewBuilder
@@ -677,7 +708,10 @@ private struct MediaDetailIntro: View {
     }
 
     private var title: some View {
-        Text(media.title)
+        let display = TitleCleanup.titleLooksDirty(media.title)
+            ? TitleCleanup.cleanTitle(media.title)
+            : media.title
+        return Text(display)
             .font(.system(size: 26, weight: .heavy))
             .tracking(-0.6)
             .foregroundStyle(t.textPrimary)

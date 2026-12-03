@@ -111,6 +111,7 @@ data class FilmlyColors(
     val destructive: Color get() = danger
     val switchTrackOff: Color get() = surface3
     val switchThumbOff: Color get() = if (isDark) textPrimary else Color.White
+    val borderStrong: Color get() = if (isDark) Color.White.copy(alpha = 0.18f) else Color(0x281C1814)
 
     companion object {
         /** Flutter `FilmlyThemeTokens.borderWidth`。 */
@@ -164,11 +165,11 @@ object FilmlyPalettes {
         surface1 = Color(0xFFFCF9F3),
         surface2 = Color(0xFFEBE4D7),
         surface3 = Color(0xFFE0D7C7),
-        dockBackground = Color(0xEB1A1714),
-        dockBorder = Color(0x26FFFFFF),
-        dockActiveFill = Color(0x30D47144),
-        dockActiveForeground = Color(0xFFF39C6B),
-        dockInactiveForeground = Color(0xFF9F978D),
+        dockBackground = Color(0xF0FCF9F3),
+        dockBorder = Color(0x221C1814),
+        dockActiveFill = Color(0x20C45B33),
+        dockActiveForeground = Color(0xFFC45B33),
+        dockInactiveForeground = Color(0xFF635B52),
         divider = Color(0x1A1C1814),
         borderSubtle = Color(0x161C1814),
         accent = Color(0xFFC45B33),

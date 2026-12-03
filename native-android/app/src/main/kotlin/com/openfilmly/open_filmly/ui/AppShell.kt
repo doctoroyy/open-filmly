@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
@@ -227,10 +228,28 @@ private fun ShellLayout(state: AppState, ui: AppUiSnapshot, useSidebar: Boolean)
             exit = fadeOut(tween(120)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            FilmlyFloatingDock(
-                selectedTab = shell.selectedDockTab,
-                onSelectTab = { state.shellSelectDockTab(it) }
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                // 底部柔和渐隐遮罩，让滚动经过 Dock 的海报柔顺淡出。
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0f to c.canvas.copy(alpha = 0f),
+                                0.72f to c.canvas.copy(alpha = 0.86f),
+                                1f to c.canvas.copy(alpha = 0.96f)
+                            )
+                        )
+                )
+                FilmlyFloatingDock(
+                    selectedTab = shell.selectedDockTab,
+                    onSelectTab = { state.shellSelectDockTab(it) }
+                )
+            }
         }
     }
 }
@@ -337,7 +356,7 @@ private fun ShellToastHost(shell: ShellController, useSidebar: Boolean) {
                 FilmlyToast(
                     message = text,
                     modifier = Modifier
-                        .widthIn(max = 560.dp)
+                        .widthIn(max = if (useSidebar) 440.dp else 560.dp)
                         .semantics { testTag = "shell_toast" }
                         // 向下轻扫关闭（Flutter SnackBar 的默认关闭方向）。
                         .pointerInput(Unit) {

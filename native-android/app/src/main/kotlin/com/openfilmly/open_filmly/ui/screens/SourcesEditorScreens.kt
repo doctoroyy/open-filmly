@@ -110,25 +110,8 @@ fun AddResourceSourceScreen(state: AppState, ui: AppUiSnapshot) {
 
             Spacer(Modifier.height(18.dp))
 
-            // 分组 1：网盘与 WebDAV
-            FilmlySection(title = "网盘与云存储") {
-                val upcomingDrives = listOf(
-                    "阿里云盘" to "挂载个人云盘与资源库",
-                    "115 网盘" to "支持大文件原画直连",
-                    "百度网盘" to "同步云端影音目录",
-                    "夸克网盘" to "高速影视库在线访问"
-                )
-                upcomingDrives.forEach { (name, desc) ->
-                    FilmlyListTile(
-                        icon = Icons.Rounded.CloudQueue,
-                        title = name,
-                        subtitle = desc,
-                        showChevron = false,
-                        trailing = { SourcesBadgeNote("即将支持") },
-                        onClick = { state.sourcesShowToast("${name}即将支持") }
-                    )
-                    FilmlySectionDivider()
-                }
+            // 分组 1：WebDAV
+            FilmlySection(title = "WebDAV") {
                 FilmlyListTile(
                     icon = Icons.Rounded.CloudQueue,
                     title = "WebDAV",

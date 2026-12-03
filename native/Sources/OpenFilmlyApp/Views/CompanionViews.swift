@@ -22,6 +22,7 @@ public struct CompanionSheetView: View {
     @State private var errorMessage: String?
     @State private var errorKind: LlmErrorKind?
     @State private var lastQuestion = ""
+    @State private var pendingConsentQuestion: String?
     @FocusState private var inputFocused: Bool
 
     private static let starters = ["他是谁？", "前面发生了什么？", "这里为什么这样说？"]
@@ -72,6 +73,18 @@ public struct CompanionSheetView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .onAppear { inputFocused = true }
+        .overlay {
+            if let pendingQuestion = pendingConsentQuestion {
+                AiPrivacyConsentModal(
+                    providerName: AiPrivacyConsent.activeProviderDisplayName(appState: appState),
+                    onDecline: { pendingConsentQuestion = nil },
+                    onAccept: {
+                        pendingConsentQuestion = nil
+                        ask(pendingQuestion)
+                    }
+                )
+            }
+        }
     }
 
     // MARK: 已解锁内容
@@ -286,6 +299,10 @@ public struct CompanionSheetView: View {
     private func ask(_ override: String?) {
         let text = (override ?? question).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !loading else { return }
+        if AiPrivacyConsent.needsCloudConsent(appState: appState) {
+            pendingConsentQuestion = text
+            return
+        }
         if let override { question = override }
         lastQuestion = text
         loading = true

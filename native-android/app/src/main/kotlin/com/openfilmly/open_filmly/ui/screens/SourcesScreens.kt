@@ -223,21 +223,7 @@ fun SourcesScreen(state: AppState, ui: AppUiSnapshot) {
                 )
             }
 
-            Spacer(Modifier.height(20.dp))
-
-            // 分组 2：快速添加
-            FilmlySection(title = "快速添加") {
-                FilmlyListTile(
-                    icon = Icons.Rounded.AddCircleOutline,
-                    title = "添加资源来源",
-                    subtitle = "接入 WebDAV、SMB / NAS、Emby 与 Jellyfin",
-                    emphasized = true,
-                    tag = "sources_quick_add_tile",
-                    onClick = { state.shell.push(AppDestination.AddResourceSource) }
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
 
             // 分组 3：WebDAV
             FilmlySection(title = "WebDAV") {

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openfilmly.core.media.MediaDetailLibrary
+import com.openfilmly.core.media.TitleCleanup
 import com.openfilmly.core.media.TmdbCastMember
 import com.openfilmly.core.media.TmdbCreditsErrorKind
 import com.openfilmly.core.models.Media
@@ -223,6 +224,42 @@ internal fun MediaDetailCoverWithIntro(
 ) {
     val c = FilmlyTheme.colors
     val effectiveTopInset = if (isMobile) topInset else 0.dp
+    val hasArtwork = remember(backdrop, poster, imageBaseUrl) {
+        hasRenderableCoverArtwork(backdrop, poster, imageBaseUrl)
+    }
+    val hPad = if (isMobile) 16.dp else 36.dp
+
+    if (!hasArtwork) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(effectiveTopInset + (if (isMobile) 128.dp else 96.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                c.surface2.copy(alpha = 0.65f),
+                                c.canvas.copy(alpha = 0f)
+                            )
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = hPad,
+                        top = if (isMobile) effectiveTopInset + 56.dp else 18.dp,
+                        end = hPad,
+                        bottom = 4.dp
+                    )
+            ) {
+                intro()
+            }
+        }
+        return
+    }
+
     val coverHeight = if (isMobile) {
         (windowWidth / 1.38f + effectiveTopInset).coerceIn(248.dp, 340.dp)
     } else {
@@ -233,7 +270,6 @@ internal fun MediaDetailCoverWithIntro(
     } else {
         (coverHeight * 0.28f).coerceIn(72.dp, 130.dp)
     }
-    val hPad = if (isMobile) 16.dp else 36.dp
     val blendStart = coverHeight * (if (isMobile) 0.34f else 0.42f)
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -284,6 +320,18 @@ internal fun MediaDetailCoverWithIntro(
         ) {
             intro()
         }
+    }
+}
+
+private fun hasRenderableCoverArtwork(backdrop: String?, poster: String?, imageBaseUrl: String): Boolean {
+    if (MediaDetailLibrary.coverImageCandidates(backdrop, poster, imageBaseUrl).isNotEmpty()) {
+        return true
+    }
+    return listOf(backdrop, poster).any { raw ->
+        val path = raw?.trim().orEmpty()
+        path.isNotEmpty() &&
+            !path.startsWith("demo://") &&
+            LibraryArtworkSource.resolve(path) is LibraryArtworkSource.LocalFile
     }
 }
 
@@ -372,7 +420,7 @@ internal fun MediaDetailIntro(
     if (isMobile) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = media.title,
+                text = TitleCleanup.cleanDisplayTitle(media.title),
                 color = c.textPrimary,
                 style = titleStyle,
                 maxLines = 2,
@@ -493,7 +541,7 @@ internal fun MediaDetailIntro(
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = media.title,
+                text = TitleCleanup.cleanDisplayTitle(media.title),
                 color = c.textPrimary,
                 style = titleStyle,
                 maxLines = 2,

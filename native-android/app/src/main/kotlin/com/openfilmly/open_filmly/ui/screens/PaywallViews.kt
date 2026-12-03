@@ -39,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +61,7 @@ import com.openfilmly.open_filmly.ui.design.FilmlyLoadingIndicator
 import com.openfilmly.open_filmly.ui.design.FilmlySectionDivider
 import com.openfilmly.open_filmly.ui.design.FilmlySwitchTile
 import com.openfilmly.open_filmly.ui.design.FilmlyTheme
+import com.openfilmly.open_filmly.ui.design.filmlyClickable
 import com.openfilmly.open_filmly.ui.design.filmlyBouncingOverscroll
 import com.openfilmly.open_filmly.ui.design.filmlyInsetDecoration
 import com.openfilmly.open_filmly.ui.design.filmlyShadow
@@ -523,6 +526,7 @@ private fun AiProPaywallCard(
 
         Spacer(Modifier.height(4.dp))
 
+        val uriHandler = LocalUriHandler.current
         Text(
             text = "自带 API Key 直连模型服务商，Filmly 不收集你的聊天或媒体库数据",
             color = c.textMuted,
@@ -530,7 +534,38 @@ private fun AiProPaywallCard(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PaywallLegalLink("隐私政策") {
+                runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/privacy") }
+            }
+            Text(" · ", color = c.textMuted, style = filmlyTextStyle(11.5))
+            PaywallLegalLink("使用条款 (EULA)") {
+                runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/terms") }
+            }
+            Text(" · ", color = c.textMuted, style = filmlyTextStyle(11.5))
+            PaywallLegalLink("技术支持") {
+                runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/support") }
+            }
+        }
     }
+}
+
+@Composable
+private fun PaywallLegalLink(label: String, onClick: () -> Unit) {
+    val c = FilmlyTheme.colors
+    Text(
+        text = label,
+        color = c.accent,
+        style = filmlyTextStyle(11.5, FontWeight.Medium),
+        modifier = Modifier
+            .filmlyClickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+    )
 }
 
 @Composable

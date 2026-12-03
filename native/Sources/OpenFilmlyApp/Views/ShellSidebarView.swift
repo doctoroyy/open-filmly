@@ -304,7 +304,7 @@ private struct ShellSidebarItem: View {
     }
 }
 
-/// 侧边栏底部 28×28 纯图标圆形按钮（带 tooltip）。
+/// 侧边栏底部快捷图标按钮（带悬停态与 tooltip）。
 private struct ShellSidebarIconButton: View {
     @Environment(\.filmlyTokens) private var t
 
@@ -312,6 +312,8 @@ private struct ShellSidebarIconButton: View {
     let selected: Bool
     let tooltip: String
     let onTap: () -> Void
+
+    @State private var hovered = false
 
     var body: some View {
         Button(action: onTap) {
@@ -321,12 +323,15 @@ private struct ShellSidebarIconButton: View {
                 case .glyph(let glyph): FilmlyGlyphIcon(glyph, size: 16)
                 }
             }
-            .foregroundStyle(selected ? t.accent : t.textSecondary)
-            .frame(width: 28, height: 28)
-                .background(Circle().fill(selected ? t.accentSoft : Color.clear))
-                .contentShape(Circle())
+            .foregroundStyle(selected ? t.accent : (hovered ? t.textPrimary : t.textSecondary))
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(selected ? t.accentSoft : (hovered ? t.surface2 : Color.clear)))
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.14), value: hovered)
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .shellPointingHandCursor()
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .accessibilityAddTraits(selected ? .isSelected : [])

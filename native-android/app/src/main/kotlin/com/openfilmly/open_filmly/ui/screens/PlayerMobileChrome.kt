@@ -55,8 +55,8 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.PauseCircleFilled
-import androidx.compose.material.icons.rounded.PlayCircleFilled
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.openfilmly.core.media.TitleCleanup
 import com.openfilmly.core.models.Episode
 import com.openfilmly.core.playback.PlaybackEngineKind
 import com.openfilmly.core.playback.PlayerFormatting
@@ -547,13 +548,15 @@ private fun PlayerMobileTopBar(model: PlayerSessionModel) {
         PlayerBarIconButton(
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = "返回",
-            iconSize = 20.dp,
+            iconSize = 18.dp,
+            touchSize = 44.dp,
+            pillSize = 38.dp,
             tag = "player_close_btn",
             onClick = { model.handleBack() }
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
-            text = model.title,
+            text = TitleCleanup.cleanDisplayTitle(model.title),
             color = Color.White,
             style = filmlyTextStyle(16.5, FontWeight.SemiBold, letterSpacing = -0.2),
             maxLines = 1,
@@ -637,10 +640,11 @@ private fun PlayerMobileBottomBar(model: PlayerSessionModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             PlayerBarIconButton(
-                icon = if (model.playing) Icons.Rounded.PauseCircleFilled else Icons.Rounded.PlayCircleFilled,
+                icon = if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (model.playing) "暂停" else "播放",
-                iconSize = 38.dp,
-                touchSize = 42.dp,
+                iconSize = 22.dp,
+                touchSize = 46.dp,
+                pillSize = 42.dp,
                 tag = "player_play_pause_button",
                 onClick = { model.togglePlay() }
             )
@@ -739,6 +743,7 @@ private fun PlayerBarIconButton(
     contentDescription: String,
     iconSize: Dp,
     touchSize: Dp = 44.dp,
+    pillSize: Dp? = null,
     tint: Color = Color.White,
     tag: String? = null,
     onClick: () -> Unit
@@ -755,12 +760,30 @@ private fun PlayerBarIconButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(iconSize)
-        )
+        if (pillSize != null) {
+            Box(
+                modifier = Modifier
+                    .size(pillSize)
+                    .clip(CircleShape)
+                    .background(PlayerPalette.pill)
+                    .border(0.7.dp, PlayerPalette.pillBorder, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
@@ -1048,7 +1071,7 @@ private fun PlayerMobileSubtitleDrawerContent(
                 }
                 items(externals, key = { "ext_${it.uri}" }) { sub ->
                     PlayerMobileOptionTile(
-                        label = sub.title,
+                        label = cleanSubtitleDisplayTitle(sub.title),
                         selected = model.selectedExternalSubtitleUri == sub.uri,
                         onClick = {
                             model.selectExternalSubtitle(sub)

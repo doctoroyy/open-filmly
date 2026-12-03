@@ -145,4 +145,17 @@ object TitleCleanup {
             .trim(' ', '-', '_')
         return if (cleaned.isNotBlank()) cleaned else folderName.trim()
     }
+
+    private val dirtyTitleDetectorRegex = Regex(
+        """(?i)\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|bdrip|remux|web-?dl|webrip|hdtv|dvdrip|x264|x265|h264|h265|hevc|av1|aac|ac3|eac3|dts-?hd|truehd|atmos|flac|10bit|8bit|hdr10\+?)\b"""
+    )
+
+    /** 仅当片名中带有明显压制/分辨率发布噪音时提炼干净片名，否则原样返回。 */
+    fun cleanDisplayTitle(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (!dirtyTitleDetectorRegex.containsMatchIn(trimmed)) return trimmed
+        val parsed = parse(trimmed).title.trim()
+        return if (parsed.isNotEmpty()) parsed else trimmed
+    }
 }

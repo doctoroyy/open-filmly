@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -239,30 +241,47 @@ fun FilmlyToast(
     modifier: Modifier = Modifier
 ) {
     val c = FilmlyTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
+    val dotColor = remember(message, c) {
+        val lower = message.lowercase()
+        when {
+            lower.contains("失败") || lower.contains("错误") || lower.contains("异常") ||
+                lower.contains("无法") || lower.contains("未配置") -> c.danger
+            lower.contains("已") || lower.contains("成功") || lower.contains("完成") ||
+                lower.contains("恢复") || lower.contains("解锁") -> c.success
+            else -> c.accent
+        }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .filmlyShadow(
                 listOf(
                     FilmlyShadow(
-                        Color.Black.copy(alpha = if (c.isDark) 0.40f else 0.22f),
+                        Color.Black.copy(alpha = if (c.isDark) 0.44f else 0.16f),
                         blurRadius = 20.dp,
-                        offsetY = 5.dp
+                        offsetY = 6.dp
                     )
                 ),
                 shape
             )
-            .background(c.textPrimary, shape)
-            .defaultMinSize(minHeight = 48.dp)
-            .padding(PaddingValues(horizontal = 16.dp, vertical = 12.dp)),
+            .background(if (c.isDark) c.surface2.copy(alpha = 0.94f) else c.surface1.copy(alpha = 0.96f), shape)
+            .border(0.8.dp, c.borderStrong, shape)
+            .defaultMinSize(minHeight = 44.dp)
+            .padding(PaddingValues(horizontal = 16.dp, vertical = 11.dp)),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(dotColor, CircleShape)
+        )
+        Spacer(Modifier.width(10.dp))
         Text(
             text = message,
-            color = c.surface1,
-            style = filmlyTextStyle(13),
-            maxLines = 4,
+            color = c.textPrimary,
+            style = filmlyTextStyle(13, FontWeight.Medium),
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )

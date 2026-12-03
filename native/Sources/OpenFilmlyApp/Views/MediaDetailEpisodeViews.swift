@@ -176,10 +176,10 @@ struct MediaDetailEpisodeCard: View {
                         .foregroundStyle(Color.white)
                         .frame(width: 28, height: 28)
                         .background(Circle().fill(Color.black.opacity(0.54)))
-                        .contentShape(Circle())
+                        .frame(width: isMobile ? 44 : 34, height: isMobile ? 44 : 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(7)
                 .accessibilityLabel("本集详情")
                 .accessibilityIdentifier("episode_info_\(episode.id)")
             }
@@ -258,10 +258,8 @@ struct MediaDetailEpisodeCard: View {
     private var stillPlaceholder: some View {
         ZStack {
             LinearGradient(colors: [t.surface2, t.surface3], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Text(episodeCode)
-                .font(.system(size: 24, weight: .bold))
-                .tracking(1.5)
-                .foregroundStyle(t.textMuted)
+            MediaDetailIcon(systemName: "film", size: 28, weight: .regular, scale: 0.78)
+                .foregroundStyle(t.textMuted.opacity(0.45))
         }
     }
 }

@@ -69,28 +69,34 @@ public struct LocalFoldersView: View {
                 lines: nil
             )
             Spacer().frame(height: 24)
-            SourcesFlowLayout(spacing: 12, runSpacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 SourcesButton(
                     isMobilePlatform ? "导入视频" : "添加文件夹",
                     icon: isMobilePlatform ? SourcesIcon.videoFile : "folder.fill.badge.plus",
                     variant: .accent,
+                    expanded: isMobilePlatform,
                     action: { addFolder() }
                 )
                 .accessibilityIdentifier("local_folders_add_button")
-                SourcesButton(
-                    scanning ? "扫描中…" : "扫描全部",
-                    icon: "arrow.clockwise",
-                    loading: scanning,
-                    action: scanning || folders.isEmpty ? nil : { Task { await scanAll() } }
-                )
-                .accessibilityIdentifier("local_folders_scan_button")
-                SourcesButton(
-                    enriching ? "抓取中…" : "重新匹配元数据",
-                    icon: "sparkles",
-                    loading: enriching,
-                    action: enriching ? nil : { Task { await refreshMetadata(forceAll: true) } }
-                )
-                .accessibilityIdentifier("local_folders_refresh_metadata_button")
+
+                HStack(spacing: 10) {
+                    SourcesButton(
+                        scanning ? "扫描中…" : "扫描全部",
+                        icon: "arrow.clockwise",
+                        loading: scanning,
+                        expanded: true,
+                        action: scanning || folders.isEmpty ? nil : { Task { await scanAll() } }
+                    )
+                    .accessibilityIdentifier("local_folders_scan_button")
+                    SourcesButton(
+                        enriching ? "抓取中…" : "重新匹配元数据",
+                        icon: "sparkles",
+                        loading: enriching,
+                        expanded: true,
+                        action: enriching ? nil : { Task { await refreshMetadata(forceAll: true) } }
+                    )
+                    .accessibilityIdentifier("local_folders_refresh_metadata_button")
+                }
             }
             Spacer().frame(height: 24)
             if folders.isEmpty {

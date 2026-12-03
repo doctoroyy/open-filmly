@@ -345,6 +345,7 @@ public struct FilmlySpinner: View {
     private let color: Color?
 
     @Environment(\.filmlyTokens) private var t
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var spinning = false
 
     public init(size: CGFloat = 24, lineWidth: CGFloat = 2.5, color: Color? = nil) {
@@ -356,11 +357,17 @@ public struct FilmlySpinner: View {
     public var body: some View {
         Circle()
             .trim(from: 0.06, to: 0.78)
-            .stroke(color ?? t.accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+            .stroke(color ?? t.accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             .padding(lineWidth / 2)
             .frame(width: size, height: size)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .animation(.linear(duration: 0.85).repeatForever(autoreverses: false), value: spinning)
+            .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
+            .opacity(reduceMotion ? (spinning ? 0.55 : 1.0) : 1.0)
+            .animation(
+                reduceMotion
+                    ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
+                    : .linear(duration: 0.85).repeatForever(autoreverses: false),
+                value: spinning
+            )
             .onAppear { spinning = true }
             .accessibilityLabel("加载中")
     }
@@ -803,8 +810,7 @@ public struct FilmlyErrorState: View {
 
 // MARK: - Snackbar
 
-/// 全局 Snackbar（对应 Flutter `ScaffoldMessenger.showSnackBar`）：
-/// Material 3 反色表面（底 = onSurface，字 = surface）、13pt 正文，4 秒后自动消失。
+/// 全局磨砂浮动通知胶囊：双主题自适应，匹配影院暗夜与暖纸浅色质感。
 public struct FilmlyToast: View {
     @Environment(\.filmlyTokens) private var t
 
@@ -816,33 +822,56 @@ public struct FilmlyToast: View {
         self.onDismiss = onDismiss
     }
 
+    private var tone: (icon: String, color: Color) {
+        let lower = message.lowercased()
+        if lower.contains("失败") || lower.contains("错误") || lower.contains("异常") || lower.contains("无法") || lower.contains("未配置") {
+            return ("exclamationmark.circle.fill", t.danger)
+        }
+        if lower.contains("已") || lower.contains("成功") || lower.contains("完成") || lower.contains("恢复") || lower.contains("解锁") {
+            return ("checkmark.circle.fill", t.success)
+        }
+        return ("info.circle.fill", t.accent)
+    }
+
     public var body: some View {
-        HStack(spacing: 12) {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let currentTone = tone
+        HStack(spacing: 10) {
+            Image(systemName: currentTone.icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(currentTone.color)
+                .accessibilityHidden(true)
+
             Text(message)
-                .filmlyText(size: 13)
-                .foregroundStyle(t.surface1)
-                .lineLimit(4)
+                .filmlyText(size: 13, weight: .medium)
+                .foregroundStyle(t.textPrimary)
+                .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
             if let onDismiss {
                 Button(action: onDismiss) {
-                    FilmlyIcon("xmark", size: 16, weight: .semibold)
-                        .foregroundStyle(t.surface1.opacity(0.72))
-                        .frame(width: 28, height: 28)
+                    FilmlyIcon("xmark", size: 13, weight: .semibold)
+                        .foregroundStyle(t.textMuted)
+                        .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭提示")
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, onDismiss == nil ? 16 : 8)
-        .padding(.vertical, 12)
-        .frame(minHeight: 48)
+        .padding(.leading, 14)
+        .padding(.trailing, onDismiss == nil ? 14 : 6)
+        .padding(.vertical, 9)
+        .frame(minHeight: 44)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(t.textPrimary)
-                .shadow(color: Color.black.opacity(t.isDark ? 0.40 : 0.22), radius: 10, x: 0, y: 5)
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(t.isDark ? t.surface2.opacity(0.88) : t.surface1.opacity(0.94))
+            }
+            .shadow(color: t.floatingShadowColor, radius: 14, x: 0, y: 6)
         )
+        .overlay(shape.strokeBorder(t.borderStrong, lineWidth: 0.8))
+        .clipShape(shape)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isStaticText)
     }

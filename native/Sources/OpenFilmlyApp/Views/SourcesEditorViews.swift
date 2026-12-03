@@ -90,10 +90,6 @@ public struct AddResourceSourceView: View {
         ),
     ]
 
-    private static let cloudOptions: [Option] = ["阿里云盘", "百度网盘", "115 网盘", "123 云盘", "天翼云盘"].map { name in
-        Option(id: "source_card_cloud_\(name)", icon: "cloud.fill", title: name, badge: "即将支持", enabled: false)
-    }
-
     public var body: some View {
         let isMobile = !appState.usesSidebarLayout
         let hPad = SourcesMetrics.pageHorizontalPadding(isMobile)
@@ -108,8 +104,6 @@ public struct AddResourceSourceView: View {
                 section("网络存储", Self.networkOptions)
                 Spacer().frame(height: 22)
                 section("媒体服务器", Self.serverOptions)
-                Spacer().frame(height: 22)
-                section("云盘（即将支持）", Self.cloudOptions)
             }
             // 内边距算在 760 的最大宽度以内（Flutter：`ConstrainedBox` 包着带 padding 的 `ListView`）。
             .padding(EdgeInsets(top: isMobile ? 14 : 28, leading: hPad, bottom: 40, trailing: hPad))

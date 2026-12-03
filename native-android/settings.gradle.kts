@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "OpenFilmlyAndroid"
-include(":core", ":app")
+include(":core", ":app", ":desktop")

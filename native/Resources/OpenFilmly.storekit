@@ -1,16 +1,16 @@
 {
   "appPolicies" : {
-    "eula" : "",
+    "eula" : "https://filmly.doctoroyy.net/terms",
     "policies" : [
       {
         "locale" : "en_US",
         "policyText" : "",
-        "policyURL" : ""
+        "policyURL" : "https://filmly.doctoroyy.net/privacy"
       },
       {
         "locale" : "zh_CN",
         "policyText" : "",
-        "policyURL" : ""
+        "policyURL" : "https://filmly.doctoroyy.net/privacy"
       }
     ]
   },

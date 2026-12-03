@@ -18,6 +18,8 @@
 	<string>2.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>5</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -25,6 +27,12 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_smb._tcp</string>
+		<string>_http._tcp</string>
+		<string>_webdav._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Open Filmly 需要访问本地网络以发现并流式播放 SMB/NAS、WebDAV 和 Emby/Jellyfin 影音资源。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

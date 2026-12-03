@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Star
@@ -315,7 +316,7 @@ private fun MediaDetailEpisodeCard(
                     .border(FilmlyColors.borderWidth, c.borderSubtle, shape)
             ) {
                 if (isLoading) {
-                    MediaDetailEpisodeStillPlaceholder(episodeCode)
+                    MediaDetailEpisodeStillPlaceholder()
                 } else {
                     val candidates = remember(details?.stillUrl, show.backdropPath, show.detailsJson, show.posterPath, imageBaseUrl) {
                         MediaDetailLibrary.episodeStillCandidates(
@@ -330,7 +331,7 @@ private fun MediaDetailEpisodeCard(
                         decodeWidthPx = LibraryArtworkSource.BACKDROP_THUMB_DECODE_WIDTH,
                         localFallbackPath = show.posterPath,
                         modifier = Modifier.fillMaxSize(),
-                        fallback = { MediaDetailEpisodeStillPlaceholder(episodeCode) }
+                        fallback = { MediaDetailEpisodeStillPlaceholder() }
                     )
                 }
 
@@ -404,27 +405,32 @@ private fun MediaDetailEpisodeCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(7.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.54f))
+                    .size(if (isMobile) 44.dp else 36.dp)
                     .filmlyTag("episode_info_${episode.id}")
                     .filmlyClickable(role = Role.Button, onClickLabel = "本集详情", onClick = onShowDetails),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = "本集详情",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.54f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "本集详情",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MediaDetailEpisodeStillPlaceholder(episodeCode: String) {
+private fun MediaDetailEpisodeStillPlaceholder() {
     val c = FilmlyTheme.colors
     Box(
         modifier = Modifier
@@ -438,10 +444,11 @@ private fun MediaDetailEpisodeStillPlaceholder(episodeCode: String) {
             ),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = episodeCode,
-            color = c.textMuted,
-            style = filmlyTextStyle(24, FontWeight.Bold, letterSpacing = 1.5)
+        Icon(
+            imageVector = Icons.Rounded.Movie,
+            contentDescription = null,
+            tint = c.textMuted.copy(alpha = 0.52f),
+            modifier = Modifier.size(24.dp)
         )
     }
 }

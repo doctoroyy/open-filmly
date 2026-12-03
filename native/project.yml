@@ -15,7 +15,8 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "5"
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: "JM3HNWA799"
+    CODE_SIGN_STYLE: Automatic
     ENABLE_BITCODE: NO
     OTHER_LDFLAGS: "$(inherited) -lc++"
 
@@ -27,6 +28,7 @@ targets:
     sources:
       - path: Sources/OpenFilmlyApp
       - path: Resources/iOSAssets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
       # 字幕用的静态 CJK 字体（与 Flutter 版同一份）：MobileVLCKit 的 FreeType 读不了系统 PingFang，中文字幕会变成方块。
       - path: ../assets/fonts/NotoSansSC-Regular.otf
         buildPhase: resources
@@ -53,6 +55,7 @@ targets:
     sources:
       - path: Sources/OpenFilmlyApp
       - path: Resources/macOSAssets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
     settings:
       base:
         PRODUCT_NAME: Open Filmly

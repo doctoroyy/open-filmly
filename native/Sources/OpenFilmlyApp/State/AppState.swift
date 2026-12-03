@@ -146,6 +146,8 @@ public final class AppState {
     public var showGlobalSearch: Bool = false
     /// AI Pro 付费墙弹层。
     public var showAiProPaywall: Bool = false
+    /// 从空库引导页一键跳转设置页并自动唤起旧版数据库导入选择器。
+    public var pendingOpenDatabaseImport: Bool = false
     /// 付费墙关闭后，若已解锁则继续执行的动作。
     public var shellPendingProAction: (@MainActor () -> Void)?
     /// Snackbar 序号：同一文案重复出现时也能重新计时。
@@ -185,8 +187,11 @@ public final class AppState {
     private let useInMemoryDatabase: Bool
 
     public init(entitlementStore: ProEntitlementStore? = nil, inMemory: Bool? = nil) {
-        let args = ProcessInfo.processInfo.arguments
-        let uiTesting = args.contains("--ui-testing")
+        #if DEBUG
+        let uiTesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        #else
+        let uiTesting = false
+        #endif
         self.isUITesting = uiTesting
         self.useInMemoryDatabase = inMemory ?? uiTesting
         self.entitlementStore = entitlementStore ?? ProEntitlementStore(
@@ -214,12 +219,20 @@ public final class AppState {
             let intelDb: IntelligenceStore
             var migrationBanner: String?
             var uiTestStoreAlreadySeeded = false
-            if isUITesting, let storeDir = Self.uiTestingStoreDirectory() {
+            let uiTestStoreDir: URL?
+            #if DEBUG
+            uiTestStoreDir = isUITesting ? Self.uiTestingStoreDirectory() : nil
+            #else
+            uiTestStoreDir = nil
+            #endif
+            if let storeDir = uiTestStoreDir {
+                #if DEBUG
                 // UI 测试专用的落盘库（`--ui-testing-store <名称>`）：放在临时目录里，用来验证
                 // “重启后设置仍保持”这类场景；与用户真实数据目录完全隔离。
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-reset-store") {
                     try? FileManager.default.removeItem(at: storeDir)
                 }
+                #endif
                 try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
                 appDb = try await AppDatabase.open(path: storeDir.appendingPathComponent("open_filmly.db").path)
                 intelDb = try await IntelligenceStore.open(path: storeDir.appendingPathComponent("intelligence.db").path)
@@ -278,12 +291,16 @@ public final class AppState {
             if let migrationBanner {
                 statusBanner = migrationBanner
             }
-            self.entitlementStore.startObservingTransactions()
-            await self.entitlementStore.refresh()
+            if !isUITesting {
+                self.entitlementStore.startObservingTransactions()
+                await self.entitlementStore.refresh()
+            }
 
+            #if DEBUG
             if isUITesting && ProcessInfo.processInfo.arguments.contains("--theme-light") {
                 await setTheme(.light)
             }
+            #endif
             isReady = true
             applyDebugLaunchRouteIfNeeded()
         } catch {
@@ -870,6 +887,7 @@ public final class AppState {
         }
     }
 
+    #if DEBUG
     /// `--ui-testing-store <名称>` 指定的 UI 测试落盘库目录（仅字母数字与 `-_`，位于系统临时目录）。
     private static func uiTestingStoreDirectory() -> URL? {
         let args = ProcessInfo.processInfo.arguments
@@ -879,6 +897,7 @@ public final class AppState {
         return FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenFilmlyUITestStore-\(name)", isDirectory: true)
     }
+    #endif
 
     private static func applicationSupportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

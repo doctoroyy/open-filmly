@@ -42,10 +42,14 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -66,6 +70,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -308,6 +313,9 @@ fun MeHubScreen(
                 )
             }
         )
+
+        Spacer(Modifier.height(22.dp))
+        AboutAndLegalSection(useConfigCard = false)
     }
 }
 
@@ -850,6 +858,9 @@ fun ConfigScreen(
                         Spacer(Modifier.height(24.dp))
                         DeveloperPurchaseDebugSection(state = state, ui = ui)
                     }
+
+                    Spacer(Modifier.height(24.dp))
+                    AboutAndLegalSection(useConfigCard = true)
                 }
             }
         }
@@ -1066,6 +1077,169 @@ private fun ConfigImportConfirmDialog(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         tag = "config_import_confirm_button",
                         onClick = onConfirm
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutAndLegalSection(useConfigCard: Boolean) {
+    val c = FilmlyTheme.colors
+    val uriHandler = LocalUriHandler.current
+    var showLicenses by remember { mutableStateOf(false) }
+
+    FilmlySectionHeader(title = "关于与法律")
+    val rows = listOf<@Composable () -> Unit>(
+        {
+            FilmlyListTile(
+                icon = Icons.Rounded.Policy,
+                title = "隐私政策",
+                subtitle = "filmly.doctoroyy.net/privacy",
+                tag = "legal_privacy_row",
+                onClick = { runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/privacy") } }
+            )
+        },
+        {
+            FilmlyListTile(
+                icon = Icons.Rounded.Gavel,
+                title = "使用条款 (EULA)",
+                subtitle = "filmly.doctoroyy.net/terms",
+                tag = "legal_terms_row",
+                onClick = { runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/terms") } }
+            )
+        },
+        {
+            FilmlyListTile(
+                icon = Icons.Rounded.SupportAgent,
+                title = "技术支持与联系",
+                subtitle = "filmly.doctoroyy.net/support",
+                tag = "legal_support_row",
+                onClick = { runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/support") } }
+            )
+        },
+        {
+            FilmlyListTile(
+                icon = Icons.Rounded.Code,
+                title = "开源许可声明",
+                subtitle = "LibVLC (LGPLv2.1+)、Media3、Compose、SQLite",
+                tag = "legal_licenses_row",
+                onClick = { showLicenses = true }
+            )
+        }
+    )
+
+    if (useConfigCard) {
+        FilmlyCard(
+            radius = 18.dp,
+            padding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            rows.forEachIndexed { index, row ->
+                row()
+                if (index < rows.lastIndex) FilmlySectionDivider()
+            }
+        }
+    } else {
+        FilmlySection(children = rows)
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Text(
+        text = "Open Filmly v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+        color = c.textMuted,
+        style = filmlyTextStyle(11.5),
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+
+    if (showLicenses) {
+        OpenSourceLicensesDialog(onDismiss = { showLicenses = false })
+    }
+}
+
+@Composable
+private fun OpenSourceLicensesDialog(onDismiss: () -> Unit) {
+    val c = FilmlyTheme.colors
+    val uriHandler = LocalUriHandler.current
+    val shape = RoundedCornerShape(20.dp)
+    val items = listOf(
+        "LibVLC / libvlccore (LGPLv2.1+)" to "动态链接多媒体播放引擎，完整源码获取与说明见官网。",
+        "AndroidX Media3 / ExoPlayer (Apache-2.0)" to "Android 硬件解码与自适应流媒体内核。",
+        "Jetpack Compose / Kotlin Coroutines (Apache-2.0)" to "声明式界面与异步运行时框架。",
+        "SQLite & kotlinx.serialization (Public Domain / Apache-2.0)" to "本地媒体库持久化与结构化配置解析。"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 500.dp)
+                    .fillMaxWidth()
+                    .filmlyShadow(c.floatingShadow, shape)
+                    .clip(shape)
+                    .background(c.surface1, shape)
+                    .border(FilmlyColors.borderWidth, c.borderStrong, shape)
+                    .pointerInput(Unit) { detectTapGestures { /* 拦截穿透 */ } }
+                    .padding(22.dp)
+            ) {
+                Text(
+                    text = "开源组件与许可声明",
+                    color = c.textPrimary,
+                    style = filmlyTextStyle(18, FontWeight.Bold)
+                )
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items.forEach { (name, desc) ->
+                        Column {
+                            Text(
+                                text = name,
+                                color = c.textPrimary,
+                                style = filmlyTextStyle(13.5, FontWeight.SemiBold)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = desc,
+                                color = c.textSecondary,
+                                style = filmlyTextStyle(12, lineHeight = 1.4)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    FilmlyButton(
+                        text = "完整声明网页",
+                        variant = FilmlyButtonVariant.GHOST,
+                        height = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        onClick = {
+                            runCatching { uriHandler.openUri("https://filmly.doctoroyy.net/licenses") }
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilmlyButton(
+                        text = "关闭",
+                        variant = FilmlyButtonVariant.PRIMARY,
+                        height = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        onClick = onDismiss
                     )
                 }
             }

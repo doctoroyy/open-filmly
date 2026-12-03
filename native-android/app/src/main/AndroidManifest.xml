@@ -11,7 +11,10 @@
     <!-- enableOnBackInvokedCallback：启用 Android 13+ 的预测性返回手势（壳层用 PredictiveBackHandler 驱动转场）。 -->
     <application
         android:allowBackup="true"
+        android:backupInForeground="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"

@@ -86,6 +86,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -151,6 +152,7 @@ fun AgentChatScreen(
     ui: AppUiSnapshot
 ) {
     val c = FilmlyTheme.colors
+    val context = LocalContext.current
     val session = state.agentSession
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
@@ -171,6 +173,7 @@ fun AgentChatScreen(
     var renameTarget by remember { mutableStateOf<AgentConversation?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<AgentConversation?>(null) }
+    var pendingConsentPrompt by remember { mutableStateOf<String?>(null) }
 
     val hasApiKey = session.hasApiKey(ui)
     val modeLabel = session.modeLabel(ui)
@@ -200,6 +203,10 @@ fun AgentChatScreen(
     fun sendPrompt(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        if (AndroidAiPrivacyConsent.needsCloudConsent(context, state, ui)) {
+            pendingConsentPrompt = trimmed
+            return
+        }
         dismissedErrorKey = null
         scope.launch { session.sendMessage(trimmed) }
     }
@@ -606,6 +613,22 @@ fun AgentChatScreen(
                 }
             )
         }
+
+        if (pendingConsentPrompt != null) {
+            AndroidAiPrivacyConsentDialog(
+                providerName = AndroidAiPrivacyConsent.activeProviderName(ui),
+                onDecline = { pendingConsentPrompt = null },
+                onAccept = {
+                    val prompt = pendingConsentPrompt
+                    pendingConsentPrompt = null
+                    AndroidAiPrivacyConsent.markConsented(context)
+                    if (!prompt.isNullOrEmpty()) {
+                        dismissedErrorKey = null
+                        scope.launch { session.sendMessage(prompt) }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -625,14 +648,14 @@ private fun AgentTopBar(
     onNewConversation: () -> Unit
 ) {
     val c = FilmlyTheme.colors
-    val iconExtent = if (isMobile) 48.dp else 36.dp
+    val iconExtent = if (isMobile) 40.dp else 36.dp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (isMobile) 52.dp else 54.dp)
             .background(c.canvas)
-            .padding(horizontal = if (isMobile) 10.dp else 20.dp),
+            .padding(horizontal = if (isMobile) 8.dp else 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (!railVisible) {
@@ -682,7 +705,7 @@ private fun AgentTopBar(
 
         Row(
             modifier = Modifier
-                .widthIn(max = if (isMobile) 148.dp else 220.dp)
+                .widthIn(max = if (isMobile) 134.dp else 220.dp)
                 .filmlyTag("agent_provider_chip")
                 .clip(CircleShape)
                 .filmlyClickable(role = Role.Button, onClick = onOpenProviderSwitcher)

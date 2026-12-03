@@ -127,11 +127,11 @@ public struct FilmlyThemeTokens: Sendable {
         surface1: Color(argb: 0xFFFCF9F3),
         surface2: Color(argb: 0xFFEBE4D7),
         surface3: Color(argb: 0xFFE0D7C7),
-        dockBackground: Color(argb: 0xEB1A1714),
-        dockBorder: Color(argb: 0x26FFFFFF),
-        dockActiveFill: Color(argb: 0x30D47144),
-        dockActiveForeground: Color(argb: 0xFFF39C6B),
-        dockInactiveForeground: Color(argb: 0xFF9F978D),
+        dockBackground: Color(argb: 0xF0FCF9F3),
+        dockBorder: Color(argb: 0x221C1814),
+        dockActiveFill: Color(argb: 0x20C45B33),
+        dockActiveForeground: Color(argb: 0xFFC45B33),
+        dockInactiveForeground: Color(argb: 0xFF635B52),
         divider: Color(argb: 0x1A1C1814),
         borderSubtle: Color(argb: 0x161C1814),
         accent: Color(argb: 0xFFC45B33),
@@ -174,6 +174,11 @@ public struct FilmlyThemeTokens: Sendable {
     /// 浮层投影模糊半径（Flutter 深 28 / 浅 24）。
     public var floatingShadowRadius: CGFloat { isDark ? 14 : 12 }
     public var floatingShadowY: CGFloat { 10 }
+
+    /// 高强调描边（浮层胶囊、悬停卡片高光）。
+    public var borderStrong: Color {
+        isDark ? Color.white.opacity(0.18) : Color(argb: 0x281C_1814)
+    }
 }
 
 // MARK: - 语义装饰（对应 Flutter `cardDecoration` / `floatingDecoration` / `insetDecoration`）

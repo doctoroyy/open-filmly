@@ -12,6 +12,7 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
 
     func testAddSourcePageOptionsAndValidationAndSave() throws {
         launch(route: "tab:sources")
+        require("sources_add_button")
         shot("ios_dark_sources")
         XCTAssertEqual(elements(withIdentifierPrefix: "resource_source_").filter { !$0.identifier.hasSuffix("_more") }.count, 3)
 
@@ -22,10 +23,9 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         require("source_card_emby")
         require("source_card_jellyfin")
         shot("ios_dark_sources_add")
-        // 云盘项不可用。
+        // 遵守 App Store 2.1(a)：已移除未完成功能的“即将支持”云盘死选项。
         let cloud = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source_card_cloud_")).firstMatch
-        XCTAssertTrue(cloud.exists)
-        XCTAssertFalse(cloud.isEnabled, "云盘项应禁用")
+        XCTAssertFalse(cloud.exists, "未开放的云盘占位项不应出现在上架页面")
 
         // 本地目录入口。
         el("source_card_local_folder").tap()

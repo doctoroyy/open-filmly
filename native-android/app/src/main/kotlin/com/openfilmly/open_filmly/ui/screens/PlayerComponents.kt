@@ -65,11 +65,15 @@ import com.openfilmly.open_filmly.ui.design.filmlyTextStyle
  * 播放器专用配色常量（1:1 对齐 Flutter `player_page.dart` 与 Swift `PlayerPalette`）。
  */
 internal object PlayerPalette {
-    val accent = Color(0xFF2F6BFF)
-    val card = Color(0xFF14161F)
-    val drawer = Color(0xDC14161F)
-    val activeBlue = Color(0xFF93C5FD)
-    val hudBlue = Color(0xFF60A5FA)
+    val accent = Color(0xFFE89B3C)
+    val onAccent = Color(0xFF14110E)
+    val accentSoft = Color(0x28E89B3C)
+    val card = Color(0xFF111216)
+    val drawer = Color(0xE0101218)
+    val pill = Color(0x5212141A)
+    val pillBorder = Color(0x29FFFFFF)
+    val activeBlue = Color(0xFFF3BA6B)
+    val hudBlue = Color(0xFFE89B3C)
     val hudAmber = Color(0xFFFBBF24)
     val errorTint = Color(0xFFFCA5A5)
 
@@ -326,7 +330,7 @@ internal fun PlayerErrorOverlay(model: PlayerSessionModel) {
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = "重试播放", color = Color.White, style = filmlyTextStyle(14, FontWeight.Medium))
+                    Text(text = "重试播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold))
                 }
             }
         }
@@ -447,8 +451,16 @@ private fun PlayerAutoNextCard(
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "立即播放", color = Color.White, style = filmlyTextStyle(14, FontWeight.Medium))
+                Text(text = "立即播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold))
             }
         }
     }
+}
+
+/** 净化外挂字幕显示名，去除扩展名与多余字幕组括号。 */
+internal fun cleanSubtitleDisplayTitle(raw: String): String {
+    var name = raw.trim()
+    name = name.replace(Regex("""\.(srt|ass|ssa|vtt|sub|smi|idx|lrc)$""", RegexOption.IGNORE_CASE), "")
+    name = name.replace(Regex("""\[[^\]]*字幕组[^\]]*\]|【[^】]*字幕[^】]*】"""), "").trim()
+    return name.ifEmpty { raw.trim() }
 }

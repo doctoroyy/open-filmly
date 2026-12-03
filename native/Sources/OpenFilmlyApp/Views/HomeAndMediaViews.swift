@@ -179,6 +179,25 @@ public struct HomeView: View {
                 appState.shellGo(.sources)
             }
             .padding(.top, 24)
+
+            #if os(macOS)
+            if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil && !appState.isUITesting {
+                FilmlyButton(
+                    "从旧版恢复 .sqlite / .db 片库",
+                    systemImage: "arrow.down.to.line",
+                    variant: .secondary,
+                    height: 40,
+                    radius: 12,
+                    horizontalPadding: 18
+                ) {
+                    // 跳转设置页后自动唤起系统安全作用域文件选择器，免去手动滚动查找
+                    appState.pendingOpenDatabaseImport = true
+                    appState.shellGo(.settings)
+                }
+                .padding(.top, 12)
+                .accessibilityIdentifier("home_sandbox_migration_button")
+            }
+            #endif
         }
         .padding(EdgeInsets(top: 0, leading: 28, bottom: isMobile ? 84 : 24, trailing: 28))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -519,7 +538,7 @@ private struct HomeContinueCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 thumbnail
-                Text(item.media.title)
+                Text(cleanedTitle)
                     .font(.system(size: 13.5, weight: .semibold))
                     .kerning(-0.2)
                     .lineLimit(1)
@@ -554,6 +573,12 @@ private struct HomeContinueCard: View {
         .accessibilityHint("继续播放")
         .accessibilityAction(named: "查看影片详情", onDetail)
         .accessibilityIdentifier("continue_card_\(item.media.id)")
+    }
+
+    private var cleanedTitle: String {
+        TitleCleanup.titleLooksDirty(item.media.title)
+            ? TitleCleanup.cleanTitle(item.media.title)
+            : item.media.title
     }
 
     private var thumbnail: some View {
@@ -728,6 +753,13 @@ public struct MediaPosterCard: View {
         return formatted
     }
 
+    /// 清洗发布组命名噪音后的干净片名。
+    private var cleanedDisplayTitle: String {
+        TitleCleanup.titleLooksDirty(media.title)
+            ? TitleCleanup.cleanTitle(media.title)
+            : media.title
+    }
+
     public var body: some View {
         let showHoverPlay = supportsHover && hovered
         let year = media.year.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -742,7 +774,7 @@ public struct MediaPosterCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 poster(showHoverPlay: showHoverPlay)
-                Text(media.title)
+                Text(cleanedDisplayTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .kerning(-0.2)
                     .lineLimit(1)
@@ -862,7 +894,7 @@ public struct MediaPosterCard: View {
             )
     }
 
-    /// 没有海报 / 加载失败时的占位：深色渐变 + 类型图标 + 片名。
+    /// 没有海报 / 加载失败时的占位：深色渐变 + 类型图标 + 清洗后片名（杜绝杂乱发布组前缀）。
     private var titlePlaceholder: some View {
         LinearGradient(
             colors: t.isDark
@@ -873,14 +905,14 @@ public struct MediaPosterCard: View {
         )
         .overlay(
             VStack(spacing: 8) {
-                FilmlyIcon(typeIcon, size: 32)
-                    .foregroundStyle(Color.white.opacity(0.48))
-                Text(media.title)
-                    .font(.system(size: 12, weight: .medium))
-                    .kerning(0.25)
+                FilmlyIcon(typeIcon, size: 30)
+                    .foregroundStyle(Color.white.opacity(0.42))
+                Text(cleanedDisplayTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .kerning(0.2)
                     .lineSpacing(1.3)
                     .multilineTextAlignment(.center)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .foregroundStyle(Color.white.opacity(0.88))
             }
             .padding(12)

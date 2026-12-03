@@ -45,6 +45,7 @@ public struct AgentWorkbenchView: View {
     @State private var deleteTarget: AgentConversation?
     @State private var didSendInitialPrompt = false
     @State private var layoutWidth: CGFloat = 0
+    @State private var pendingConsentPrompt: String?
 
     public init() {
         self.initialPrompt = nil
@@ -143,6 +144,20 @@ public struct AgentWorkbenchView: View {
                     .disabled(!session.isRunning && !hasBlockingOverlay)
             }
             .overlay { dialogOverlays(contentWidth: width) }
+            .overlay {
+                if let consentPrompt = pendingConsentPrompt {
+                    AiPrivacyConsentModal(
+                        providerName: AiPrivacyConsent.activeProviderDisplayName(appState: appState),
+                        onDecline: { pendingConsentPrompt = nil },
+                        onAccept: {
+                            pendingConsentPrompt = nil
+                            let controller = session
+                            dismissedErrorKey = nil
+                            Task { await controller.sendMessage(consentPrompt) }
+                        }
+                    )
+                }
+            }
         }
         .background(t.canvas.ignoresSafeArea())
         #if os(iOS)
@@ -225,6 +240,11 @@ public struct AgentWorkbenchView: View {
     private func sendPrompt(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if AiPrivacyConsent.needsCloudConsent(appState: appState),
+           AgentSlashCommands.parse(trimmed)?.type != .clear {
+            pendingConsentPrompt = trimmed
+            return
+        }
         dismissedErrorKey = nil
         let controller = session
         Task { await controller.sendMessage(trimmed) }

@@ -138,8 +138,18 @@ enum ShellWindowConfigurator {
 
     static func configure(_ window: NSWindow) {
         window.title = "Open Filmly"
+        // 保留系统标题栏样式掩码以确保左上角红/黄/绿三颗窗口控制按钮始终可见与可交互，
+        // 同时将标题文字隐去并把标题栏融于全出血背景。
+        window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(buttonType) {
+                button.isHidden = false
+                button.isEnabled = true
+            }
+        }
         window.contentMinSize = minimumSize
         // 恢复出的窗口若小于最小尺寸，回到 1280×800 并居中（对应 `afterFirstFrame`）。
         let content = window.contentRect(forFrameRect: window.frame).size
@@ -415,7 +425,6 @@ private struct ShellPageChromeModifier: ViewModifier {
         #if os(macOS)
         content
             .navigationBarBackButtonHidden(true)
-            .toolbar(.hidden, for: .windowToolbar)
             .opacity(shown || !fadesIn ? 1 : 0)
             .offset(y: shown || !fadesIn ? 0 : 14)
             .onAppear {

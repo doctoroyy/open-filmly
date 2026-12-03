@@ -7,6 +7,7 @@ import SwiftUI
 /// 同时被底部弹层 / 居中对话框（`aiProPaywallHost()`）与整页门控（`AiProGateView`）复用。
 struct AiProPaywallCard: View {
     @Environment(\.filmlyTokens) private var t
+    @Environment(\.openURL) private var openURL
     @Environment(AppState.self) private var appState
 
     /// `true` 为底部弹层形态（仅顶部 24pt 圆角 + 拖拽把手），`false` 为对话框 / 整页卡片形态（22pt 圆角）。
@@ -124,6 +125,16 @@ struct AiProPaywallCard: View {
 
             AiSetParagraph("自带 API Key 直连模型服务商，Filmly 不收集你的聊天或媒体库数据", 11.5, color: t.textMuted, height: 1.4, alignment: .center)
                 .frame(maxWidth: .infinity)
+
+            HStack(spacing: 14) {
+                legalLinkButton("隐私政策", url: "https://filmly.doctoroyy.net/privacy")
+                Text("·").font(.system(size: 11)).foregroundStyle(t.textMuted)
+                legalLinkButton("使用条款 (EULA)", url: "https://filmly.doctoroyy.net/terms")
+                Text("·").font(.system(size: 11)).foregroundStyle(t.textMuted)
+                legalLinkButton("技术支持", url: "https://filmly.doctoroyy.net/support")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
         }
         .padding(EdgeInsets(top: isSheet ? 12 : 22, leading: 22, bottom: 20, trailing: 22))
         .background { cardBackground }
@@ -293,6 +304,18 @@ struct AiProPaywallCard: View {
         .accessibilityIdentifier("paywall_unlocked_banner")
     }
 
+    private func legalLinkButton(_ label: String, url: String) -> some View {
+        Button {
+            if let parsed = URL(string: url) { openURL(parsed) }
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(t.textSecondary)
+                .underline(true, color: t.textMuted.opacity(0.6))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func purchaseLabel(status: ProEntitlementStatus, unlocked: Bool) -> String {
         if unlocked { return "已解锁 Filmly AI Pro" }
         switch status {
@@ -381,6 +404,7 @@ public struct DeveloperPurchaseDebugSection: View {
     public init() {}
 
     public var body: some View {
+        #if DEBUG || FILMLY_DEV_UNLOCK
         let store = appState.entitlementStore
         if kDevUnlockBuild && store.debugDeveloperUnlockEnabled {
             AiSetCard(radius: 16, padding: EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 16)) {
@@ -424,6 +448,9 @@ public struct DeveloperPurchaseDebugSection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        #else
+        EmptyView()
+        #endif
     }
 
     /// 对应 Flutter `FilmlySwitchTile`：点击整行即可切换。

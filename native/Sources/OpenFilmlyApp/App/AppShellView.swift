@@ -204,6 +204,17 @@ public struct AppShellView: View {
                         appState.shellSelectDockTab(tab)
                     }
                 }
+                .background(alignment: .bottom) {
+                    // 底部渐隐过渡层，避免滚动内容从半透明 Dock 下方生硬透字。
+                    LinearGradient(
+                        colors: [tokens.canvas.opacity(0), tokens.canvas.opacity(0.88), tokens.canvas.opacity(0.96)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 112)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.opacity)
             }
@@ -234,25 +245,33 @@ public struct AppShellView: View {
                     .padding(.horizontal, 0.25)
                     .ignoresSafeArea()
 
-                NavigationStack(path: state.homeNavPath) {
-                    macContentView(for: root)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .shellPageChrome()
-                        .id(root.id)
-                        .navigationDestination(for: AppDestination.self) { destination in
-                            destinationView(destination).shellPageChrome()
-                        }
+                VStack(spacing: 0) {
+                    #if os(macOS)
+                    macDesktopToolbar
+                    #endif
+                    NavigationStack(path: state.homeNavPath) {
+                        macContentView(for: root)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .shellPageChrome()
+                            .id(root.id)
+                            .navigationDestination(for: AppDestination.self) { destination in
+                                destinationView(destination).shellPageChrome()
+                            }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(tokens.canvas)
             }
 
             #if os(macOS)
-            // 窗口顶部拖拽区：距左 76（避开红绿灯）、高 30，覆盖在内容之上。
+            // 侧边栏红绿灯右侧留出 78..212 的拖窗区（不遮挡系统红绿灯按钮热区）。
             VStack(spacing: 0) {
-                ShellWindowDragArea()
-                    .frame(height: 30)
-                    .padding(.leading, 76)
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: 78, height: 38).allowsHitTesting(false)
+                    ShellWindowDragArea().frame(width: ShellSidebarView.width - 78, height: 38)
+                    Spacer(minLength: 0)
+                }
                 Spacer(minLength: 0)
             }
             .accessibilityHidden(true)
@@ -268,6 +287,72 @@ public struct AppShellView: View {
             #endif
         }
     }
+
+    #if os(macOS)
+    /// macOS 桌面端统一顶栏：导航返回、居中拖窗热区、搜索/命令面板/刷新/主题快速切换。
+    private var macDesktopToolbar: some View {
+        HStack(spacing: 6) {
+            if appState.shellCanPop {
+                MacToolbarIconButton(systemName: "chevron.left", tooltip: "返回 (⌥←)", identifier: "mac_toolbar_back_button") {
+                    appState.shellGoBack()
+                }
+            } else {
+                Text(macToolbarTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tokens.textSecondary)
+                    .lineLimit(1)
+                    .padding(.leading, 4)
+            }
+
+            ShellWindowDragArea()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 6) {
+                MacToolbarIconButton(systemName: "magnifyingglass", tooltip: "全局搜索 (⌘F)", identifier: "mac_toolbar_search_button") {
+                    appState.performShellCommand(.openSearch)
+                }
+                MacToolbarIconButton(systemName: "command", tooltip: "命令面板 (⌘K)", identifier: "mac_toolbar_palette_button") {
+                    appState.performShellCommand(.toggleCommandPalette)
+                }
+                MacToolbarIconButton(systemName: "arrow.clockwise", tooltip: "刷新媒体库", identifier: "mac_toolbar_refresh_button") {
+                    Task {
+                        let msg = await appState.refreshLibrary()
+                        appState.showToast(msg)
+                    }
+                }
+                MacToolbarIconButton(
+                    systemName: tokens.isDark ? "sun.max" : "moon",
+                    tooltip: tokens.isDark ? "切换暖纸浅色" : "切换暗夜影院",
+                    identifier: "mac_toolbar_theme_button"
+                ) {
+                    let next: FilmlyThemePreference = tokens.isDark ? .light : .dark
+                    Task { await appState.configSetTheme(next) }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(tokens.canvas)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(tokens.divider).frame(height: 0.5)
+        }
+    }
+
+    private var macToolbarTitle: String {
+        switch appState.selectedMacItem ?? .home {
+        case .home: return "媒体库"
+        case .recent: return "最近观看"
+        case .shelf(let s): return s.label
+        case .sources: return "文件源"
+        case .search, .askFilmly: return "搜索与发现"
+        case .agent, .intelligence: return "Filmly Agent"
+        case .favorites: return "收藏"
+        case .settings: return "设置"
+        case .aiSettings: return "AI 服务"
+        case .paywall: return "Filmly AI Pro"
+        }
+    }
+    #endif
 
     // MARK: - 侧边栏根页面路由（等价 `context.go(...)` 的目标）
 
@@ -430,7 +515,7 @@ public struct AppShellView: View {
                 FilmlyToast(banner) {
                     appState.statusBanner = nil
                 }
-                .frame(maxWidth: 560)
+                .frame(maxWidth: useSidebar ? 440 : 560)
                 .padding(.horizontal, useSidebar ? 16 : 12)
                 .padding(.bottom, bottomInset)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -441,9 +526,13 @@ public struct AppShellView: View {
         .animation(.easeOut(duration: 0.25), value: banner)
         .task(id: "\(appState.shellToastSerial)|\(banner)") {
             guard !banner.isEmpty else { return }
+            #if DEBUG
             let durationNs: UInt64 = ProcessInfo.processInfo.arguments.contains("--ui-testing")
                 ? 6_000_000_000
                 : 4_000_000_000
+            #else
+            let durationNs: UInt64 = 4_000_000_000
+            #endif
             try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled, appState.statusBanner == banner else { return }
             appState.statusBanner = nil
@@ -480,3 +569,41 @@ public struct AppShellView: View {
     }
     #endif
 }
+
+#if os(macOS)
+/// macOS 顶部工具栏图标按钮（28×28 胶囊底座 + 悬停态 + 指针样式）。
+private struct MacToolbarIconButton: View {
+    @Environment(\.filmlyTokens) private var t
+
+    let systemName: String
+    let tooltip: String
+    let identifier: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            FilmlyIcon(systemName, size: 13.5, weight: .semibold)
+                .foregroundStyle(hovered ? t.textPrimary : t.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(hovered ? t.surface2 : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(hovered ? t.borderSubtle : Color.clear, lineWidth: 0.6)
+                )
+                .contentShape(Rectangle())
+                .animation(.easeOut(duration: 0.12), value: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .shellPointingHandCursor()
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+        .accessibilityIdentifier(identifier)
+    }
+}
+#endif

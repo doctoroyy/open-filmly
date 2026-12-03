@@ -1,0 +1,50 @@
+================================================================================
+OPEN FILMLY DESKTOP - THIRD-PARTY LICENSES & NOTICES
+Open Filmly 桌面端 - 第三方许可与声明
+================================================================================
+
+[简体中文]
+Open Filmly 桌面端在运行时通过 JNA（Java Native Access）FFI 动态加载
+LGPLv2.1+ 协议的 LibVLC 共享库（包括 libvlc.dll、libvlccore.dll 及
+plugins/ 插件目录）。LibVLC 及其组件遵循 GNU Lesser General Public License
+v2.1 或更高版本（LGPLv2.1+）许可；Open Filmly 桌面端未使用 GPLv3 的 vlcj
+封装库，也未修改 LibVLC 源代码。
+
+- 在线许可与声明页面：https://filmly.doctoroyy.net/licenses
+- VideoLAN 官方源码获取：https://get.videolan.org/vlc/ 与
+  https://www.videolan.org/vlc/download-sources.html
+
+[English]
+Open Filmly Desktop dynamically loads LibVLC shared libraries (libvlc.dll,
+libvlccore.dll, and plugins/) at runtime via JNA (Java Native Access) FFI.
+LibVLC and its plugins are licensed under the GNU Lesser General Public License
+version 2.1 or later (LGPLv2.1+). Open Filmly Desktop links to LibVLC
+dynamically at runtime without using GPLv3 vlcj bindings or modifying LibVLC source.
+
+- Online Licenses & Notices: https://filmly.doctoroyy.net/licenses
+- Official VideoLAN Source Code: https://get.videolan.org/vlc/ or
+  https://www.videolan.org/vlc/download-sources.html
+
+================================================================================
+INCLUDED / REFERENCED THIRD-PARTY COMPONENTS
+================================================================================
+
+1. LibVLC (libvlc.dll, libvlccore.dll, plugins/)
+   - License: LGPLv2.1+ (GNU Lesser General Public License v2.1 or later)
+   - Source: https://www.videolan.org/
+
+2. Compose Multiplatform
+   - License: Apache-2.0
+   - Source: https://github.com/JetBrains/compose-multiplatform
+
+3. Kotlin / Kotlin Coroutines / Kotlinx Serialization
+   - License: Apache-2.0
+   - Source: https://github.com/JetBrains/kotlin
+
+4. Xerial SQLite JDBC
+   - License: Apache-2.0 / Public Domain (SQLite)
+   - Source: https://github.com/xerial/sqlite-jdbc
+
+5. JNA (Java Native Access)
+   - License: LGPLv2.1+ / Apache-2.0 (dual-licensed)
+   - Source: https://github.com/java-native-access/jna

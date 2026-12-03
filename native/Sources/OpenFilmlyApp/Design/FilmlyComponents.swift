@@ -867,6 +867,7 @@ public struct FilmlyCircleButton: View {
 
     public var body: some View {
         let isCircle = circle ?? FilmlyMetrics.isMobilePlatform
+        let hitSide = FilmlyMetrics.isMobilePlatform ? max(44, size) : max(34, size)
         let shape = RoundedRectangle(cornerRadius: isCircle ? size / 2 : 11, style: isCircle ? .circular : .continuous)
         Button {
             FilmlyHaptics.lightImpact()
@@ -882,11 +883,12 @@ public struct FilmlyCircleButton: View {
                 )
                 .overlay(
                     shape.strokeBorder(
-                        accent ? t.accent.opacity(0.35) : t.borderSubtle,
+                        accent ? t.accent.opacity(0.35) : (hovered && isEnabled ? t.borderStrong : t.borderSubtle),
                         lineWidth: FilmlyThemeTokens.borderWidth
                     )
                 )
-                .contentShape(shape)
+                .frame(minWidth: hitSide, minHeight: hitSide)
+                .contentShape(Rectangle())
                 .animation(.easeOut(duration: 0.16), value: hovered)
         }
         .buttonStyle(FilmlyTapScaleButtonStyle(pressedScale: 0.92))

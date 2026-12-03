@@ -12,7 +12,10 @@ import AppKit
 /// 顶部展示品牌身份与实时媒体库统计，下方为单色分组导航列表。
 public struct MeView: View {
     @Environment(\.filmlyTokens) private var t
+    @Environment(\.openURL) private var openURL
     @Environment(AppState.self) private var appState
+
+    @State private var showOpenSourceSheet = false
 
     public init() {}
 
@@ -103,6 +106,18 @@ public struct MeView: View {
                         appState.shellPush(.config)
                     }
                     .accessibilityIdentifier("me_config_card")
+                    SmcListTile(icon: "hand.raised", title: "隐私政策") {
+                        if let url = URL(string: "https://filmly.doctoroyy.net/privacy") { openURL(url) }
+                    }
+                    SmcListTile(icon: "doc.text", title: "使用条款与 EULA") {
+                        if let url = URL(string: "https://filmly.doctoroyy.net/terms") { openURL(url) }
+                    }
+                    SmcListTile(icon: "questionmark.circle", title: "技术支持") {
+                        if let url = URL(string: "https://filmly.doctoroyy.net/support") { openURL(url) }
+                    }
+                    SmcListTile(icon: "chevron.left.forwardslash.chevron.right", title: "开源组件声明") {
+                        showOpenSourceSheet = true
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,6 +125,10 @@ public struct MeView: View {
         }
         .background(t.canvas.ignoresSafeArea())
         .smcExtendsUnderBottomSafeArea()
+        .sheet(isPresented: $showOpenSourceSheet) {
+            OpenSourceLicensesSheet()
+                .environment(\.filmlyTokens, t)
+        }
     }
 
     /// 品牌身份与实时媒体库统计卡片。
@@ -188,6 +207,7 @@ public struct MeView: View {
 /// AI 媒体理解、缓存管理与数据迁移。经 `AppState.configSave` 持久化。
 public struct ConfigView: View {
     @Environment(\.filmlyTokens) private var t
+    @Environment(\.openURL) private var openURL
     @Environment(AppState.self) private var appState
 
     // 表单字段
@@ -218,6 +238,8 @@ public struct ConfigView: View {
     @State private var clearingCache = false
     @State private var transferring = false
     @State private var aiWorking = false
+    @State private var showManualFolderEditor = false
+    @State private var showOpenSourceSheet = false
 
     // 数据迁移
     @State private var showImportPicker = false
@@ -254,8 +276,17 @@ public struct ConfigView: View {
         .animation(.easeOut(duration: 0.15), value: pendingImport)
         .background(t.canvas.ignoresSafeArea())
         .smcExtendsUnderBottomSafeArea()
-        .onAppear { fillIfNeeded() }
-        .onChange(of: appState.isReady) { _, _ in fillIfNeeded() }
+        .onAppear {
+            fillIfNeeded()
+            consumePendingDatabaseImportIfNeeded()
+        }
+        .onChange(of: appState.isReady) { _, _ in
+            fillIfNeeded()
+            consumePendingDatabaseImportIfNeeded()
+        }
+        .onChange(of: appState.pendingOpenDatabaseImport) { _, _ in
+            consumePendingDatabaseImportIfNeeded()
+        }
         .fileImporter(
             isPresented: $showImportPicker,
             allowedContentTypes: ConfigDatabaseDocument.importableTypes,
@@ -271,6 +302,10 @@ public struct ConfigView: View {
         ) { result in
             handleExportCompletion(result)
         }
+        .sheet(isPresented: $showOpenSourceSheet) {
+            OpenSourceLicensesSheet()
+                .environment(\.filmlyTokens, t)
+        }
     }
 
     // MARK: 表单
@@ -278,12 +313,13 @@ public struct ConfigView: View {
     private var formBody: some View {
         let isMobile = SmcMetrics.isMobile
         let hPad = SmcMetrics.horizontalPadding
+        let showBack = isMobile || appState.shellCanPop
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 FilmlyPageHeader(
                     title: "设置",
                     subtitle: "管理外观主题、媒体库、元数据来源与缓存。",
-                    onBack: { appState.shellGoBack() }
+                    onBack: showBack ? { appState.shellGoBack() } : nil
                 )
                 .padding(.bottom, isMobile ? 20 : 28)
 
@@ -295,9 +331,10 @@ public struct ConfigView: View {
                 aiUnderstandingSection(isMobile: isMobile).padding(.top, 20)
                 cacheSection.padding(.top, 24)
                 migrationSection.padding(.top, 24)
+                aboutAndLegalSection.padding(.top, 24)
 
                 FilmlyButton(
-                    saving ? "保存中…" : "保存设置",
+                    saving ? "保存中…" : "应用并保存全部设置",
                     systemImage: "checkmark",
                     variant: .primary,
                     fullWidth: true,
@@ -308,10 +345,12 @@ public struct ConfigView: View {
                 .accessibilityIdentifier("config_save_button")
                 .padding(.top, 28)
 
+                #if DEBUG || FILMLY_DEV_UNLOCK
                 if kDevUnlockBuild {
                     DeveloperPurchaseDebugSection()
                         .padding(.top, 24)
                 }
+                #endif
             }
             .padding(
                 EdgeInsets(
@@ -364,16 +403,85 @@ public struct ConfigView: View {
 
     // MARK: 媒体库
 
+    private var parsedFolders: [String] {
+        folders
+            .split(whereSeparator: \.isNewline)
+            .map { Self.trimmed(String($0)) }
+            .filter { !$0.isEmpty }
+    }
+
     private func librarySection(isMobile: Bool) -> some View {
         section("媒体库") {
             if !isMobile {
-                field(
-                    $folders,
-                    label: "扫描目录（每行一个）",
-                    hint: "/Volumes/Media/Movies\n/Volumes/Media/TV",
-                    lines: 4,
-                    identifier: "config_folders_field"
-                )
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center) {
+                        Text("本地扫描目录")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(t.textSecondary)
+                        Spacer(minLength: 0)
+                        FilmlyButton("手动路径", variant: .ghost, height: 28, horizontalPadding: 8) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                showManualFolderEditor.toggle()
+                            }
+                        }
+                        #if os(macOS)
+                        FilmlyButton("添加目录", systemImage: "folder.badge.plus", variant: .secondary, height: 30, horizontalPadding: 12) {
+                            pickDesktopFolder()
+                        }
+                        .accessibilityIdentifier("config_add_folder_button")
+                        #endif
+                    }
+
+                    if parsedFolders.isEmpty {
+                        Text("暂未添加本地目录，点击右上角「添加目录」通过访达选择。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(t.textMuted)
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .filmlyInsetDecoration(radius: 10)
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(parsedFolders, id: \.self) { folder in
+                                HStack(spacing: 10) {
+                                    FilmlyIcon("folder.fill", size: 15)
+                                        .foregroundStyle(t.accent)
+                                    Text(folder)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(t.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Button {
+                                        removeDesktopFolder(folder)
+                                    } label: {
+                                        FilmlyIcon("xmark", size: 12, weight: .semibold)
+                                            .foregroundStyle(t.textMuted)
+                                            .frame(width: 26, height: 26)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("移除此目录")
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .filmlyInsetDecoration(radius: 10)
+                            }
+                        }
+                    }
+
+                    if showManualFolderEditor {
+                        field(
+                            $folders,
+                            label: "高级：每行一个绝对路径",
+                            hint: "/Volumes/Media/Movies\n/Volumes/Media/TV",
+                            lines: 3,
+                            identifier: "config_folders_field"
+                        )
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(.bottom, 14)
             }
             toggleRow(
                 title: "启动时自动扫描",
@@ -383,9 +491,9 @@ public struct ConfigView: View {
             )
             if !isMobile {
                 FilmlyButton(
-                    scanning ? "扫描中…" : "保存并扫描目录",
+                    scanning ? "扫描中…" : "保存并立即扫描",
                     systemImage: "text.magnifyingglass",
-                    variant: .primary,
+                    variant: .secondary,
                     isLoading: scanning
                 ) {
                     Task { await scanLibrary() }
@@ -596,6 +704,99 @@ public struct ConfigView: View {
             }
             .accessibilityIdentifier("config_export_database_button")
             .padding(.top, 10)
+        }
+    }
+
+    // MARK: 法律与关于
+
+    private var aboutAndLegalSection: some View {
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
+        return section("关于与合规") {
+            VStack(spacing: 0) {
+                legalLinkRow(icon: "hand.raised", title: "隐私政策", url: "https://filmly.doctoroyy.net/privacy")
+                dividerHairline
+                legalLinkRow(icon: "doc.text", title: "使用条款与 EULA", url: "https://filmly.doctoroyy.net/terms")
+                dividerHairline
+                legalLinkRow(icon: "questionmark.circle", title: "技术支持", url: "https://filmly.doctoroyy.net/support")
+                dividerHairline
+                Button {
+                    showOpenSourceSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        FilmlyIcon("chevron.left.forwardslash.chevron.right", size: 15)
+                            .foregroundStyle(t.textSecondary)
+                        Text("开源组件许可 (VLCKit / LibVLC)")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(t.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        SmcChevron(size: 16)
+                    }
+                    .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                dividerHairline
+                HStack {
+                    Text("应用版本")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(t.textSecondary)
+                    Spacer()
+                    Text("v\(shortVersion) (\(buildNumber))")
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(t.textMuted)
+                }
+                .padding(.top, 11)
+            }
+        }
+    }
+
+    private var dividerHairline: some View {
+        Rectangle().fill(t.divider).frame(height: 0.5)
+    }
+
+    private func legalLinkRow(icon: String, title: String, url: String) -> some View {
+        Button {
+            if let parsed = URL(string: url) { openURL(parsed) }
+        } label: {
+            HStack(spacing: 12) {
+                FilmlyIcon(icon, size: 15)
+                    .foregroundStyle(t.textSecondary)
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(t.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                SmcChevron(size: 16)
+            }
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    #if os(macOS)
+    private func pickDesktopFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "添加目录"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            let msg = await appState.sourcesAddLocalFolder(url)
+            folders = appState.config.selectedFolders.joined(separator: "\n")
+            appState.showToast(msg)
+        }
+    }
+    #endif
+
+    private func removeDesktopFolder(_ path: String) {
+        let remaining = parsedFolders.filter { $0 != path }
+        folders = remaining.joined(separator: "\n")
+        Task {
+            await appState.sourcesRemoveLocalFolder(path)
+            appState.showToast("已移除目录")
         }
     }
 
@@ -820,6 +1021,12 @@ public struct ConfigView: View {
         }
     }
 
+    private func consumePendingDatabaseImportIfNeeded() {
+        guard appState.isReady, appState.pendingOpenDatabaseImport else { return }
+        appState.pendingOpenDatabaseImport = false
+        beginImport()
+    }
+
     private func beginImport() {
         guard !transferring else { return }
         if let staged = appState.configStagedMigrationPath() {
@@ -1034,5 +1241,81 @@ struct ConfigDatabaseDocument: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         try FileWrapper(url: url, options: .immediate)
+    }
+}
+
+// MARK: - 开源许可说明弹窗
+
+private struct OpenSourceLicensesSheet: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("开源组件与许可声明")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(t.textPrimary)
+                    Spacer()
+                    FilmlyCircleButton(systemName: "xmark", size: 32, iconSize: 13) {
+                        dismiss()
+                    }
+                }
+
+                licenseCard(
+                    title: "MobileVLCKit / VLCKit / LibVLC / FFmpeg",
+                    license: "LGPL v2.1 or later",
+                    detail: "Open Filmly 通过动态链接库集成上述媒体引擎。依据 LGPL 协议，您可从 VideoLAN 官方仓库获取完整对应源码：https://code.videolan.org/videolan/VLCKit"
+                )
+                licenseCard(
+                    title: "Noto Sans SC (思源黑体)",
+                    license: "SIL Open Font License 1.1",
+                    detail: "用于嵌入式 CJK 字幕排版与无方块乱码渲染。"
+                )
+                licenseCard(
+                    title: "SQLite",
+                    license: "Public Domain",
+                    detail: "用于设备本地高性能影视索引与断点记录存储。"
+                )
+
+                FilmlyButton("查看完整网页许可列表", systemImage: "arrow.up.right.square", variant: .secondary, fullWidth: true) {
+                    if let url = URL(string: "https://filmly.doctoroyy.net/licenses") { openURL(url) }
+                }
+                .padding(.top, 4)
+            }
+            .padding(22)
+        }
+        .frame(minWidth: 320, minHeight: 360)
+        .background(t.canvas.ignoresSafeArea())
+    }
+
+    private func licenseCard(title: String, license: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(t.textPrimary)
+                Spacer()
+                Text(license)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(t.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(t.accentSoft))
+            }
+            Text(detail)
+                .font(.system(size: 12.5))
+                .foregroundStyle(t.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(t.surface1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+        )
     }
 }

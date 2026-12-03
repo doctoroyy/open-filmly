@@ -84,6 +84,7 @@
 		8D0139C10FF2B12BE75F0408 /* PlayerMobileChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45A1D5CECEC521EE136AAF1D /* PlayerMobileChrome.swift */; };
 		8DDBD540F00344584B391D03 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E43EE1B2C1E211EDA613F73 /* AppShellView.swift */; };
 		8F605A6DC44BD71DD0188D38 /* AgentPosterStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CC15D1C8B2ED2C54DD0B7A1 /* AgentPosterStrip.swift */; };
+		9260E149C8E2E76005C71480 /* AiPrivacyConsent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E175F0863566A2BD3E8F045D /* AiPrivacyConsent.swift */; };
 		93A7B754D778D96DBA2F5827 /* PlayerDesktopChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A5A83BF180DB5CA74AF462 /* PlayerDesktopChrome.swift */; };
 		9501717236485CEA6515114C /* FilmlyFloatingDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */; };
 		97B71AD8FE4E986DACF0BE0C /* HomeAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */; };
@@ -104,6 +105,7 @@
 		ADBF7C48FBC3FCEDC543CAA8 /* AppState+Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12822A7E0C418341D3294712 /* AppState+Player.swift */; };
 		AE6618B3C765B26C8A065AD1 /* MediaDetailModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01EB59344852235CA18622E4 /* MediaDetailModel.swift */; };
 		B203A21A5C2E6F7D2259D970 /* AgentAndIntelligenceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */; };
+		B434E9786240F49B0AECBB0F /* AiPrivacyConsent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E175F0863566A2BD3E8F045D /* AiPrivacyConsent.swift */; };
 		B575EB2885A3220EDC1565F0 /* ShellCommandPaletteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CBED594E7F5EB949F1D2629 /* ShellCommandPaletteView.swift */; };
 		B5790827CA93758F9122DC83 /* AgentAndIntelligenceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DE9380C7901CFCFE17D182 /* AgentAndIntelligenceViews.swift */; };
 		B5FAC2AEDB0C21DB8AA11017 /* MeAndConfigViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3E130DACFE4AB8688EED49 /* MeAndConfigViews.swift */; };
@@ -139,6 +141,8 @@
 		F72CC9ADF800AB368C94722B /* SourcesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DFBC2FA74E60C7BC4A0B00F /* SourcesViews.swift */; };
 		F89B4EB8F0CCC5E2FC589523 /* FilmlyComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DDE2C9118C5B93F6650494 /* FilmlyComponents.swift */; };
 		F9727A20B5BBB94352BF75C8 /* OpenFilmlyCore in Frameworks */ = {isa = PBXBuildFile; productRef = B2396782B07F4B99986BB6E8 /* OpenFilmlyCore */; };
+		FB85DB526D817EC652F77929 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4219E6413B97AA1D406F8210 /* PrivacyInfo.xcprivacy */; };
+		FB98DBDC605971AF35042A20 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4219E6413B97AA1D406F8210 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -211,6 +215,7 @@
 		38EE63B4CB23643FE9E5CB5E /* SearchViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchViews.swift; sourceTree = "<group>"; };
 		3DD5969262D24B2A2BF3DE38 /* SearchMeConfigSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchMeConfigSupport.swift; sourceTree = "<group>"; };
 		41F7814C0E42A2F66A36FA0F /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViews.swift; sourceTree = "<group>"; };
+		4219E6413B97AA1D406F8210 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		45A1D5CECEC521EE136AAF1D /* PlayerMobileChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMobileChrome.swift; sourceTree = "<group>"; };
 		45A740A6F0A1800B150F9697 /* SourcesLocalFoldersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesLocalFoldersView.swift; sourceTree = "<group>"; };
 		4FD165A61B7A7E983D57161E /* AppState+Detail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+Detail.swift"; sourceTree = "<group>"; };
@@ -255,6 +260,7 @@
 		D5BF9296E9AA413B46E4B51B /* SourcesAndAgentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesAndAgentUITests.swift; sourceTree = "<group>"; };
 		DC7AD7B01C55CEEAF6444FE6 /* AppState+AiSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+AiSettings.swift"; sourceTree = "<group>"; };
 		DD8306DEFCAF115C189EE152 /* MediaDetailRematchViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaDetailRematchViews.swift; sourceTree = "<group>"; };
+		E175F0863566A2BD3E8F045D /* AiPrivacyConsent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AiPrivacyConsent.swift; sourceTree = "<group>"; };
 		E2B61CF0FE05B2EDC18401B6 /* PlayerSessionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerSessionModel.swift; sourceTree = "<group>"; };
 		E32ED596C68D8D8AD428DB03 /* AppState+Sources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+Sources.swift"; sourceTree = "<group>"; };
 		E589A3A3A1717D64B0A1E494 /* AgentMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMarkdownView.swift; sourceTree = "<group>"; };
@@ -311,6 +317,7 @@
 			children = (
 				187E44C640E79DB0AAB97185 /* iOSAssets.xcassets */,
 				FEFF2CD1A3ECCCFE14327502 /* macOSAssets.xcassets */,
+				4219E6413B97AA1D406F8210 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -454,6 +461,7 @@
 				7CC15D1C8B2ED2C54DD0B7A1 /* AgentPosterStrip.swift */,
 				BC5FD478FEF46A7F4FB85560 /* AgentProviderSwitcher.swift */,
 				69CE41781B60ABA823DEECC8 /* AgentToolTraceViews.swift */,
+				E175F0863566A2BD3E8F045D /* AiPrivacyConsent.swift */,
 				1AFCC8E41E6146FD7E0585D8 /* AiSettingsAndPaywallViews.swift */,
 				28F2632485EC186428FEA473 /* AiSettingsSharedComponents.swift */,
 				D21C287BD93DB6B6FD89B4AC /* CompanionViews.swift */,
@@ -608,20 +616,20 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					32DADF0C1142FFD10968EB8A = {
-						DevelopmentTeam = "";
+						DevelopmentTeam = JM3HNWA799;
 					};
 					9C4C854BEF90D6826C68C93D = {
-						DevelopmentTeam = "";
+						DevelopmentTeam = JM3HNWA799;
 					};
 					A2F89E50F8A0EAF643841F85 = {
-						DevelopmentTeam = "";
+						DevelopmentTeam = JM3HNWA799;
 					};
 					D3DB306FA525338D43C97EB0 = {
-						DevelopmentTeam = "";
+						DevelopmentTeam = JM3HNWA799;
 						TestTargetID = A2F89E50F8A0EAF643841F85;
 					};
 					EBB95CDB935A45AFB5D2F41B = {
-						DevelopmentTeam = "";
+						DevelopmentTeam = JM3HNWA799;
 					};
 				};
 			};
@@ -657,6 +665,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				0BB931BB335FC14712707DAB /* NotoSansSC-Regular.otf in Resources */,
+				FB98DBDC605971AF35042A20 /* PrivacyInfo.xcprivacy in Resources */,
 				A2400F952BDD27D638FE6C05 /* iOSAssets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -665,6 +674,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FB85DB526D817EC652F77929 /* PrivacyInfo.xcprivacy in Resources */,
 				3155A3AF84F119781B37E351 /* macOSAssets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -700,6 +710,7 @@
 				78D195F42836C64671D26C4B /* AgentProviderSwitcher.swift in Sources */,
 				E486EDC86EA17D08A1AAAE38 /* AgentSessionController.swift in Sources */,
 				55C35A8FB7F85B6A4AEDA98E /* AgentToolTraceViews.swift in Sources */,
+				B434E9786240F49B0AECBB0F /* AiPrivacyConsent.swift in Sources */,
 				27BC1A01ADADA69DD42C257C /* AiSettingsAndPaywallViews.swift in Sources */,
 				681C8982DF2B9A601DDB15A9 /* AiSettingsSharedComponents.swift in Sources */,
 				88E9B98C40D65B3ED873C7A5 /* AppShellView.swift in Sources */,
@@ -763,6 +774,7 @@
 				D69F387A43DA1D0F362D458F /* AgentProviderSwitcher.swift in Sources */,
 				7D31F893E2D28D608021A491 /* AgentSessionController.swift in Sources */,
 				1D2F283AE2AFB045D0BA5370 /* AgentToolTraceViews.swift in Sources */,
+				9260E149C8E2E76005C71480 /* AiPrivacyConsent.swift in Sources */,
 				C003628560C7397DF16B009E /* AiSettingsAndPaywallViews.swift in Sources */,
 				9B9F90BEF8007408E6E43302 /* AiSettingsSharedComponents.swift in Sources */,
 				8DDBD540F00344584B391D03 /* AppShellView.swift in Sources */,
@@ -854,6 +866,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Debug.entitlements";
+				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -874,6 +887,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Release.entitlements";
+				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -925,7 +939,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JM3HNWA799;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1012,7 +1026,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JM3HNWA799;
 				ENABLE_BITCODE = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1117,7 +1131,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"../ios/Pods/MobileVLCKit\"",
@@ -1137,7 +1151,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"../ios/Pods/MobileVLCKit\"",

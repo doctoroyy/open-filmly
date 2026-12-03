@@ -1,0 +1,105 @@
+name: Windows Desktop Packaging
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native-android/**"
+      - ".github/workflows/windows-desktop.yml"
+  pull_request:
+    paths:
+      - "native-android/**"
+      - ".github/workflows/windows-desktop.yml"
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+          cache: "gradle"
+          cache-dependency-path: |
+            native-android/**/*.gradle*
+            native-android/**/gradle-wrapper.properties
+            native-android/gradle/libs.versions.toml
+
+      - name: Verify or install WiX Toolset v3
+        run: |
+          $wixBin = $null
+          if ((Get-Command candle.exe -ErrorAction SilentlyContinue) -and (Get-Command light.exe -ErrorAction SilentlyContinue)) {
+            $wixBin = Split-Path -Parent (Get-Command candle.exe).Source
+          } else {
+            $candidates = @(
+              $env:WIX,
+              "C:\Program Files (x86)\WiX Toolset v3.14\bin",
+              "C:\Program Files (x86)\WiX Toolset v3.11\bin"
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+            foreach ($dir in $candidates) {
+              $binDir = if (Test-Path (Join-Path $dir "bin\candle.exe")) { Join-Path $dir "bin" } else { $dir }
+              if ((Test-Path (Join-Path $binDir "candle.exe")) -and (Test-Path (Join-Path $binDir "light.exe"))) {
+                $wixBin = $binDir
+                break
+              }
+            }
+          }
+
+          if (-not $wixBin) {
+            Write-Host "WiX Toolset v3 not found; installing via Chocolatey..."
+            choco install wixtoolset -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install WiX Toolset v3 (exit code $LASTEXITCODE)"
+            }
+            $installed = Get-ChildItem -Path "C:\Program Files (x86)" -Directory -Filter "WiX Toolset v3*" -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending |
+              Select-Object -First 1
+            if ($installed -and (Test-Path (Join-Path $installed.FullName "bin\candle.exe"))) {
+              $wixBin = Join-Path $installed.FullName "bin"
+            }
+          }
+
+          if (-not $wixBin) {
+            throw "WiX Toolset v3 (candle.exe / light.exe) is required for MSI packaging but could not be located."
+          }
+
+          Write-Host "Using WiX Toolset from: $wixBin"
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Set up 7-Zip
+        shell: bash
+        run: |
+          if ! command -v 7z >/dev/null 2>&1; then
+            if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+              echo "/c/Program Files/7-Zip" >> "$GITHUB_PATH"
+            else
+              winget install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements
+              echo "/c/Program Files/7-Zip" >> "$GITHUB_PATH"
+            fi
+          fi
+
+      - name: Run core and desktop unit tests
+        working-directory: native-android
+        run: .\gradlew.bat :core:test :desktop:test :desktop:compileKotlin --no-daemon --console=plain
+
+      - name: Package Windows artifacts (Portable ZIP + MSI + MSIX)
+        run: .\native-android\scripts\package-windows.ps1 -BuildMsix
+
+      - name: Upload Windows packaging artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-packages
+          path: |
+            native-android/build/windows-dist/*.msi
+            native-android/build/windows-dist/*.zip
+            native-android/build/windows-dist/*.msix
+            native-android/build/windows-dist/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: warn

@@ -205,7 +205,7 @@ public struct SourcesView: View {
         case .emby, .jellyfin:
             appState.shellPush(.embyBrowser(source))
         case .cloud:
-            appState.showToast("该云盘类型暂未开放")
+            appState.showToast("当前版本不支持该来源类型")
         }
     }
 

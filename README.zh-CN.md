@@ -2,186 +2,79 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-Open Filmly 是一个本地优先、自托管的开源 **AI-native Personal Media OS（AI 原生个人媒体操作系统）**。它连接你拥有的文件、文件中的内容、你的观看历史，以及你希望对媒体库执行的操作。
+Open Filmly 是一个本地优先、自托管的开源 **AI-native Personal Media OS（AI 原生个人媒体操作系统）**。它连接你本地、SMB、WebDAV、Emby 与 Jellyfin 中的私人影视库，提供 TMDB 元数据刮削、持久化观看记忆、原生硬件加速播放以及内置的 **Filmly Agent**。
 
-> **Open Filmly 1.0 愿景：面向私人影视库的开源 AI 原生个人媒体操作系统。**
+> **Open Filmly 1.0：面向私人影视库的跨端 AI 原生个人媒体操作系统。**
 
-![Open Filmly 首页](docs/screenshots/home.png)
+### 桌面端（macOS）
 
-![Open Filmly 电视剧详情](docs/screenshots/tv-detail.png)
+![Open Filmly macOS 首页](docs/screenshots/home.png)
 
-## 产品愿景
+![Open Filmly macOS 电视剧详情](docs/screenshots/tv-detail.png)
 
-传统媒体库的链路通常是：
+### 移动端（iOS）
 
-```text
-文件 → 元数据 → 海报 → 播放
-```
+<p align="center">
+  <img src="docs/screenshots/ios-home.png" alt="Open Filmly iOS 首页" width="30%" />
+  <img src="docs/screenshots/ios-tv-detail.png" alt="Open Filmly iOS 剧集详情" width="30%" />
+  <img src="docs/screenshots/ios-agent.png" alt="Open Filmly iOS Agent" width="30%" />
+</p>
 
-Open Filmly 希望把它推进为：
+## 架构与多端实现
 
-```text
-文件 → AI 理解 → 语义索引 → 个人记忆 → AI Agent → 播放
-```
+Open Filmly 目前同时提供 **各平台纯原生客户端** 与 **Flutter 跨端实现**：
 
-这意味着媒体库不再只是文件列表，而会逐步理解影片中的人物、场景、地点、事件、对白、情绪、主题和时间轴；同时记住你与内容的关系，并帮助你对媒体库采取行动。用户可以用自然语言寻找内容、询问当前剧情，并直接跳转到匹配的时间点。
-
-Open Filmly 的核心原则：
-
-- **本地优先**：媒体文件、索引和观看记忆默认留在用户自己的设备与存储中。
-- **渐进式 AI**：先把字幕、搜索和观看辅助做好，再扩展到推荐与自动化管理。
-- **时间轴优先**：每个理解结果都尽量关联具体片段、截图和播放位置。
-- **无剧透交互**：AI Companion 只基于用户已经看到的内容回答问题。
-- **用户可控**：AI 提供建议和操作预览，不擅自移动、删除或改写用户的媒体文件。
-
-## AI 路线图：未来 3–6 个月
-
-路线图围绕三个最能体现产品差异的能力展开：**AI 字幕、Ask Filmly、无剧透 AI Companion**。
-
-| 优先级 | 方向 | 用户体验 | 计划产出 |
+| 平台 | 技术栈 | 目录 | 核心特性 |
 | --- | --- | --- | --- |
-| P0 | AI 字幕 | 语音识别、中文字幕、翻译、校准、纠错和双语显示 | 本地/可选云端 ASR、字幕时间轴编辑、专有名词与上下文修正 |
-| P0 | Ask Filmly | 用自然语言搜索影片、对白、人物和场景，并跳转到时间点 | Cmd/Ctrl + K 入口、语义检索、时间段结果、截图与一键播放 |
-| P1 | AI Companion | 看片时问“他是谁”“前面发生了什么”“这里为什么这样说” | 当前进度感知、上下文问答、无剧透边界、回看相关片段 |
-| P1 | AI 合集与推荐 | “赛博朋克但不沉重”“今晚两小时看什么” | 基于媒体内容、观看历史和当前意图生成可编辑合集 |
-| P2 | Personal Film Memory | 回顾自己看过什么、喜欢什么、在哪些片段停留过 | 观看记忆、主题回顾、跨设备同步与隐私控制 |
-| P2 | Media Agent | 批量生成字幕、整理重复文件、检查画质和长期未观看内容 | 可预览任务计划、批处理队列、可撤销的文件管理操作 |
+| **iOS & macOS** | 纯原生 **SwiftUI** | [`native/`](native/) | 暖亚麻浅色 / 深邃影院双主题设计系统、Liquid Glass 交互、VLCKit / MobileVLCKit 播放、SMB2 流式播放、旧版 Flutter SQLite 自动迁移、支持 TestFlight / App Store 分发 |
+| **Android** | 纯原生 **Kotlin + Jetpack Compose** | [`native-android/`](native-android/) | 与 Apple 端 1:1 视觉与交互对齐、ExoPlayer 优先 + LibVLC 自动回退双引擎、SMB2 / WebDAV / Emby 播放 |
+| **Windows & 跨端基线** | **Flutter** | [`lib/`](lib/) | 共享参考实现、Windows libVLC 桌面播放、完整 Dart / Flutter 单元测试与 Widget 测试套件 |
 
-### 第一阶段：把看片体验做好
+## 核心能力
 
-AI 字幕是最直接的入口。目标不是简单接入语音识别，而是让字幕真正适合观看：
+### 媒体库与详情体验
+- **多维度货架与分类**：最近播放续播、收藏、电影、电视剧、动漫、综艺、演唱会、纪录片等独立货架。
+- **剧集分季与剧照缓存**：按季 Tab 切换与 16:9 分集剧照卡片，支持整季批量拉取与 30 天 SQLite 持久化缓存，剧照缺失时自动逐级回退剧集背景图/封面。
+- **TMDB 元数据与演员栏**：30 天持久化「相关演员」横向头像栏、同题材「相关推荐」、可选自定义 TMDB API / 图片镜像基址；Apple 端全链路走原生 `NSURLSession`（自动继承系统 Wi-Fi HTTP/SOCKS 代理与 VPN）。
+- **多协议媒体源**：支持本地目录、SMB / SMB2、WebDAV、Emby 与 Jellyfin，并支持跨设备数据库导入/导出与升级保数据。
 
-- 自动识别语音、生成字幕并校准时间轴
-- 翻译成中文或其他目标语言，支持双语显示
-- 根据影片上下文统一人名、地名和专有名词
-- 识别片头、片尾、前情提要、广告和彩蛋，提供智能跳过
-- 在播放器中解释文化梗和字幕译法，同时避免剧透
+### Filmly Agent（v2）
+借鉴 **pi agent** 与 **opencode** 的核心交互范式，将分散的 AI 能力收敛为唯一、克制、高效的 **Filmly Agent** 工作台：
+- **统一 ReAct 循环与 `AgentEvent` 流式协议**：在线多模型 Provider（Gemini / OpenAI 兼容接口）与本地离线规则引擎共用同一套 `thinking` / `tool_call_start` / `tool_call_result` / `plan_proposal` / `text_delta` / `turn_complete` 事件流。
+- **正交原子工具集**：只读工具（`search_library`、`get_media_detail`、`library_overview`、`get_watch_memory`、`recommend_media`、`search_dialogue`、`list_collections`）自动执行并展示紧凑可折叠工具轨迹与内联可点击海报条。
+- **可控的 Action Plan 审批流**：涉及命名整理或元数据修改的写操作（`propose_naming_plan`、`propose_fix_metadata`、`propose_smart_collection`）统一生成变更预览审批卡，必须经用户点击「批准执行」后才生效。
+- **斜杠快捷指令**：输入框键入 `/` 自动弹出 `/find`、`/audit`、`/recommend`、`/rename`、`/memory`、`/clear` 快捷命令面板。
+- **无剧透 AI 伴看**：结合当前播放进度提供剧情与人物问答，严格限定在已观看时间轴内。
 
-### 第二阶段：Ask Filmly
+### 原生播放体验
+- macOS / iOS 使用 **VLCKit / MobileVLCKit**，Android 使用 **ExoPlayer → LibVLC** 双引擎，Windows 使用 **libVLC**。
+- 支持硬件解码、音轨与字幕轨道切换、外挂字幕、内置中文字体（`Noto Sans CJK SC`，根治 iOS 字幕豆腐块乱码）、倍速、上下集连播与移动端手势（三区双击、左右 Seek、左侧亮度、右侧音量、锁屏防误触）。
 
-用户不必记得片名或文件名，可以直接描述想找的内容：
+## 开发与构建
 
-```text
-找那个男主角在雨里等女主角的电影
-找所有关于 AI 失控的影片
-找我收藏里出现纽约夜景的片段
-找 Nolan 电影里关于时间的对白
+### Apple 原生端（iOS & macOS）
+
+```bash
+cd native
+xcodegen generate
+open OpenFilmly.xcodeproj
 ```
 
-结果应当包含影片、场景、时间轴、截图和匹配理由，并支持点击后直接播放。Ask Filmly 将成为 Open Filmly 的核心入口，而不是传统媒体库搜索框的附属功能。
+### Android 原生端
 
-### 第三阶段：AI Companion
-
-AI Companion 关注观看过程中的即时疑问：
-
-```text
-他是谁？
-这个东西之前出现过吗？
-为什么他生气？
-前面发生了什么？
+```bash
+cd native-android
+./gradlew assembleDebug testDebugUnitTest
 ```
 
-回答必须结合当前播放位置，只使用用户已经看过的内容。例如用户暂停在某个角色第一次出现的片段，AI 应该解释其已知身份和前文关联，而不能泄露后续剧情。
-
-## 当前能力
-
-- 电影、电视剧、动漫、综艺、演唱会、纪录片等媒体分类
-- TMDB 元数据、海报、背景图、演员与分集信息
-- 最近播放、续播进度、收藏、全局搜索与自动扫描
-- 电视剧按季 Tab 展示，使用 16:9 分集剧照卡片
-- 本地目录、SMB、WebDAV、Emby 和 Jellyfin 媒体来源
-- 资源库管理：添加、编辑、导入和删除网络资源，并区分本地下载与远程来源
-- 跨设备数据库导入/导出，覆盖安装时保留现有数据
-- 数字文件名剧集识别、旁车文件清理、重复剧集修复和同剧重复卡片合并
-- **Media Intelligence Layer**：本地字幕旁车入库、场景分段、离线语义索引
-- **Ask Filmly / Cmd+K**：自然语言搜索标题、对白与场景时间点
-- **AI Companion**：无剧透问答、依据时间轴回看、智能跳过片头/片尾
-- **Filmly Conversations**：持久会话库、可预览 Agent 计划、Spotlight 命令面板
-- macOS VLCKit 3.7.3、Windows libVLC 与 iOS / Android MobileVLCKit / libVLC 原生播放
-- 硬件解码、音轨、字幕轨道、外挂字幕、播放缓冲、进度拖动、倍速、音量、上下集与自动连播
-- macOS / Windows 窗口拖动、双击最大化、全屏和桌面键盘快捷键
-- 窄屏底部导航、移动端双击手势与沉浸式播放交互
-
-## 平台状态
-
-| 平台 | 状态 | 说明 |
-| --- | --- | --- |
-| macOS | 可运行 | 使用 VLCKit 3.7.3 原生播放器与沙盒数据库 |
-| Windows | 可运行 | 使用 Windows Runner 与 libVLC 原生播放器 |
-| iOS | 可运行 | iOS Runner、系统文件导入、MobileVLCKit 播放与数据库迁移 |
-| Android | 可运行 | Android Runner、系统文件导入与 libVLC 播放 |
-
-## 技术方向
-
-### 媒体理解层
-
-导入视频后，逐步建立以下结构化信息：
-
-```text
-影片
-├── 人物与人物关系
-├── 场景、地点与事件
-├── 对白与字幕时间轴
-├── 情绪、主题与关键概念
-└── 截图、向量索引与可播放时间点
-```
-
-实现上会优先采用可替换、可本地运行的组件：语音转录、字幕翻译、视觉理解、向量索引和可选的远程大模型。没有 AI 服务时，基础媒体库和播放器仍然完整可用。
-
-### Agent 安全边界
-
-任何会影响文件或媒体库的自动化操作都遵循：
-
-1. 先分析并展示计划
-2. 允许用户预览和修改范围
-3. 执行前明确确认
-4. 保留备份或提供撤销路径
-
-## 开发
+### Flutter 跨端（Windows / 共享测试）
 
 ```bash
 flutter pub get
-flutter run -d macos
-# Windows 主机：flutter run -d windows
-# iOS：flutter run -d <ios-device-id>
-# Android：flutter run -d <android-device-id>
+flutter run -d macos      # 或 windows / ios / android
+flutter analyze lib test
+flutter test $(find test -name '*_test.dart' ! -name 'integration_smb_real_test.dart' | sort)
 ```
-
-质量检查：
-
-```bash
-flutter analyze lib
-flutter test $(ls test/*.dart | grep -v integration_smb_real | grep -v ui_automation)
-flutter build macos --release
-flutter build apk --debug
-flutter build ios --simulator
-```
-
-环境依赖测试：
-
-- `integration_smb_real_test.dart` 需要可访问的局域网 SMB 服务。
-- `ui_automation_test.dart` 需要正在运行的应用和 Flutter VM Service。
-
-## 参与路线图
-
-当前最适合贡献的方向：
-
-- AI 字幕流水线：ASR、翻译、时间轴校准和字幕编辑
-- 多模态索引：对白、画面、截图与播放时间点的统一数据模型
-- Ask Filmly：自然语言检索、结果解释和时间轴跳转
-- AI Companion：当前进度感知和无剧透上下文窗口
-- 本地模型适配：让用户可以在不上传视频的情况下运行核心 AI 能力
-- 跨平台体验：保持 macOS、Windows、iOS 和 Android 的能力一致，同时尊重端特性
-
-## 技术栈
-
-- UI：Flutter、Material 3
-- 状态管理：Riverpod
-- 路由：`go_router`
-- 播放：VLCKit 3.7.3（macOS）/ libVLC（Windows、Android）/ MobileVLCKit（iOS）
-- 数据库：Drift / SQLite
-- 网络媒体：SMB Range 代理、WebDAV、Emby / Jellyfin
-- 桌面窗口：`window_manager` + macOS / Windows 原生窗口桥接
 
 ---
 
