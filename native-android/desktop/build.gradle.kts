@@ -43,7 +43,7 @@ compose.desktop {
             )
             packageName = "Open Filmly"
             packageVersion = "1.1.0"
-            description = "Open Filmly 本地与局域网多媒体播放器与 AI 影视库"
+            description = "Open Filmly Desktop Media Player and Personal Media OS"
             vendor = "Open Filmly"
             licenseFile.set(project.file("packaging/THIRD-PARTY-LICENSES.txt"))
             appResourcesRootDir.set(

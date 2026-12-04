@@ -145,8 +145,12 @@ try {
     Compress-Archive -Path (Join-Path $distRoot "*") -DestinationPath $portableZipPath -Force
 
     Write-Host "Running Gradle packageMsi..."
-    & .\gradlew.bat :desktop:packageMsi --no-daemon
+    & .\gradlew.bat :desktop:packageMsi --no-daemon --info
     if ($LASTEXITCODE -ne 0) {
+        Get-ChildItem -Path (Join-Path $nativeAndroidDir "desktop\build\compose\logs\packageMsi") -Filter "*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "=== $($_.Name) ==="
+            Get-Content $_.FullName | Select-Object -Last 80 | ForEach-Object { Write-Host $_ }
+        }
         throw "Gradle packageMsi failed with exit code $LASTEXITCODE"
     }
 

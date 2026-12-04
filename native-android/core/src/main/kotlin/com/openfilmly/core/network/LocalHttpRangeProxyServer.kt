@@ -154,10 +154,13 @@ class LocalHttpRangeProxyServer {
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
-        for (client in activeClients.toList()) {
+        // 使用 ConcurrentHashMap 弱一致迭代器关闭活跃客户端，避免并发 remove 时 toList() 抛出 NoSuchElementException。
+        val iterator = activeClients.iterator()
+        while (iterator.hasNext()) {
+            val client = iterator.next()
+            iterator.remove()
             runCatching { client.close() }
         }
-        activeClients.clear()
         scope?.cancel()
         scope = null
     }
