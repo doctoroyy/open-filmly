@@ -57,6 +57,14 @@ extension AppState {
             #endif
             for spec in specs {
                 try? await Task.sleep(nanoseconds: 450_000_000)
+                if spec.hasPrefix("wait:") {
+                    let ms = UInt64(spec.dropFirst("wait:".count)) ?? 0
+                    FilmlyLog.info(.app, "调试路由等待", ["waitMs": "\(ms)"])
+                    if ms > 0 {
+                        try? await Task.sleep(nanoseconds: ms * 1_000_000)
+                    }
+                    continue
+                }
                 self.applyDebugRoute(spec)
             }
             #if os(macOS)
@@ -110,6 +118,9 @@ extension AppState {
         case "play", "playep", "playbad":
             // play:<mediaId>[@@<起播毫秒>] / playep:<showId>||<季>x<集>[@@<毫秒>] / playbad:（不可达 SMB 片源，验收错误态）
             playerDebugPlay(kind: kind, value: value)
+        case "closeplay":
+            FilmlyLog.info(.playback, "调试路由触发关闭播放器")
+            debugClosePlayerRequest += 1
         default:
             break
         }

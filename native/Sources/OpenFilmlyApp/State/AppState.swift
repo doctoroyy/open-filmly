@@ -132,6 +132,9 @@ public final class AppState {
 
     public var activePlayback: ActivePlaybackContext?
     public var showCommandPalette: Bool = false
+    #if DEBUG
+    public var debugClosePlayerRequest: Int = 0
+    #endif
 
     // 壳层状态（shell 任务维护，方法实现见 `AppState+Shell.swift`）
     /// Agent 页的初始提示词 / 斜杠指令（对应 Flutter `/agent?prompt=`），由 Agent 页读取后置 nil。
@@ -214,6 +217,8 @@ public final class AppState {
 
     public func bootstrap() async {
         guard !isReady else { return }
+        let bootStart = ProcessInfo.processInfo.systemUptime
+        FilmlyLog.info(.app, "AppState.bootstrap 开始")
         do {
             let appDb: AppDatabase
             let intelDb: IntelligenceStore
@@ -302,8 +307,18 @@ public final class AppState {
             }
             #endif
             isReady = true
+            let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - bootStart) * 1000).rounded())
+            FilmlyLog.info(.app, "AppState.bootstrap 完成", [
+                "elapsedMs": "\(elapsedMs)",
+                "mediaCount": "\(allMedia.count)",
+            ])
             applyDebugLaunchRouteIfNeeded()
         } catch {
+            let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - bootStart) * 1000).rounded())
+            FilmlyLog.error(.app, "AppState.bootstrap 失败", [
+                "elapsedMs": "\(elapsedMs)",
+                "error": error.localizedDescription,
+            ])
             statusBanner = "初始化失败：\(error.localizedDescription)"
             isReady = true
         }
@@ -312,25 +327,27 @@ public final class AppState {
     /// 刷新 UI 所有数据快照。
     public func reloadAllData() async throws {
         guard let mediaRepo, let configRepo, let progressRepo, let intelligenceStore else { return }
-        config = try await configRepo.loadAppConfig()
-        themePreference = FilmlyThemePreference.fromStorage(config.themeMode)
-        allMedia = try await mediaRepo.fetchAllMedia()
-        await rebuildLibrarySnapshot()
-        continueWatching = try await progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
-        recentPlayed = try await progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
-        smartCollections = try await intelligenceStore.smartCollections.fetchAll()
-        let profiles = try await intelligenceStore.technicalProfiles.fetchAll()
-        technicalProfiles = Dictionary(uniqueKeysWithValues: profiles.map { ($0.mediaId, $0) })
-        conversations = try await intelligenceStore.conversations.fetchConversations()
-        if activeConversationId == nil {
-            activeConversationId = conversations.first?.id
+        try await FilmlyLog.measure(.data, "reloadAllData") {
+            config = try await configRepo.loadAppConfig()
+            themePreference = FilmlyThemePreference.fromStorage(config.themeMode)
+            allMedia = try await mediaRepo.fetchAllMedia()
+            await rebuildLibrarySnapshot()
+            continueWatching = try await progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
+            recentPlayed = try await progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
+            smartCollections = try await intelligenceStore.smartCollections.fetchAll()
+            let profiles = try await intelligenceStore.technicalProfiles.fetchAll()
+            technicalProfiles = Dictionary(uniqueKeysWithValues: profiles.map { ($0.mediaId, $0) })
+            conversations = try await intelligenceStore.conversations.fetchConversations()
+            if activeConversationId == nil {
+                activeConversationId = conversations.first?.id
+            }
+            if let cid = activeConversationId {
+                activeMessages = try await intelligenceStore.conversations.fetchMessages(conversationId: cid)
+            }
+            pendingAgentRuns = try await intelligenceStore.agentRuns.fetchRecent(limit: 20)
+            aiJobs = try await intelligenceStore.jobs.fetchRecent(limit: 20)
+            imageCacheBytes = await FilmlyImageCache.shared.diskUsageBytes()
         }
-        if let cid = activeConversationId {
-            activeMessages = try await intelligenceStore.conversations.fetchMessages(conversationId: cid)
-        }
-        pendingAgentRuns = try await intelligenceStore.agentRuns.fetchRecent(limit: 20)
-        aiJobs = try await intelligenceStore.jobs.fetchRecent(limit: 20)
-        imageCacheBytes = await FilmlyImageCache.shared.diskUsageBytes()
     }
 
     // MARK: - 导航辅助

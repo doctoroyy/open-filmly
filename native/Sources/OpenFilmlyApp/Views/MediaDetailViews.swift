@@ -31,6 +31,18 @@ public struct MediaDetailView: View {
     public var body: some View {
         GeometryReader { geo in
             page(contentWidth: geo.size.width, topInset: geo.safeAreaInsets.top)
+                .onAppear {
+                    FilmlyLog.info(.ui, "MediaDetailView onAppear", [
+                        "mediaId": mediaId,
+                        "width": "\(Int(geo.size.width.rounded()))",
+                    ])
+                }
+                .onDisappear {
+                    FilmlyLog.info(.ui, "MediaDetailView onDisappear", [
+                        "mediaId": mediaId,
+                        "width": "\(Int(geo.size.width.rounded()))",
+                    ])
+                }
         }
         .mediaDetailDefaultTracking()
         .background(t.canvas.ignoresSafeArea())

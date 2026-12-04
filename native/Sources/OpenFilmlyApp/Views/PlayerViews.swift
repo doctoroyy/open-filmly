@@ -50,6 +50,12 @@ public struct PlayerView: View {
         .onDisappear {
             model?.viewDidDisappear()
         }
+        #if DEBUG
+        .onChange(of: appState.debugClosePlayerRequest) { _, _ in
+            guard let model else { return }
+            Task { await model.handleBack() }
+        }
+        #endif
     }
 }
 

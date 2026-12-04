@@ -5,11 +5,27 @@ import SwiftUI
 @main
 public struct OpenFilmlyApp: App {
     @State private var appState = AppState()
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @UIApplicationDelegateAdaptor(ShellAppDelegate.self) private var appDelegate
     #endif
 
-    public init() {}
+    public init() {
+        FilmlyLog.bootstrap()
+        FilmlyHangWatchdog.shared.start()
+        #if canImport(MetricKit)
+        FilmlyMetricKitReporter.shared.start()
+        #endif
+    }
+
+    private static func scenePhaseLabel(_ phase: ScenePhase) -> String {
+        switch phase {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown"
+        }
+    }
 
     public var body: some Scene {
         #if os(macOS)
@@ -18,6 +34,12 @@ public struct OpenFilmlyApp: App {
         Window("Open Filmly", id: "main") {
             AppShellView()
                 .environment(appState)
+                .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
+                    FilmlyLog.info(.lifecycle, "场景阶段变化", [
+                        "from": Self.scenePhaseLabel(oldPhase),
+                        "to": Self.scenePhaseLabel(newPhase),
+                    ])
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
@@ -78,6 +100,12 @@ public struct OpenFilmlyApp: App {
         WindowGroup {
             AppShellView()
                 .environment(appState)
+                .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
+                    FilmlyLog.info(.lifecycle, "场景阶段变化", [
+                        "from": Self.scenePhaseLabel(oldPhase),
+                        "to": Self.scenePhaseLabel(newPhase),
+                    ])
+                }
         }
         #endif
     }

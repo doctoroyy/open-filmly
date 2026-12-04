@@ -151,6 +151,10 @@ public extension AppState {
         default:
             break
         }
+        FilmlyLog.info(.navigation, "shellGo", [
+            "target": target.id,
+            "sidebar": "\(usesSidebarLayout)",
+        ])
 
         if usesSidebarLayout {
             shellWithoutSystemAnimation {
@@ -197,6 +201,7 @@ public extension AppState {
 
     /// 切换移动端一级 Tab（等价 `context.go('/' | '/sources' | '/search' | '/me')`）。
     func shellSelectDockTab(_ tab: FilmlyDockTab) {
+        FilmlyLog.info(.navigation, "shellSelectDockTab", ["tab": tab.rawValue])
         switch tab {
         case .home: homeNavPath.removeAll()
         case .sources: sourcesNavPath.removeAll()
@@ -208,6 +213,10 @@ public extension AppState {
 
     /// 等价 Flutter `context.push(...)`：在当前内容栈上压入页面。
     func shellPush(_ destination: AppDestination) {
+        FilmlyLog.info(.navigation, "shellPush", [
+            "dest": destination.id,
+            "sidebar": "\(usesSidebarLayout)",
+        ])
         switch destination {
         case .askFilmly:
             openAgent(prompt: "/find")
@@ -239,6 +248,10 @@ public extension AppState {
 
     /// 等价 Flutter `context.canPop() ? context.pop() : context.go('/')`。
     func shellGoBack() {
+        FilmlyLog.info(.navigation, "shellGoBack", [
+            "sidebar": "\(usesSidebarLayout)",
+            "depth": "\(usesSidebarLayout ? homeNavPath.count : shellMobilePath.count)",
+        ])
         if usesSidebarLayout {
             if homeNavPath.isEmpty {
                 shellGo(.home)

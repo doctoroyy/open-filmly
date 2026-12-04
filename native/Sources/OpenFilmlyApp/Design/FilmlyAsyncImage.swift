@@ -154,6 +154,10 @@ public struct FilmlyPosterImage: View {
                 loadedImage = img
             } else {
                 didFailLoad = true
+                FilmlyLog.warning(.network, "本地海报解码失败", [
+                    "host": "local",
+                    "file": url.lastPathComponent,
+                ])
             }
             return
         }
@@ -164,9 +168,18 @@ public struct FilmlyPosterImage: View {
                 loadedImage = img
             } else {
                 didFailLoad = true
+                FilmlyLog.warning(.network, "网络海报解码失败", [
+                    "host": url.host ?? "unknown",
+                    "file": url.lastPathComponent,
+                ])
             }
         } catch {
             didFailLoad = true
+            FilmlyLog.warning(.network, "网络海报加载失败", [
+                "host": url.host ?? "unknown",
+                "file": url.lastPathComponent,
+                "error": error.localizedDescription,
+            ])
         }
     }
 
@@ -226,10 +239,17 @@ public struct FilmlyBackdropImage: View {
                 }.value.image
                 return
             }
-            if let data = try? await FilmlyImageCache.shared.loadImageData(from: url, maxPixelSize: 1280) {
+            do {
+                let data = try await FilmlyImageCache.shared.loadImageData(from: url, maxPixelSize: 1280)
                 loadedImage = await Task.detached(priority: .userInitiated) {
                     FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(data: data)))
                 }.value.image
+            } catch {
+                FilmlyLog.warning(.network, "剧照背景加载失败", [
+                    "host": url.host ?? "unknown",
+                    "file": url.lastPathComponent,
+                    "error": error.localizedDescription,
+                ])
             }
         }
     }

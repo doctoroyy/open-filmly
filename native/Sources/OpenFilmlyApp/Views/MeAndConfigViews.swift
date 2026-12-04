@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 // MARK: - 「我的」页（对应 Flutter `lib/features/home/me_page.dart`）
@@ -240,6 +242,8 @@ public struct ConfigView: View {
     @State private var aiWorking = false
     @State private var showManualFolderEditor = false
     @State private var showOpenSourceSheet = false
+    @State private var exportingDiagnostics = false
+    @State private var diagnosticsShareItem: DiagnosticsArchiveItem?
 
     // 数据迁移
     @State private var showImportPicker = false
@@ -305,6 +309,14 @@ public struct ConfigView: View {
         .sheet(isPresented: $showOpenSourceSheet) {
             OpenSourceLicensesSheet()
                 .environment(\.filmlyTokens, t)
+        }
+        .sheet(item: $diagnosticsShareItem) { item in
+            #if os(iOS)
+            DiagnosticsActivityShareSheet(activityItems: [item.url])
+            #else
+            DiagnosticsExportSheet(url: item.url)
+                .environment(\.filmlyTokens, t)
+            #endif
         }
     }
 
@@ -721,6 +733,30 @@ public struct ConfigView: View {
                 legalLinkRow(icon: "questionmark.circle", title: "技术支持", url: "https://filmly.doctoroyy.net/support")
                 dividerHairline
                 Button {
+                    exportDiagnosticsArchive()
+                } label: {
+                    HStack(spacing: 12) {
+                        FilmlyIcon("ladybug", size: 15)
+                            .foregroundStyle(t.textSecondary)
+                        Text(exportingDiagnostics ? "正在打包诊断日志…" : "导出诊断日志")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(t.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if exportingDiagnostics {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            SmcChevron(size: 16)
+                        }
+                    }
+                    .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(exportingDiagnostics)
+                .accessibilityIdentifier("config_export_diagnostics_button")
+                dividerHairline
+                Button {
                     showOpenSourceSheet = true
                 } label: {
                     HStack(spacing: 12) {
@@ -754,6 +790,24 @@ public struct ConfigView: View {
 
     private var dividerHairline: some View {
         Rectangle().fill(t.divider).frame(height: 0.5)
+    }
+
+    private func exportDiagnosticsArchive() {
+        guard !exportingDiagnostics else { return }
+        exportingDiagnostics = true
+        Task {
+            do {
+                let url = try await Task.detached(priority: .userInitiated) {
+                    try FilmlyLog.exportArchive()
+                }.value
+                FilmlyLog.info(.app, "用户触发导出诊断日志", ["file": url.lastPathComponent])
+                diagnosticsShareItem = DiagnosticsArchiveItem(url: url)
+            } catch {
+                FilmlyLog.warning(.app, "导出诊断日志失败", ["error": error.localizedDescription])
+                appState.showToast("导出诊断日志失败：\(error.localizedDescription)")
+            }
+            exportingDiagnostics = false
+        }
     }
 
     private func legalLinkRow(icon: String, title: String, url: String) -> some View {
@@ -1319,3 +1373,59 @@ private struct OpenSourceLicensesSheet: View {
         )
     }
 }
+
+private struct DiagnosticsArchiveItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+#if os(iOS)
+private struct DiagnosticsActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+#elseif os(macOS)
+private struct DiagnosticsExportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.filmlyTokens) private var t
+
+    let url: URL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                FilmlyIcon("ladybug", size: 17)
+                    .foregroundStyle(t.accent)
+                Text("诊断日志已就绪")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(t.textPrimary)
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(t.textSecondary)
+            }
+
+            Text(url.lastPathComponent)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(t.textSecondary)
+                .lineLimit(2)
+
+            HStack(spacing: 10) {
+                ShareLink("分享诊断日志包", item: url)
+                    .buttonStyle(.borderedProminent)
+                FilmlyButton("在访达中显示", systemImage: "folder", variant: .secondary) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 360)
+        .background(t.canvas)
+    }
+}
+#endif
