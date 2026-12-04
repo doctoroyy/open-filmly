@@ -340,24 +340,183 @@ final class ShellKeyMonitor {
 @MainActor
 enum ShellOrientationLock {
     static weak var appState: AppState?
+    static var isClosingPlayer = false
 
     static var supportedOrientations: UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
-        return appState?.activePlayback != nil ? .landscape : .portrait
+        let isPlaying = appState?.activePlayback != nil
+        let mask: UIInterfaceOrientationMask = (isClosingPlayer || !isPlaying) ? .portrait : .landscape
+        FilmlyLog.debug(.orientation, "查询支持方向", [
+            "current": currentSceneOrientationLabel(),
+            "isPlaying": "\(isPlaying)",
+            "isClosing": "\(isClosingPlayer)",
+            "mask": describeMask(mask),
+        ])
+        return mask
     }
 
-    /// 播放器打开 / 关闭后让系统重新读取可用方向；关闭时把手机转回竖屏。
+    /// 递归沿每个窗口的 `rootViewController` 与 `presentedViewController` 链通知系统重读支持方向。
+    static func refreshSupportedOrientationsChain(in targetScene: UIWindowScene? = nil) {
+        let scenes: [UIWindowScene] = targetScene.map { [$0] }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for windowScene in scenes {
+            for window in windowScene.windows {
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
+            }
+        }
+    }
+
+    /// 播放器退出前先把手机端转回竖屏，避免全屏 dismiss 动画与方向旋转并发导致卡死。
+    static func rotateToPortraitBeforeDismiss() async {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        isClosingPlayer = true
+        refreshSupportedOrientationsChain()
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard scenes.contains(where: { !$0.interfaceOrientation.isPortrait }) else {
+            FilmlyLog.info(.orientation, "旋转完成 current=\(currentSceneOrientationLabel()) waitedMs=0")
+            return
+        }
+
+        FilmlyLog.info(.orientation, "dismiss 前请求转回竖屏", ["current": currentSceneOrientationLabel()])
+        for windowScene in scenes where !windowScene.interfaceOrientation.isPortrait {
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+                FilmlyLog.warning(.orientation, "rotateToPortraitBeforeDismiss 请求竖屏失败", [
+                    "error": error.localizedDescription,
+                    "current": Self.currentSceneOrientationLabel(),
+                ])
+            }
+        }
+
+        let start = ProcessInfo.processInfo.systemUptime
+        var waitedMs = 0
+        while waitedMs < 800 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            waitedMs = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+            let allPortrait = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .allSatisfy { $0.interfaceOrientation.isPortrait }
+            if allPortrait {
+                FilmlyLog.info(.orientation, "旋转完成 current=\(currentSceneOrientationLabel()) waitedMs=\(waitedMs)")
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                return
+            }
+        }
+
+        FilmlyLog.warning(.orientation, "旋转等待超时 current=\(currentSceneOrientationLabel()) waitedMs=\(waitedMs)")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+
+    /// 播放器打开 / 关闭后让系统重新读取可用方向；关闭时仅在仍非竖屏时兜底请求转回竖屏。
     static func playbackPresentationDidChange(isPlaying: Bool) {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            }
-            if !isPlaying {
-                windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            let current = describeOrientation(windowScene.interfaceOrientation)
+            FilmlyLog.info(.orientation, "播放展示状态变更，刷新方向限制", [
+                "isPlaying": "\(isPlaying)",
+                "current": current,
+                "mask": (isClosingPlayer || !isPlaying) ? "portrait" : "landscape",
+            ])
+            refreshSupportedOrientationsChain(in: windowScene)
+            if !isPlaying, !windowScene.interfaceOrientation.isPortrait {
+                FilmlyLog.info(.orientation, "兜底请求转回竖屏", ["current": current])
+                windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+                    FilmlyLog.warning(.orientation, "requestGeometryUpdate(.portrait) 失败", [
+                        "error": error.localizedDescription,
+                        "current": Self.currentSceneOrientationLabel(),
+                    ])
+                }
             }
         }
+    }
+
+    /// 关闭播放器约 1 秒后采集窗口层级、presented 链与导航栈手势状态快照。
+    static func logPostDismissSnapshot() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        var windowSummaries: [String] = []
+        var firstNav: UINavigationController?
+
+        for (index, window) in windows.enumerated() {
+            let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? "nil"
+            var presentedNames: [String] = []
+            var cursor = window.rootViewController?.presentedViewController
+            while let current = cursor {
+                presentedNames.append(String(describing: type(of: current)))
+                cursor = current.presentedViewController
+            }
+            let presentedChain = presentedNames.isEmpty ? "none" : presentedNames.joined(separator: " > ")
+            let bounds = "\(Int(window.bounds.width.rounded()))x\(Int(window.bounds.height.rounded()))"
+            windowSummaries.append(
+                "#\(index)(key=\(window.isKeyWindow),hidden=\(window.isHidden),interact=\(window.isUserInteractionEnabled),bounds=\(bounds),root=\(rootName),presented=\(presentedChain))"
+            )
+            if firstNav == nil, let root = window.rootViewController {
+                firstNav = findNavigationController(in: root)
+            }
+        }
+
+        var meta: [String: String] = [
+            "orientation": currentSceneOrientationLabel(),
+            "windowCount": "\(windows.count)",
+            "windows": windowSummaries.joined(separator: "; "),
+        ]
+        if let nav = firstNav {
+            meta["navFound"] = "true"
+            meta["navCount"] = "\(nav.viewControllers.count)"
+            meta["transitionCoordinator"] = "\(nav.transitionCoordinator != nil)"
+            meta["popEnabled"] = "\(nav.interactivePopGestureRecognizer?.isEnabled ?? false)"
+            meta["popState"] = "\(nav.interactivePopGestureRecognizer?.state.rawValue ?? -1)"
+        } else {
+            meta["navFound"] = "false"
+        }
+        FilmlyLog.info(.ui, "关闭播放器后界面快照", meta)
+    }
+
+    private static func findNavigationController(in controller: UIViewController) -> UINavigationController? {
+        if let nav = controller as? UINavigationController {
+            return nav
+        }
+        for child in controller.children {
+            if let found = findNavigationController(in: child) {
+                return found
+            }
+        }
+        if let presented = controller.presentedViewController {
+            return findNavigationController(in: presented)
+        }
+        return nil
+    }
+
+    static func currentSceneOrientationLabel() -> String {
+        for scene in UIApplication.shared.connectedScenes {
+            if let windowScene = scene as? UIWindowScene {
+                return describeOrientation(windowScene.interfaceOrientation)
+            }
+        }
+        return "none"
+    }
+
+    static func describeOrientation(_ orientation: UIInterfaceOrientation) -> String {
+        switch orientation {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .unknown: return "unknown"
+        @unknown default: return "other(\(orientation.rawValue))"
+        }
+    }
+
+    static func describeMask(_ mask: UIInterfaceOrientationMask) -> String {
+        if mask == .all { return "all" }
+        if mask == .landscape { return "landscape" }
+        if mask == .portrait { return "portrait" }
+        return "mask(\(mask.rawValue))"
     }
 }
 
@@ -448,13 +607,24 @@ final class ShellSwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         MainActor.assumeIsolated {
             guard let navigation = navigationController ?? (gestureRecognizer.view?.next as? UINavigationController) else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "missingNavigationController"])
                 return false
             }
             // 转场动画进行中或有模态弹窗时禁止触发侧滑，防止 UIKit 转场状态机死锁。
-            guard navigation.viewControllers.count > 1,
-                  navigation.transitionCoordinator == nil,
-                  navigation.topViewController?.transitionCoordinator == nil,
-                  navigation.presentedViewController == nil else {
+            guard navigation.viewControllers.count > 1 else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "count<=1"])
+                return false
+            }
+            guard navigation.transitionCoordinator == nil else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "navigationTransitionCoordinator"])
+                return false
+            }
+            guard navigation.topViewController?.transitionCoordinator == nil else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "topTransitionCoordinator"])
+                return false
+            }
+            guard navigation.presentedViewController == nil else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "presentedViewController"])
                 return false
             }
             return true

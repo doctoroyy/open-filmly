@@ -279,18 +279,51 @@ final class PlayerSessionModel {
     /// 关闭播放器（返回键 / Esc / 错误浮层「返回」）。
     func handleBack() async {
         guard !closed else { return }
-        // 先标记关闭并立刻退出播放页 UI，避免网络/数据库慢导致返回键卡死。
+        let backStart = ProcessInfo.processInfo.systemUptime
+        FilmlyLog.info(.playback, "handleBack 开始", [
+            "mediaId": baseMedia.id,
+            "episodeId": currentEpisode?.id ?? "-",
+        ])
+        // 先标记关闭并先把手机转回竖屏，避免全屏 dismiss 动画与屏幕旋转并发卡死。
         markClosing()
+        FilmlyLog.info(.playback, "handleBack 已标记关闭", ["mediaId": baseMedia.id])
+        #if os(iOS)
+        await ShellOrientationLock.rotateToPortraitBeforeDismiss()
+        #endif
         restorePlatformAfterPlayback()
+        FilmlyLog.info(.playback, "handleBack 已恢复平台状态", ["mediaId": baseMedia.id])
         appState.activePlayback = nil
+        FilmlyLog.info(.playback, "handleBack 已置空 activePlayback", ["mediaId": baseMedia.id])
+        #if os(iOS)
+        Task { @MainActor in
+            await Task.yield()
+            ShellOrientationLock.isClosingPlayer = false
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            ShellOrientationLock.logPostDismissSnapshot()
+        }
+        #endif
         await finalizeShutdown()
+        let shutdownMs = Int(((ProcessInfo.processInfo.systemUptime - backStart) * 1000).rounded())
+        FilmlyLog.info(.playback, "handleBack finalizeShutdown 完成", [
+            "mediaId": baseMedia.id,
+            "elapsedMs": "\(shutdownMs)",
+        ])
         let state = appState
-        Task { try? await state.reloadAllData() }
+        Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await state.reloadAllData()
+        }
     }
 
     /// 视图被直接移除（没走返回流程）时的兜底清理。
     func viewDidDisappear() {
-        guard !closed else { return }
+        guard !closed else {
+            FilmlyLog.debug(.playback, "PlayerView viewDidDisappear（已关闭）", ["mediaId": baseMedia.id])
+            return
+        }
+        FilmlyLog.notice(.playback, "PlayerView viewDidDisappear 触发兜底清理", ["mediaId": baseMedia.id])
         markClosing()
         restorePlatformAfterPlayback()
         Task {
@@ -314,6 +347,16 @@ final class PlayerSessionModel {
     private func finalizeShutdown() async {
         await persistProgress(force: true)
         await engine.teardown()
+        #if os(iOS)
+        Task.detached(priority: .utility) {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                FilmlyLog.info(.playback, "AVAudioSession 已后台停用")
+            } catch {
+                FilmlyLog.warning(.playback, "AVAudioSession 后台停用失败", ["error": error.localizedDescription])
+            }
+        }
+        #endif
     }
 
     // MARK: - 打开媒体
@@ -350,6 +393,13 @@ final class PlayerSessionModel {
             if generation == openGeneration { isSwitching = false }
         }
 
+        let openStart = ProcessInfo.processInfo.systemUptime
+        FilmlyLog.info(.playback, "开始打开媒体", [
+            "mediaId": baseMedia.id,
+            "episodeId": currentEpisode?.id ?? "-",
+            "startAtMs": "\(startAt ?? 0)",
+        ])
+
         do {
             if baseMedia.type == .tv, currentEpisode == nil {
                 throw PlaybackResolverError.noEpisodes
@@ -365,13 +415,27 @@ final class PlayerSessionModel {
             await engine.setRate(rate)
             await engine.play()
             isSwitching = false
+            let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - openStart) * 1000).rounded())
+            FilmlyLog.info(.playback, "媒体打开并起播成功", [
+                "mediaId": baseMedia.id,
+                "episodeId": currentEpisode?.id ?? "-",
+                "elapsedMs": "\(elapsedMs)",
+            ])
             // 首帧出来（或缓冲稳定且已知时长）之前保持 opening，避免黑屏时加载圈提前消失。
             await loadExternalSubtitles(source: source, generation: generation)
         } catch {
             guard generation == openGeneration, !closed else { return }
             opening = false
             buffering = false
-            self.error = "无法打开媒体：\(Self.describe(error))"
+            let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - openStart) * 1000).rounded())
+            let desc = Self.describe(error)
+            FilmlyLog.warning(.playback, "打开媒体失败", [
+                "mediaId": baseMedia.id,
+                "episodeId": currentEpisode?.id ?? "-",
+                "elapsedMs": "\(elapsedMs)",
+                "error": desc,
+            ])
+            self.error = "无法打开媒体：\(desc)"
         }
     }
 
@@ -1207,7 +1271,6 @@ final class PlayerSessionModel {
         platformRestored = true
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #elseif os(macOS)
         if let sleepActivity {
             ProcessInfo.processInfo.endActivity(sleepActivity)

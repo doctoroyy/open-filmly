@@ -94,20 +94,55 @@ enum PlayerPlatform {
     }
 
     /// 手机进入播放器后立即转到横屏（平板保持自由旋转）。
+    @MainActor
     static func requestLandscapeOnPhone() {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            }
-            if !windowScene.interfaceOrientation.isLandscape {
-                windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
-            }
-        }
+        ShellOrientationLock.refreshSupportedOrientationsChain()
+        requestLandscapeGeometry(attempt: 1)
         #endif
     }
+
+    #if os(iOS)
+    @MainActor
+    private static func requestLandscapeGeometry(attempt: Int) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for windowScene in scenes {
+            let current = ShellOrientationLock.describeOrientation(windowScene.interfaceOrientation)
+            let needsGeometryUpdate = !windowScene.interfaceOrientation.isLandscape
+            FilmlyLog.info(.orientation, "播放器请求横屏", [
+                "attempt": "\(attempt)",
+                "current": current,
+                "needsGeometryUpdate": "\(needsGeometryUpdate)",
+                "mask": ShellOrientationLock.describeMask(ShellOrientationLock.supportedOrientations),
+            ])
+            guard needsGeometryUpdate else { continue }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { error in
+                FilmlyLog.warning(.orientation, "requestGeometryUpdate(.landscape) 失败", [
+                    "attempt": "\(attempt)",
+                    "error": error.localizedDescription,
+                    "current": ShellOrientationLock.currentSceneOrientationLabel(),
+                ])
+                if attempt == 1 {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard ShellOrientationLock.appState?.activePlayback != nil else { return }
+                        ShellOrientationLock.refreshSupportedOrientationsChain()
+                        requestLandscapeGeometry(attempt: 2)
+                    }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard ShellOrientationLock.appState?.activePlayback != nil else { return }
+                FilmlyLog.info(.orientation, "播放器请求横屏结果", [
+                    "attempt": "\(attempt)",
+                    "current": ShellOrientationLock.currentSceneOrientationLabel(),
+                ])
+            }
+        }
+    }
+    #endif
 }
 
 // MARK: - 图标
