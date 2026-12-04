@@ -56,14 +56,40 @@ try {
     }
     else {
         $vlcArchiveName = "vlc-$VlcVersion-win64.7z"
-        $vlcDownloadUrl = "https://get.videolan.org/vlc/$VlcVersion/win64/$vlcArchiveName"
+        $candidateUrls = @(
+            "https://download.videolan.org/pub/videolan/vlc/$VlcVersion/win64/$vlcArchiveName",
+            "https://get.videolan.org/vlc/$VlcVersion/win64/$vlcArchiveName"
+        )
         $tempWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("openfilmly-vlc-" + [System.Guid]::NewGuid().ToString("N"))
         $archivePath = Join-Path $tempWorkDir $vlcArchiveName
         $extractDir = Join-Path $tempWorkDir "extracted"
         New-Item -ItemType Directory -Force -Path $tempWorkDir, $extractDir | Out-Null
 
-        Write-Host "Downloading official LGPL LibVLC from $vlcDownloadUrl ..."
-        Invoke-WebRequest -Uri $vlcDownloadUrl -OutFile $archivePath
+        $downloadedOk = $false
+        foreach ($vlcDownloadUrl in $candidateUrls) {
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+                Write-Host "Downloading official LGPL LibVLC from $vlcDownloadUrl (attempt $attempt) ..."
+                try {
+                    if (Test-Path $archivePath) { Remove-Item -Path $archivePath -Force }
+                    Invoke-WebRequest -Uri $vlcDownloadUrl -OutFile $archivePath -MaximumRedirection 10 -UseBasicParsing
+                    $fileInfo = Get-Item $archivePath
+                    $header = [System.IO.File]::ReadAllBytes($archivePath) | Select-Object -First 6
+                    $is7zMagic = ($header.Count -eq 6 -and $header[0] -eq 0x37 -and $header[1] -eq 0x7A -and $header[2] -eq 0xBC -and $header[3] -eq 0xAF -and $header[4] -eq 0x27 -and $header[5] -eq 0x1C)
+                    if ($fileInfo.Length -gt 10MB -and $is7zMagic) {
+                        $downloadedOk = $true
+                        break
+                    }
+                    Write-Warning "Downloaded payload from $vlcDownloadUrl is not a valid 7z archive (size=$($fileInfo.Length))."
+                } catch {
+                    Write-Warning "Failed downloading from $vlcDownloadUrl : $_"
+                }
+                Start-Sleep -Seconds 2
+            }
+            if ($downloadedOk) { break }
+        }
+        if (-not $downloadedOk) {
+            throw "Failed to download a valid $vlcArchiveName archive from VideoLAN."
+        }
 
         $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
         if (-not $sevenZip) {
