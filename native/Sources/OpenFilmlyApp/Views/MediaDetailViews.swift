@@ -1,3 +1,4 @@
+import CoreText
 import OpenFilmlyCore
 import SwiftUI
 
@@ -340,19 +341,49 @@ private struct MediaDetailScrollOffsetKey: PreferenceKey {
     }
 }
 
-/// 顶部全出血封面时返回键透明悬浮；向下滚动后平滑过渡为磨砂导航栏与居中片名，避免返回键压住正文。
-private struct MediaDetailMobileScaffold<Content: View>: View {
-    @Environment(\.filmlyTokens) private var t
+@Observable
+@MainActor
+private final class MediaDetailScrollState {
+    var collapse: CGFloat = 0
 
+    func update(offset: CGFloat) {
+        let next = min(1, max(0, (offset - 96) / 84))
+        if abs(next - collapse) >= 0.02 || (next == 0 && collapse != 0) || (next == 1 && collapse != 1) {
+            collapse = next
+        }
+    }
+}
+
+/// 顶部全出血封面时返回键透明悬浮；向下滚动后平滑过渡为磨砂导航栏与居中片名，避免返回键压住正文。
+/// 滚动进度由独立的 `MediaDetailScrollState` 持有，确保滚动期间仅重绘顶栏而不重建 `ScrollView` 正文。
+private struct MediaDetailMobileScaffold<Content: View>: View {
     let title: String
     let onBack: () -> Void
     @ViewBuilder let content: () -> Content
 
-    /// 0 = 封面完全展开，1 = 顶栏完全显现。
-    @State private var collapse: CGFloat = 0
+    @State private var scrollState = MediaDetailScrollState()
 
     var body: some View {
         ZStack(alignment: .top) {
+            scrollContainer
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+
+            MediaDetailMobileTopBar(title: title, scrollState: scrollState, onBack: onBack)
+        }
+    }
+
+    @ViewBuilder
+    private var scrollContainer: some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            ScrollView {
+                content()
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top
+            } action: { _, offset in
+                scrollState.update(offset: offset)
+            }
+        } else {
             ScrollView {
                 content()
                     .background(
@@ -365,19 +396,22 @@ private struct MediaDetailMobileScaffold<Content: View>: View {
                     )
             }
             .coordinateSpace(name: mediaDetailScrollSpace)
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
             .onPreferenceChange(MediaDetailScrollOffsetKey.self) { offset in
-                let next = min(1, max(0, (offset - 96) / 84))
-                if abs(next - collapse) >= 0.02 || (next == 0 && collapse != 0) || (next == 1 && collapse != 1) {
-                    collapse = next
-                }
+                scrollState.update(offset: offset)
             }
-
-            topBar
         }
     }
+}
 
-    private var topBar: some View {
+private struct MediaDetailMobileTopBar: View {
+    @Environment(\.filmlyTokens) private var t
+
+    let title: String
+    let scrollState: MediaDetailScrollState
+    let onBack: () -> Void
+
+    var body: some View {
+        let collapse = scrollState.collapse
         HStack(spacing: 0) {
             MediaDetailTapScale(pressedScale: 0.92, action: onBack) {
                 ZStack {
@@ -802,7 +836,7 @@ private struct MediaDetailIntro: View {
             }
 
             if !overview.isEmpty {
-                MediaDetailClampedOverview(text: overview, onShowFull: onShowOverview)
+                MediaDetailClampedOverview(text: overview, availableWidth: availableWidth, onShowFull: onShowOverview)
                     .padding(.top, 16)
             } else if media.tmdbId != nil {
                 Text("暂无剧情简介")
@@ -900,8 +934,12 @@ private struct MediaDetailIntro: View {
                     .lineLimit(1)
             }
             if !overview.isEmpty {
-                MediaDetailClampedOverview(text: overview, onShowFull: onShowOverview)
-                    .padding(.top, metaLine.isEmpty ? 0 : 6)
+                MediaDetailClampedOverview(
+                    text: overview,
+                    availableWidth: max(220, availableWidth - 200),
+                    onShowFull: onShowOverview
+                )
+                .padding(.top, metaLine.isEmpty ? 0 : 6)
             }
         }
     }
@@ -948,36 +986,23 @@ private struct MediaDetailIntro: View {
 
 // MARK: - 两行简介 + 「更多」（_ClampedOverview）
 
-private struct MediaDetailLimitedHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct MediaDetailFullHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// 固定两行简介；被截断时在第二行行尾放一个强调色「更多」，点开完整简介。
+/// 使用 CoreText 同步测量行数，彻底避免在详情滚动容器内嵌 `GeometryReader + PreferenceKey` 造成布局回流卡顿。
 private struct MediaDetailClampedOverview: View {
     @Environment(\.filmlyTokens) private var t
 
     let text: String
+    let availableWidth: CGFloat
     let onShowFull: () -> Void
-
-    @State private var limitedHeight: CGFloat = 0
-    @State private var fullHeight: CGFloat = 0
 
     private static let fontSize: CGFloat = 13
     private static let lineHeight: CGFloat = 13 * 1.55
     /// 「更多」两字的宽度（13pt × 2 + 字距）+ 2pt 余量。
     private static let moreWidth: CGFloat = 28.5
 
-    private var overflows: Bool { fullHeight > limitedHeight + 1 }
+    private var overflows: Bool {
+        Self.isTruncated(text, width: availableWidth)
+    }
 
     private var bodyText: some View {
         Text(text)
@@ -1017,38 +1042,30 @@ private struct MediaDetailClampedOverview: View {
                     }
                 }
             }
-            .background(measurement)
-            .onPreferenceChange(MediaDetailLimitedHeightKey.self) { value in
-                if abs(value - limitedHeight) > 0.5 { limitedHeight = value }
-            }
-            .onPreferenceChange(MediaDetailFullHeightKey.self) { value in
-                if abs(value - fullHeight) > 0.5 { fullHeight = value }
-            }
     }
 
-    /// 以完整可用宽度分别量出「两行」与「全文」的高度，判断是否发生截断。
-    private var measurement: some View {
-        ZStack(alignment: .topLeading) {
-            bodyText
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: MediaDetailLimitedHeightKey.self, value: geo.size.height)
-                    }
-                )
-            bodyText
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: MediaDetailFullHeightKey.self, value: geo.size.height)
-                    }
-                )
+    private static func isTruncated(_ text: String, width: CGFloat) -> Bool {
+        let usableWidth = max(120, width)
+        guard !text.isEmpty else { return false }
+        let ctFont = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let framesetter = CTFramesetterCreateWithAttributedString(attrStr)
+        let path = CGMutablePath()
+        path.addRect(CGRect(x: 0, y: 0, width: usableWidth, height: 10_000))
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: attrStr.length), path, nil)
+        let lines = CTFrameGetLines(frame)
+        let count = CFArrayGetCount(lines)
+        if count > 2 { return true }
+        if count == 2, let linePtr = CFArrayGetValueAtIndex(lines, 1) {
+            let line = unsafeBitCast(linePtr, to: CTLine.self)
+            let range = CTLineGetStringRange(line)
+            return range.location + range.length < attrStr.length
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .hidden()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        return false
     }
 }
 

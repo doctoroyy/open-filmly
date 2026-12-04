@@ -391,36 +391,86 @@ struct ShellSwipeBackEnabler: UIViewControllerRepresentable {
         }
 
         private func install() {
-            guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
-            gesture.delegate = ShellSwipeBackDelegate.shared
-            gesture.isEnabled = true
+            guard let navigation = navigationController,
+                  let gesture = navigation.interactivePopGestureRecognizer else { return }
+            ShellSwipeBackDelegate.attach(to: navigation, gesture: gesture)
         }
     }
 }
 
-@MainActor
+/// 保留系统原生 `interactivePopGestureRecognizer` 代理的其余手势协调与转场取消能力，
+/// 仅在隐藏导航栏场景下安全恢复 `gestureRecognizerShouldBegin` 判断，避免覆盖原代理导致 SwiftUI `NavigationStack` 右滑转场死锁。
 final class ShellSwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
-    static let shared = ShellSwipeBackDelegate()
+    private static let associatedKey = malloc(1)!
+    nonisolated private let lock = NSLock()
+    nonisolated(unsafe) private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
+    private weak var navigationController: UINavigationController?
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 手势挂在 UINavigationController.view 上，其下一个响应者即导航控制器本身。
-        guard let navigation = gestureRecognizer.view?.next as? UINavigationController else { return false }
-        // 转场动画进行中或有模态弹窗时禁止触发侧滑，防止 UIKit 转场状态机死锁导致整页触摸失灵。
-        guard navigation.viewControllers.count > 1,
-              navigation.transitionCoordinator == nil,
-              navigation.topViewController?.transitionCoordinator == nil,
-              navigation.presentedViewController == nil else {
-            return false
-        }
-        return true
+    init(navigationController: UINavigationController, originalDelegate: (any UIGestureRecognizerDelegate)?) {
+        self.navigationController = navigationController
+        self.originalDelegate = originalDelegate
+        super.init()
     }
 
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        // 避免边缘侧滑手势与水平滚动容器同时识别引发手势状态冲突。
-        false
+    @MainActor
+    static func attach(to navigation: UINavigationController, gesture: UIGestureRecognizer) {
+        let proxy: ShellSwipeBackDelegate
+        if let existing = objc_getAssociatedObject(navigation, associatedKey) as? ShellSwipeBackDelegate {
+            proxy = existing
+        } else {
+            let currentDelegate = gesture.delegate
+            let original = (currentDelegate is ShellSwipeBackDelegate) ? nil : currentDelegate
+            proxy = ShellSwipeBackDelegate(navigationController: navigation, originalDelegate: original)
+            objc_setAssociatedObject(navigation, associatedKey, proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        if gesture.delegate !== proxy {
+            if let current = gesture.delegate, !(current is ShellSwipeBackDelegate) {
+                proxy.updateOriginalDelegate(current)
+            }
+            gesture.delegate = proxy
+        }
+        gesture.isEnabled = navigation.viewControllers.count > 1
+    }
+
+    nonisolated private func updateOriginalDelegate(_ delegate: any UIGestureRecognizerDelegate) {
+        lock.lock()
+        originalDelegate = delegate
+        lock.unlock()
+    }
+
+    nonisolated private func snapshotOriginalDelegate() -> (any UIGestureRecognizerDelegate)? {
+        lock.lock()
+        let value = originalDelegate
+        lock.unlock()
+        return value
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        MainActor.assumeIsolated {
+            guard let navigation = navigationController ?? (gestureRecognizer.view?.next as? UINavigationController) else {
+                return false
+            }
+            // 转场动画进行中或有模态弹窗时禁止触发侧滑，防止 UIKit 转场状态机死锁。
+            guard navigation.viewControllers.count > 1,
+                  navigation.transitionCoordinator == nil,
+                  navigation.topViewController?.transitionCoordinator == nil,
+                  navigation.presentedViewController == nil else {
+                return false
+            }
+            return true
+        }
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return snapshotOriginalDelegate()?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let original = snapshotOriginalDelegate(), original.responds(to: aSelector) {
+            return original
+        }
+        return super.forwardingTarget(for: aSelector)
     }
 }
 
