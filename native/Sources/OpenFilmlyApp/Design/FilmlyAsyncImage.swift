@@ -30,11 +30,11 @@ public enum FilmlyImageURLResolver {
             return URL(string: trimmed)
         }
         if trimmed.hasPrefix("/") {
-            if FileManager.default.fileExists(atPath: trimmed) {
-                return URL(fileURLWithPath: trimmed)
+            // 单段路径如 `/x.jpg` 判定为 TMDB 相对图片路径，直接拼接网络地址，避免在主线程触发同步磁盘 stat。
+            if trimmed.count > 1, !trimmed.dropFirst().contains("/") {
+                return URL(string: "\(effectiveBase)/\(size)\(trimmed)")
             }
-            // 单段路径如 `/x.jpg` 判定为 TMDB 相对图片路径
-            return URL(string: "\(effectiveBase)/\(size)\(trimmed)")
+            return URL(fileURLWithPath: trimmed)
         }
         if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
             if !cleanedMirror.isEmpty,
@@ -150,7 +150,7 @@ public struct FilmlyPosterImage: View {
             return
         }
         if url.isFileURL {
-            if let img = PlatformImage(contentsOfFile: url.path) {
+            if let img = await Self.decodeLocalImage(atPath: url.path) {
                 loadedImage = img
             } else {
                 didFailLoad = true
@@ -160,7 +160,7 @@ public struct FilmlyPosterImage: View {
         do {
             let maxPx = imageSize == "w1280" ? 1280 : (imageSize == "w780" ? 780 : 600)
             let data = try await FilmlyImageCache.shared.loadImageData(from: url, maxPixelSize: maxPx)
-            if let img = PlatformImage(data: data) {
+            if let img = await Self.decodeImageData(data) {
                 loadedImage = img
             } else {
                 didFailLoad = true
@@ -168,6 +168,18 @@ public struct FilmlyPosterImage: View {
         } catch {
             didFailLoad = true
         }
+    }
+
+    private static func decodeLocalImage(atPath path: String) async -> PlatformImage? {
+        await Task.detached(priority: .userInitiated) {
+            FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(contentsOfFile: path)))
+        }.value.image
+    }
+
+    private static func decodeImageData(_ data: Data) async -> PlatformImage? {
+        await Task.detached(priority: .userInitiated) {
+            FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(data: data)))
+        }.value.image
     }
 }
 
@@ -209,21 +221,35 @@ public struct FilmlyBackdropImage: View {
                 size: "w1280"
             ) else { return }
             if url.isFileURL {
-                loadedImage = PlatformImage(contentsOfFile: url.path)
+                loadedImage = await Task.detached(priority: .userInitiated) {
+                    FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(contentsOfFile: url.path)))
+                }.value.image
                 return
             }
-            if let data = try? await FilmlyImageCache.shared.loadImageData(from: url, maxPixelSize: 1280),
-               let img = PlatformImage(data: data) {
-                loadedImage = img
+            if let data = try? await FilmlyImageCache.shared.loadImageData(from: url, maxPixelSize: 1280) {
+                loadedImage = await Task.detached(priority: .userInitiated) {
+                    FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(data: data)))
+                }.value.image
             }
         }
     }
 }
 
+private struct FilmlyImageSendableBox: @unchecked Sendable {
+    let image: PlatformImage?
+}
+
 #if canImport(UIKit)
 private typealias PlatformImage = UIImage
 private func platformSwiftUIImage(_ image: UIImage) -> Image { Image(uiImage: image) }
+private func decodePlatformImage(_ image: UIImage?) -> UIImage? {
+    image?.preparingForDisplay() ?? image
+}
 #elseif canImport(AppKit)
 private typealias PlatformImage = NSImage
 private func platformSwiftUIImage(_ image: NSImage) -> Image { Image(nsImage: image) }
+private func decodePlatformImage(_ image: NSImage?) -> NSImage? {
+    guard let image, image.isValid else { return nil }
+    return image
+}
 #endif

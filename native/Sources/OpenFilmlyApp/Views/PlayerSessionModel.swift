@@ -279,11 +279,11 @@ final class PlayerSessionModel {
     /// 关闭播放器（返回键 / Esc / 错误浮层「返回」）。
     func handleBack() async {
         guard !closed else { return }
-        cancelAutoNext()
+        // 先标记关闭并立刻退出播放页 UI，避免网络/数据库慢导致返回键卡死。
+        markClosing()
         restorePlatformAfterPlayback()
-        await persistProgress(force: true)
-        await shutdown()
         appState.activePlayback = nil
+        await finalizeShutdown()
         let state = appState
         Task { try? await state.reloadAllData() }
     }
@@ -291,10 +291,10 @@ final class PlayerSessionModel {
     /// 视图被直接移除（没走返回流程）时的兜底清理。
     func viewDidDisappear() {
         guard !closed else { return }
+        markClosing()
         restorePlatformAfterPlayback()
         Task {
-            await persistProgress(force: true)
-            await shutdown()
+            await finalizeShutdown()
         }
     }
 
@@ -303,12 +303,16 @@ final class PlayerSessionModel {
         Task { await persistProgress(force: true) }
     }
 
-    private func shutdown() async {
-        guard !closed else { return }
+    private func markClosing() {
         closed = true
+        cancelAutoNext()
         ticker?.invalidate()
         ticker = nil
         openGeneration += 1
+    }
+
+    private func finalizeShutdown() async {
+        await persistProgress(force: true)
         await engine.teardown()
     }
 
@@ -821,31 +825,34 @@ final class PlayerSessionModel {
         subtitleImporterPresented = true
     }
 
-    /// 用户手动挑选的字幕文件。
+    /// 用户手动挑选的字幕文件（文件拷贝放到后台线程执行，避免阻塞主线程）。
     func importSubtitle(from picked: URL) {
-        let scoped = picked.startAccessingSecurityScopedResource()
-        defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
-        // 复制到临时目录：离开文件选择器的授权范围后播放内核仍然能读到。
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("open-filmly-picked-subtitles", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let label = picked.lastPathComponent
-        let local = directory.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(label)")
-        let usable: URL
-        if (try? FileManager.default.copyItem(at: picked, to: local)) != nil {
-            usable = local
-        } else {
-            usable = picked
+        Task {
+            let usable = await Task.detached(priority: .userInitiated) {
+                let scoped = picked.startAccessingSecurityScopedResource()
+                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+                let directory = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("open-filmly-picked-subtitles", isDirectory: true)
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let local = directory.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(label)")
+                if (try? FileManager.default.copyItem(at: picked, to: local)) != nil {
+                    return local
+                }
+                return picked
+            }.value
+            guard !closed else { return }
+            let subtitle = PlaybackSubtitleSource(uri: usable.absoluteString, title: label)
+            if !externalSubs.contains(where: { $0.title == label }) {
+                externalSubs.append(subtitle)
+            }
+            selectedExternalSubtitleUri = subtitle.uri
+            // 手动选择优先于自动选择。
+            autoSubtitleKey = PreferredSubtitleSelection.external(subtitle).key
+            await engine.addExternalSubtitle(uri: subtitle.uri, title: label)
+            showToast("已加载字幕：\(label)")
+            scheduleHideControls()
         }
-        let subtitle = PlaybackSubtitleSource(uri: usable.absoluteString, title: label)
-        if !externalSubs.contains(where: { $0.title == label }) {
-            externalSubs.append(subtitle)
-        }
-        selectedExternalSubtitleUri = subtitle.uri
-        // 手动选择优先于自动选择。
-        autoSubtitleKey = PreferredSubtitleSelection.external(subtitle).key
-        Task { await engine.addExternalSubtitle(uri: subtitle.uri, title: label) }
-        showToast("已加载字幕：\(label)")
-        scheduleHideControls()
     }
 
     // MARK: - 右侧抽屉

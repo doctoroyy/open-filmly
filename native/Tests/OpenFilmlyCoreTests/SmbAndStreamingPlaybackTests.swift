@@ -36,6 +36,31 @@ private actor MultiChunkMockRangeSource: RangeSource {
     }
 }
 
+private actor SlowBlockingRangeSource: RangeSource {
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var didStart = false
+
+    func length(of sourceId: String) async throws -> Int64 {
+        1_048_576
+    }
+
+    func waitUntilReadEntered() async {
+        if didStart { return }
+        await withCheckedContinuation { cont in
+            startedContinuation = cont
+        }
+    }
+
+    func read(sourceId: String, start: Int64, end: Int64) async throws -> Data {
+        didStart = true
+        startedContinuation?.resume()
+        startedContinuation = nil
+        // 模拟远程 SMB 卡死；如果上层 stop() 取消了 Task，应当瞬间抛出 CancellationError 退出。
+        try await Task.sleep(nanoseconds: 15_000_000_000)
+        return Data(repeating: 0x41, count: 64)
+    }
+}
+
 private actor MockSmbSessionForResolver: SmbClientSession {
     let files: [String: Data]
 
@@ -218,6 +243,39 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
         XCTAssertLessThanOrEqual(maxRead, LocalHttpRangeProxyServer.streamChunkSize)
         let calls = await source.readCallCount
         XCTAssertGreaterThanOrEqual(calls, 4)
+    }
+
+    func testProxyStopCancelsActiveSlowStreamingConnectionImmediately() async throws {
+        let slowSource = SlowBlockingRangeSource()
+        let proxy = LocalHttpRangeProxyServer(source: slowSource)
+        try await proxy.start()
+
+        guard let urlString = await proxy.urlFor(sourceId: "/slow/stream.mkv", displayName: "stream.mkv"),
+              let url = URL(string: urlString) else {
+            XCTFail("代理地址生成失败")
+            return
+        }
+
+        let fetchTask = Task {
+            try await URLSession.shared.data(from: url)
+        }
+
+        await slowSource.waitUntilReadEntered()
+
+        let stopBegan = Date()
+        await proxy.stop()
+        let stopElapsed = Date().timeIntervalSince(stopBegan)
+        XCTAssertLessThan(stopElapsed, 1.0, "proxy.stop() 不应被慢速在途连接阻塞")
+
+        let outcome = await Task {
+            do {
+                _ = try await fetchTask.value
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        XCTAssertFalse(outcome, "stop() 后在途慢连接应当被主动中断而不是一直挂死")
     }
 
     func testResolverLazyConnectsSmbWhenConfigProviderPresent() async throws {

@@ -346,7 +346,7 @@ struct MediaDetailEpisodeSheet: View {
         let posterPath = show.posterPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasLocalFallback = !posterPath.isEmpty
             && MediaDetailLibrary.networkImageUrl(posterPath) == nil
-            && FileManager.default.fileExists(atPath: posterPath)
+            && (posterPath.hasPrefix("file://") || (posterPath.hasPrefix("/") && posterPath.dropFirst().contains("/")))
         let airDate = details?.airDate ?? ""
         let rating = details?.rating ?? ""
         let overview = details?.overview ?? ""

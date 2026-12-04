@@ -489,14 +489,25 @@ class DesktopAppState(
     suspend fun loadArtworkBitmap(pathOrUrl: String?, imageBaseUrl: String = TmdbMetadataService.DEFAULT_IMAGE_BASE_URL): ImageBitmap? {
         val raw = pathOrUrl?.trim().orEmpty()
         if (raw.isEmpty() || raw.startsWith("demo://")) return null
-        val resolvedUrl = when {
-            raw.startsWith("http://") || raw.startsWith("https://") -> raw
-            raw.startsWith("/") && !File(raw).exists() -> "${imageBaseUrl.trimEnd('/')}/w500$raw"
-            else -> raw
-        }
         return withContext(Dispatchers.IO) {
+            val resolvedUrl = when {
+                raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                // 单段 `/abc.jpg` 是 TMDB 相对路径；多段路径才当本地文件判断存在性。
+                raw.startsWith("/") && raw.length > 1 && raw.indexOf('/', 1) < 0 ->
+                    "${imageBaseUrl.trimEnd('/')}/w500$raw"
+                raw.startsWith("/") && !File(raw).exists() ->
+                    "${imageBaseUrl.trimEnd('/')}/w500$raw"
+                else -> raw
+            }
             val bytes = imageCache.getOrFetch(resolvedUrl) ?: return@withContext null
             runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+        }
+    }
+
+    fun shutdown() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { rangeProxy.stop() }
+            runCatching { player.release() }
         }
     }
 

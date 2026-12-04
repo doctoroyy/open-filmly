@@ -384,62 +384,84 @@ class Media3ExoPlayerEngine(
 
 /**
  * 已退役 libVLC 播放器实例延迟回收池：
- * 先摘掉监听与视图、发出 stop，等后台线程停稳（≥ 3 秒且进入 Stopped/Ended/Error）后再调用 `release()`，
- * 避免换片或快速退出时触发 `libvlc_event_send` 空指针崩溃或主线程死锁。
+ * 先摘掉监听与视图，将阻塞风险高的 `stop()` 与 `playerState/release()` 全量移至后台 IO 线程，
+ * 避免换片或退出时触发 `libvlc_event_send` 空指针崩溃或主线程死锁 ANR。
  */
 private object VlcPlayerRetirementPool {
     private data class Entry(
         val player: VlcMediaPlayer,
-        val retiredAtMs: Long
+        val retiredAtMs: Long,
+        @Volatile var stopCompleted: Boolean = false
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
     private val entries = mutableListOf<Entry>()
     private var sweepJob: Job? = null
 
     fun retire(player: VlcMediaPlayer) {
         runCatching { player.setEventListener(null) }
         runCatching { player.detachViews() }
-        // 在后台线程发出 stop()，避免极端网络卡死阻塞主线程。
-        scope.launch(Dispatchers.IO) {
-            runCatching { player.stop() }
+        val entry = Entry(player = player, retiredAtMs = System.currentTimeMillis())
+        synchronized(lock) {
+            entries += entry
+            scheduleSweepLocked()
         }
-        entries += Entry(player = player, retiredAtMs = System.currentTimeMillis())
-        scheduleSweep()
+        // 在后台 IO 线程发出 stop() 并记录完成标志，严禁阻塞主线程。
+        scope.launch {
+            runCatching { player.stop() }
+            entry.stopCompleted = true
+        }
     }
 
-    private fun scheduleSweep() {
+    private fun scheduleSweepLocked() {
         if (sweepJob?.isActive == true) return
         sweepJob = scope.launch {
-            while (entries.isNotEmpty()) {
+            while (true) {
                 delay(1_000L)
-                sweep()
+                val hasMore = sweep()
+                if (!hasMore) break
             }
-            sweepJob = null
-        }
-    }
-
-    private fun sweep() {
-        val now = System.currentTimeMillis()
-        val iterator = entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.player.isReleased) {
-                iterator.remove()
-                continue
-            }
-            val age = now - entry.retiredAtMs
-            val st = runCatching { entry.player.playerState }.getOrDefault(IMedia.State.Stopped)
-            val settled = st == IMedia.State.Stopped || st == IMedia.State.Ended ||
-                st == IMedia.State.Error || st == IMedia.State.NothingSpecial
-            if (age >= 3_000L && settled) {
-                val p = entry.player
-                iterator.remove()
-                scope.launch(Dispatchers.IO) {
-                    runCatching { p.release() }
+            synchronized(lock) {
+                if (entries.isEmpty()) {
+                    sweepJob = null
+                } else {
+                    scheduleSweepLocked()
                 }
             }
         }
+    }
+
+    private fun sweep(): Boolean {
+        val now = System.currentTimeMillis()
+        val toRelease = mutableListOf<VlcMediaPlayer>()
+        var remaining: Boolean
+        synchronized(lock) {
+            val iterator = entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.player.isReleased) {
+                    iterator.remove()
+                    continue
+                }
+                val age = now - entry.retiredAtMs
+                // 只有在后台 stop() 已返回后才读取 playerState 与 release，杜绝在主线程或未停稳时抢占 libVLC 内部锁。
+                if (entry.stopCompleted && age >= 3_000L) {
+                    val st = runCatching { entry.player.playerState }.getOrDefault(IMedia.State.Stopped)
+                    val settled = st == IMedia.State.Stopped || st == IMedia.State.Ended ||
+                        st == IMedia.State.Error || st == IMedia.State.NothingSpecial
+                    if (settled || age >= 10_000L) {
+                        toRelease += entry.player
+                        iterator.remove()
+                    }
+                }
+            }
+            remaining = entries.isNotEmpty()
+        }
+        for (p in toRelease) {
+            runCatching { p.release() }
+        }
+        return remaining
     }
 }
 
@@ -503,9 +525,13 @@ class LibVlcPlaybackEngine(
     private var stallRecoveries = 0
     private var customError: String? = null
     private var trackSignature = ""
+    private var lastTrackSyncAtMs = 0L
+    private var tracksDirty = true
+    private var openGeneration = 0
 
     private val externalTrackIdByUri = LinkedHashMap<String, Int>()
     private var awaitingSlave: AwaitingSlave? = null
+    private var preparingSlaveUri: String? = null
     private var queuedExternalUri: String? = null
 
     private var intendedAudioId: String? = null
@@ -545,8 +571,10 @@ class LibVlcPlaybackEngine(
             intendedSubtitle = null
             needsSelectionRestore = false
             stallRecoveries = 0
+            val generation = openGeneration
 
-            prepare(source, source.startPositionMs)
+            prepare(source, source.startPositionMs, generation)
+            if (openGeneration != generation) return@withContext
             // 如果起播时带了 externalSubtitles 列表（旧接口），队列第一条或按偏好由上层再挂载
             source.externalSubtitles.firstOrNull()?.let { firstSub ->
                 queuedExternalUri = firstSub
@@ -630,6 +658,7 @@ class LibVlcPlaybackEngine(
             val id = trackId.toIntOrNull() ?: return@withContext
             intendedAudioId = trackId
             activePlayer?.setAudioTrack(id)
+            tracksDirty = true
             refreshStatus()
         }
     }
@@ -637,6 +666,7 @@ class LibVlcPlaybackEngine(
     override suspend fun selectSubtitleTrack(trackId: String?) {
         withContext(Dispatchers.Main.immediate) {
             queuedExternalUri = null
+            preparingSlaveUri = null
             awaitingSlave = null
             val player = activePlayer ?: return@withContext
             val id = trackId?.toIntOrNull() ?: -1
@@ -649,6 +679,7 @@ class LibVlcPlaybackEngine(
                     selectedExternalSubtitleUri = externalTrackIdByUri.entries.firstOrNull { it.value == id }?.key
                 )
             }
+            tracksDirty = true
             refreshStatus()
         }
     }
@@ -661,13 +692,16 @@ class LibVlcPlaybackEngine(
             val knownId = externalTrackIdByUri[pathOrUrl]
             if (knownId != null) {
                 queuedExternalUri = null
+                preparingSlaveUri = null
                 awaitingSlave = null
                 player.setSpuTrack(knownId)
                 _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = pathOrUrl)
+                tracksDirty = true
                 refreshStatus()
                 return@withContext
             }
             _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = pathOrUrl)
+            tracksDirty = true
             if (!hasStartedPlayback) {
                 queuedExternalUri = pathOrUrl
                 return@withContext
@@ -678,6 +712,8 @@ class LibVlcPlaybackEngine(
 
     override suspend fun stop() {
         withContext(Dispatchers.Main.immediate) {
+            openGeneration += 1
+            preparingSlaveUri = null
             tickerJob?.cancel()
             tickerJob = null
             retireCurrentPlayer()
@@ -690,16 +726,21 @@ class LibVlcPlaybackEngine(
 
     override suspend fun release() {
         withContext(Dispatchers.Main.immediate) {
+            openGeneration += 1
+            preparingSlaveUri = null
             tickerJob?.cancel()
             tickerJob = null
             detachVideoLayout()
             retireCurrentPlayer()
             currentSource = null
-            subtitleNormalizer.cleanup()
+            withContext(Dispatchers.IO) {
+                subtitleNormalizer.cleanup()
+            }
         }
     }
 
     private fun resetForNewMedia(startPositionMs: Long) {
+        openGeneration += 1
         pendingStartMs = max(0L, startPositionMs)
         didApplyStartPosition = startPositionMs <= 0L
         hasStartedPlayback = false
@@ -713,8 +754,11 @@ class LibVlcPlaybackEngine(
         lastAdvanceAtMs = System.currentTimeMillis()
         isNetworkMedia = false
         trackSignature = ""
+        lastTrackSyncAtMs = 0L
+        tracksDirty = true
         externalTrackIdByUri.clear()
         awaitingSlave = null
+        preparingSlaveUri = null
         queuedExternalUri = null
         _snapshot.value = PlaybackSnapshot(
             engine = kind,
@@ -727,16 +771,20 @@ class LibVlcPlaybackEngine(
         )
     }
 
-    private fun prepare(source: PlaybackSourceDescriptor, startPositionMs: Long) {
+    private suspend fun prepare(source: PlaybackSourceDescriptor, startPositionMs: Long, generation: Int) {
         val rawUri = source.urlOrPath.trim()
         if (rawUri.isEmpty()) {
             fail("媒体地址无效")
             return
         }
         val localPath = PlaybackUriClassifier.localFilePath(rawUri)
-        if (localPath != null && !File(localPath).exists()) {
-            fail("找不到媒体文件，可能已被移动或删除：$localPath")
-            return
+        if (localPath != null) {
+            val exists = withContext(Dispatchers.IO) { File(localPath).exists() }
+            if (openGeneration != generation) return
+            if (!exists) {
+                fail("找不到媒体文件，可能已被移动或删除：$localPath")
+                return
+            }
         }
         val authUri = PlaybackUrlBuilder.embeddingBasicCredentials(rawUri, source.headers)
         val uri = resolvePlayableUri(authUri)
@@ -775,6 +823,7 @@ class LibVlcPlaybackEngine(
                     VlcMediaPlayer.Event.Opening -> {
                         isOpening = true
                         isVlcBuffering = true
+                        tracksDirty = true
                     }
                     VlcMediaPlayer.Event.Buffering -> {
                         isVlcBuffering = event.buffering < 100f
@@ -783,9 +832,16 @@ class LibVlcPlaybackEngine(
                     VlcMediaPlayer.Event.Playing -> {
                         isOpening = false
                         isVlcBuffering = false
+                        tracksDirty = true
                     }
-                    VlcMediaPlayer.Event.EndReached -> noteEnded(created)
-                    VlcMediaPlayer.Event.EncounteredError -> sawError = true
+                    VlcMediaPlayer.Event.EndReached -> {
+                        tracksDirty = true
+                        noteEnded(created)
+                    }
+                    VlcMediaPlayer.Event.EncounteredError -> {
+                        tracksDirty = true
+                        sawError = true
+                    }
                     else -> return@launch
                 }
                 refreshStatus()
@@ -804,7 +860,7 @@ class LibVlcPlaybackEngine(
         VlcPlayerRetirementPool.retire(old)
     }
 
-    private fun restart(atMs: Long, autoPlay: Boolean) {
+    private suspend fun restart(atMs: Long, autoPlay: Boolean) {
         val source = currentSource ?: return
         val prev = _snapshot.value
         val keepDuration = prev.durationMs
@@ -833,7 +889,9 @@ class LibVlcPlaybackEngine(
             intendedAudioId = keepSelectedAudio
         }
 
-        prepare(source, atMs)
+        val generation = openGeneration
+        prepare(source, atMs, generation)
+        if (openGeneration != generation) return
         if (autoPlay && _snapshot.value.errorMessage == null) {
             activePlayer?.let { player ->
                 player.play()
@@ -842,26 +900,40 @@ class LibVlcPlaybackEngine(
         }
     }
 
-    private fun attachSlave(uri: String, player: VlcMediaPlayer) {
-        val slaveUri = resolveSlaveUri(uri) ?: return
+    private suspend fun attachSlave(uri: String, player: VlcMediaPlayer) {
+        preparingSlaveUri = uri
+        queuedExternalUri = null
+        val generation = openGeneration
+        val slaveUri = resolveSlaveUri(uri)
+        if (openGeneration != generation || activePlayer !== player || !player.hasMedia()) {
+            if (preparingSlaveUri == uri) preparingSlaveUri = null
+            return
+        }
+        if (preparingSlaveUri == uri) preparingSlaveUri = null
+        slaveUri ?: return
         val known = player.spuTracks?.map { it.id }?.toSet() ?: emptySet()
         runCatching {
             player.addSlave(IMedia.Slave.Type.Subtitle, slaveUri, true)
         }
         awaitingSlave = AwaitingSlave(uri, known, System.currentTimeMillis() + 6_000L)
-        queuedExternalUri = null
+        tracksDirty = true
     }
 
-    private fun resolveSlaveUri(uri: String): Uri? {
+    private suspend fun resolveSlaveUri(uri: String): Uri? {
         val lower = uri.lowercase(Locale.ROOT)
         if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("content://")) {
             return Uri.parse(uri)
         }
         val path = PlaybackUriClassifier.localFilePath(uri) ?: return null
-        val file = File(path)
-        if (!file.isFile) return Uri.fromFile(file)
-        val normalized = runCatching { subtitleNormalizer.normalizedCopy(file) }.getOrNull() ?: file
-        return Uri.fromFile(normalized)
+        return withContext(Dispatchers.IO) {
+            val file = File(path)
+            if (!file.isFile) {
+                Uri.fromFile(file)
+            } else {
+                val normalized = runCatching { subtitleNormalizer.normalizedCopy(file) }.getOrNull() ?: file
+                Uri.fromFile(normalized)
+            }
+        }
     }
 
     private fun startTicker() {
@@ -874,7 +946,7 @@ class LibVlcPlaybackEngine(
         }
     }
 
-    private fun refreshStatus() {
+    private suspend fun refreshStatus() {
         val player = activePlayer ?: return
         if (!player.hasMedia()) return
         val vlcState = player.playerState
@@ -894,7 +966,10 @@ class LibVlcPlaybackEngine(
                 hasStartedPlayback = true
                 noteProgress(position)
                 restoreSelections(player)
-                queuedExternalUri?.let { attachSlave(it, player) }
+                queuedExternalUri?.let { uri ->
+                    queuedExternalUri = null
+                    scope.launch { attachSlave(uri, player) }
+                }
             }
             nextError = null
             applyStartPositionIfNeeded(player, position)
@@ -949,7 +1024,13 @@ class LibVlcPlaybackEngine(
             else -> PlaybackStatus.PREPARING
         }
 
-        val (audios, subs, extUri) = extractTracks(player, current)
+        val (audios, subs, extUri) = if (tracksDirty || awaitingSlave != null || nowMs - lastTrackSyncAtMs >= 1_000L) {
+            lastTrackSyncAtMs = nowMs
+            tracksDirty = false
+            extractTracks(player, current)
+        } else {
+            Triple(current.audioTracks, current.subtitleTracks, current.selectedExternalSubtitleUri)
+        }
         _snapshot.value = current.copy(
             status = status,
             positionMs = nextPosition,
@@ -1011,6 +1092,7 @@ class LibVlcPlaybackEngine(
             )
         }
         val selectedExt = when {
+            preparingSlaveUri != null -> preparingSlaveUri
             awaitingSlave != null -> awaitingSlave?.uri
             queuedExternalUri != null -> queuedExternalUri
             effectiveSub >= 0 -> externalTrackIdByUri.entries.firstOrNull { it.value == effectiveSub }?.key

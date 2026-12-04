@@ -740,9 +740,14 @@ public actor NetworkSmb2Session: SmbClientSession {
     private var unavailableShares: Set<String> = []
     private var cachedFile: CachedOpenFile?
 
-    // 非重入 FIFO 互斥队列
+    private struct SerialIOWaiter {
+        let id: UUID
+        let gate: OnceGate<Void>
+    }
+
+    // 非重入 FIFO 互斥队列（支持等待者取消与跳过已取消节点）
     private var ioBusy = false
-    private var ioWaiters: [CheckedContinuation<Void, Never>] = []
+    private var ioWaiters: [SerialIOWaiter] = []
 
     public init(config: SmbConfig) {
         self.config = config
@@ -909,39 +914,60 @@ public actor NetworkSmb2Session: SmbClientSession {
 
     // MARK: 串行互斥与断线重连
 
+    private func removeWaiter(id: UUID) {
+        ioWaiters.removeAll { $0.id == id }
+    }
+
+    private func acquireSerialIO(cancellable: Bool) async throws {
+        if cancellable {
+            try Task.checkCancellation()
+        }
+        if !ioBusy {
+            ioBusy = true
+            return
+        }
+        let waiterId = UUID()
+        if !cancellable {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                ioWaiters.append(SerialIOWaiter(id: waiterId, gate: OnceGate(cont)))
+            }
+            return
+        }
+        let cancelBox = CancellationActionBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = OnceGate(cont)
+                ioWaiters.append(SerialIOWaiter(id: waiterId, gate: gate))
+                cancelBox.add { [weak self] in
+                    if gate.tryResume(throwing: CancellationError()) {
+                        Task { await self?.removeWaiter(id: waiterId) }
+                    }
+                }
+            }
+        } onCancel: {
+            cancelBox.cancel()
+        }
+    }
+
+    private func releaseSerialIO() {
+        while !ioWaiters.isEmpty {
+            let next = ioWaiters.removeFirst()
+            if next.gate.tryResume(returning: ()) {
+                return
+            }
+        }
+        ioBusy = false
+    }
+
     private func withSerialIO<T>(_ body: () async throws -> T) async throws -> T {
-        if ioBusy {
-            await withCheckedContinuation { cont in
-                ioWaiters.append(cont)
-            }
-        }
-        ioBusy = true
-        defer {
-            if let next = ioWaiters.first {
-                ioWaiters.removeFirst()
-                next.resume()
-            } else {
-                ioBusy = false
-            }
-        }
+        try await acquireSerialIO(cancellable: true)
+        defer { releaseSerialIO() }
         return try await body()
     }
 
     private func withSerialIOVoid(_ body: () async -> Void) async {
-        if ioBusy {
-            await withCheckedContinuation { cont in
-                ioWaiters.append(cont)
-            }
-        }
-        ioBusy = true
-        defer {
-            if let next = ioWaiters.first {
-                ioWaiters.removeFirst()
-                next.resume()
-            } else {
-                ioBusy = false
-            }
-        }
+        try? await acquireSerialIO(cancellable: false)
+        defer { releaseSerialIO() }
         await body()
     }
 
@@ -1018,7 +1044,14 @@ public actor NetworkSmb2Session: SmbClientSession {
             if self.connection === conn { self.connection = nil }
             throw error
         }
-        conn.stateUpdateHandler = nil
+        conn.stateUpdateHandler = { [weak conn] state in
+            switch state {
+            case .failed, .cancelled:
+                conn?.cancel()
+            default:
+                break
+            }
+        }
 
         messageId = 0
         sessionId = 0
@@ -1193,14 +1226,21 @@ public actor NetworkSmb2Session: SmbClientSession {
     private static let waitingGraceSeconds: TimeInterval = 2.5
 
     private func sendPacketAndReceive(_ payload: Data) async throws -> Data {
+        try Task.checkCancellation()
         guard let connection else { throw SmbServiceError.notConnected }
-        let watchdog = DispatchWorkItem { connection.cancel() }
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + Self.roundTripTimeoutSeconds,
-            execute: watchdog
-        )
+        let cancelBox = CancellationActionBox()
+        let watchdog = WatchdogWorkItem { connection.cancel() }
+        cancelBox.add {
+            watchdog.cancel()
+            connection.cancel()
+        }
+        watchdog.schedule(on: DispatchQueue.global(qos: .utility), after: Self.roundTripTimeoutSeconds)
         defer { watchdog.cancel() }
-        return try await sendPacketAndReceiveUnguarded(payload, on: connection)
+        return try await withTaskCancellationHandler {
+            try await sendPacketAndReceiveUnguarded(payload, on: connection)
+        } onCancel: {
+            cancelBox.cancel()
+        }
     }
 
     private func sendPacketAndReceiveUnguarded(_ payload: Data, on connection: NWConnection) async throws -> Data {
@@ -1215,14 +1255,25 @@ public actor NetworkSmb2Session: SmbClientSession {
         availableCredits -= charge
 
         let framed = Smb2Header.wrapNetBios(payload)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            connection.send(content: framed, completion: .contentProcessed { error in
-                if let error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume()
+        try Task.checkCancellation()
+        let sendCancelBox = CancellationActionBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = OnceGate(cont)
+                sendCancelBox.add {
+                    connection.cancel()
+                    gate.resume(throwing: CancellationError())
                 }
-            })
+                connection.send(content: framed, completion: .contentProcessed { error in
+                    if let error {
+                        gate.resume(throwing: error)
+                    } else {
+                        gate.resume(returning: ())
+                    }
+                })
+            }
+        } onCancel: {
+            sendCancelBox.cancel()
         }
 
         while true {
@@ -1248,23 +1299,34 @@ public actor NetworkSmb2Session: SmbClientSession {
         var buffer = Data()
         buffer.reserveCapacity(count)
         while buffer.count < count {
+            try Task.checkCancellation()
             let remaining = count - buffer.count
-            let chunk: Data = try await withCheckedThrowingContinuation { cont in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { data, _, isComplete, error in
-                    if let error {
-                        cont.resume(throwing: error)
-                        return
+            let cancelBox = CancellationActionBox()
+            let chunk: Data = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    let gate = OnceGate(cont)
+                    cancelBox.add {
+                        connection.cancel()
+                        gate.resume(throwing: CancellationError())
                     }
-                    if let data, !data.isEmpty {
-                        cont.resume(returning: data)
-                        return
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { data, _, isComplete, error in
+                        if let error {
+                            gate.resume(throwing: error)
+                            return
+                        }
+                        if let data, !data.isEmpty {
+                            gate.resume(returning: data)
+                            return
+                        }
+                        if isComplete {
+                            gate.resume(throwing: SmbServiceError.connectionFailed("SMB TCP 连接已关闭"))
+                            return
+                        }
+                        gate.resume(returning: Data())
                     }
-                    if isComplete {
-                        cont.resume(throwing: SmbServiceError.connectionFailed("SMB TCP 连接已关闭"))
-                        return
-                    }
-                    cont.resume(returning: Data())
                 }
+            } onCancel: {
+                cancelBox.cancel()
             }
             if chunk.isEmpty { break }
             buffer.append(chunk)

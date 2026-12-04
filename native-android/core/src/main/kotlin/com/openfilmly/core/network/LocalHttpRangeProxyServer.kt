@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -65,13 +67,18 @@ class LocalHttpRangeProxyServer {
 
     private val sources = ConcurrentHashMap<String, RangeSource>()
     private val tokenByKey = ConcurrentHashMap<String, String>()
+    private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
     private val counter = AtomicInteger(0)
-    private val lifecycleLock = Any()
+    private val startLock = Any()
+    private val stateLock = Any()
 
     @Volatile
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
+
+    @Volatile
+    private var lifecycleEpoch: Int = 0
 
     /** 上一次成功绑定的端口：监听被回收后重启时优先复用。 */
     @Volatile
@@ -83,35 +90,49 @@ class LocalHttpRangeProxyServer {
     val isRunning: Boolean
         get() = serverSocket?.isClosed == false
 
-    /** 启动本地环回监听（幂等、线程安全）。监听若已失效会自动重新绑定。 */
-    fun start(preferredPort: Int = 0): Int = synchronized(lifecycleLock) {
-        if (isRunning) return@synchronized port
-        scope?.cancel()
+    /** 启动本地环回监听（幂等、线程安全）。端口退避休眠不持有 [stateLock]，避免阻塞 [stop]。 */
+    fun start(preferredPort: Int = 0): Int = synchronized(startLock) {
+        synchronized(stateLock) {
+            if (isRunning) return@synchronized port
+        }
+        val expectedEpoch = lifecycleEpoch
         val loopback = InetAddress.getByName("127.0.0.1")
         var socket: ServerSocket? = null
         val wanted = if (preferredPort > 0) preferredPort else lastBoundPort
         if (wanted > 0) {
-            // 旧监听刚关闭时端口可能还没释放，短暂重试几次再放弃。
+            // 旧监听刚关闭时端口可能还没释放，短暂重试几次再放弃（重试间隙不持有锁）。
             for (attempt in 0 until 6) {
+                if (lifecycleEpoch != expectedEpoch) break
                 socket = runCatching { bind(loopback, wanted) }.getOrNull()
                 if (socket != null) break
                 if (attempt < 5) runCatching { Thread.sleep(80) }
             }
         }
         val bound = socket ?: bind(loopback, 0)
-        serverSocket = bound
-        lastBoundPort = bound.localPort
-        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        scope = localScope
-        acceptJob = localScope.launch {
-            while (!bound.isClosed) {
-                val client = runCatching { bound.accept() }.getOrNull() ?: break
-                launch { handleClient(client) }
+        synchronized(stateLock) {
+            if (isRunning) {
+                runCatching { bound.close() }
+                return@synchronized port
             }
-            // 监听在运行期失效：关掉它，让下一次 start() 重新绑定。
-            runCatching { bound.close() }
+            if (lifecycleEpoch != expectedEpoch) {
+                runCatching { bound.close() }
+                throw IllegalStateException("本地代理已在启动期间停止")
+            }
+            scope?.cancel()
+            serverSocket = bound
+            lastBoundPort = bound.localPort
+            val localScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = localScope
+            acceptJob = localScope.launch {
+                while (!bound.isClosed) {
+                    val client = runCatching { bound.accept() }.getOrNull() ?: break
+                    launch { handleClient(client) }
+                }
+                // 监听在运行期失效：关掉它，让下一次 start() 重新绑定。
+                runCatching { bound.close() }
+            }
+            bound.localPort
         }
-        bound.localPort
     }
 
     private fun bind(address: InetAddress, port: Int): ServerSocket {
@@ -126,12 +147,17 @@ class LocalHttpRangeProxyServer {
         return socket
     }
 
-    /** 停止监听。已登记的数据源保留，重新 [start] 后（同端口）旧地址继续可用。 */
-    fun stop() = synchronized(lifecycleLock) {
+    /** 停止监听并主动关闭所有活跃客户端套接字。已登记的数据源保留，重新 [start] 后（同端口）旧地址继续可用。 */
+    fun stop() = synchronized(stateLock) {
+        lifecycleEpoch += 1
         acceptJob?.cancel()
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        for (client in activeClients.toList()) {
+            runCatching { client.close() }
+        }
+        activeClients.clear()
         scope?.cancel()
         scope = null
     }
@@ -180,94 +206,99 @@ class LocalHttpRangeProxyServer {
     }
 
     private suspend fun handleClient(socket: Socket) {
-        runCatching {
-            socket.use { conn ->
-                conn.soTimeout = 15_000
-                conn.tcpNoDelay = true
-                val input = BufferedInputStream(conn.getInputStream())
-                val out = conn.getOutputStream()
-                val headerBlock = readHeaders(input)
-                if (headerBlock.isEmpty()) return
+        activeClients.add(socket)
+        try {
+            runCatching {
+                socket.use { conn ->
+                    conn.soTimeout = 15_000
+                    conn.tcpNoDelay = true
+                    val input = BufferedInputStream(conn.getInputStream())
+                    val out = conn.getOutputStream()
+                    val headerBlock = readHeaders(input)
+                    if (headerBlock.isEmpty()) return
 
-                val lines = headerBlock.split("\r\n")
-                val requestLine = lines.firstOrNull().orEmpty().split(" ")
-                if (requestLine.size < 2) {
-                    writeSimpleResponse(out, 400, "Bad Request", "Bad Request")
-                    return
-                }
-
-                val method = requestLine[0].uppercase()
-                val segments = requestLine[1].substringBefore('?').split('/').filter { it.isNotEmpty() }
-                if (segments.size < 2 || segments[0] != "stream") {
-                    writeSimpleResponse(out, 404, "Not Found", "Not found")
-                    return
-                }
-
-                val source = sources[segments[1]]
-                if (source == null) {
-                    writeSimpleResponse(out, 404, "Not Found", "Unknown token")
-                    return
-                }
-
-                val headers = linkedMapOf<String, String>()
-                lines.drop(1).forEach { line ->
-                    val idx = line.indexOf(':')
-                    if (idx > 0) {
-                        headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
-                    }
-                }
-
-                val totalLength = try {
-                    source.resolveLength()
-                } catch (e: Exception) {
-                    writeSimpleResponse(out, 500, "Internal Server Error", "Stream error: ${e.message ?: e.javaClass.simpleName}")
-                    return
-                }
-                val isHead = method == "HEAD"
-                val rangeHeader = headers["range"]?.trim().orEmpty()
-
-                val start: Long
-                val end: Long
-                val partial: Boolean
-                if (rangeHeader.isEmpty()) {
-                    start = 0L
-                    end = maxOf(0L, totalLength - 1)
-                    partial = false
-                } else {
-                    val parsed = parseByteRange(rangeHeader, totalLength)
-                    if (parsed == null) {
-                        val headerText = buildString {
-                            append("HTTP/1.1 416 Range Not Satisfiable\r\n")
-                            append("Content-Range: bytes */$totalLength\r\n")
-                            append("Accept-Ranges: bytes\r\n")
-                            append("Content-Length: 0\r\n")
-                            append("Connection: close\r\n\r\n")
-                        }
-                        out.write(headerText.toByteArray())
-                        out.flush()
+                    val lines = headerBlock.split("\r\n")
+                    val requestLine = lines.firstOrNull().orEmpty().split(" ")
+                    if (requestLine.size < 2) {
+                        writeSimpleResponse(out, 400, "Bad Request", "Bad Request")
                         return
                     }
-                    start = parsed.first
-                    end = parsed.second
-                    partial = true
-                }
 
-                val length = if (totalLength <= 0L) 0L else end - start + 1
-                val headerText = buildString {
-                    append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-                    append("Content-Type: ${source.contentType}\r\n")
-                    append("Accept-Ranges: bytes\r\n")
-                    if (partial) append("Content-Range: bytes $start-$end/$totalLength\r\n")
-                    append("Content-Length: $length\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                out.write(headerText.toByteArray())
-                out.flush()
-                if (!isHead && length > 0L) {
-                    // 对端因 seek / 暂停提前断开属于正常流控，写失败时直接结束本连接。
-                    streamRangeInChunks(source, start, end, out)
+                    val method = requestLine[0].uppercase()
+                    val segments = requestLine[1].substringBefore('?').split('/').filter { it.isNotEmpty() }
+                    if (segments.size < 2 || segments[0] != "stream") {
+                        writeSimpleResponse(out, 404, "Not Found", "Not found")
+                        return
+                    }
+
+                    val source = sources[segments[1]]
+                    if (source == null) {
+                        writeSimpleResponse(out, 404, "Not Found", "Unknown token")
+                        return
+                    }
+
+                    val headers = linkedMapOf<String, String>()
+                    lines.drop(1).forEach { line ->
+                        val idx = line.indexOf(':')
+                        if (idx > 0) {
+                            headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                        }
+                    }
+
+                    val totalLength = try {
+                        source.resolveLength()
+                    } catch (e: Exception) {
+                        writeSimpleResponse(out, 500, "Internal Server Error", "Stream error: ${e.message ?: e.javaClass.simpleName}")
+                        return
+                    }
+                    val isHead = method == "HEAD"
+                    val rangeHeader = headers["range"]?.trim().orEmpty()
+
+                    val start: Long
+                    val end: Long
+                    val partial: Boolean
+                    if (rangeHeader.isEmpty()) {
+                        start = 0L
+                        end = maxOf(0L, totalLength - 1)
+                        partial = false
+                    } else {
+                        val parsed = parseByteRange(rangeHeader, totalLength)
+                        if (parsed == null) {
+                            val headerText = buildString {
+                                append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                                append("Content-Range: bytes */$totalLength\r\n")
+                                append("Accept-Ranges: bytes\r\n")
+                                append("Content-Length: 0\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headerText.toByteArray())
+                            out.flush()
+                            return
+                        }
+                        start = parsed.first
+                        end = parsed.second
+                        partial = true
+                    }
+
+                    val length = if (totalLength <= 0L) 0L else end - start + 1
+                    val headerText = buildString {
+                        append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: ${source.contentType}\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        if (partial) append("Content-Range: bytes $start-$end/$totalLength\r\n")
+                        append("Content-Length: $length\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(headerText.toByteArray())
+                    out.flush()
+                    if (!isHead && length > 0L) {
+                        // 对端因 seek / 暂停提前断开属于正常流控，写失败时直接结束本连接。
+                        streamRangeInChunks(source, start, end, out)
+                    }
                 }
             }
+        } finally {
+            activeClients.remove(socket)
         }
     }
 
@@ -278,7 +309,7 @@ class LocalHttpRangeProxyServer {
         out: OutputStream
     ) {
         var cursor = start
-        while (cursor <= end) {
+        while (cursor <= end && currentCoroutineContext().isActive) {
             val chunkEnd = minOf(end, cursor + STREAM_CHUNK_SIZE - 1L)
             val data = source.readRange(cursor, chunkEnd)
             if (data.isEmpty()) break

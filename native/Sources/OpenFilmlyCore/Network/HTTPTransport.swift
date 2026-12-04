@@ -10,26 +10,90 @@ public final class OnceGate<T: Sendable>: @unchecked Sendable {
         self.continuation = continuation
     }
 
-    public func resume(returning value: T) {
+    @discardableResult
+    public func tryResume(returning value: T) -> Bool {
         lock.lock()
         guard !completed else {
             lock.unlock()
-            return
+            return false
         }
         completed = true
         lock.unlock()
         continuation.resume(returning: value)
+        return true
     }
 
-    public func resume(throwing error: Error) {
+    @discardableResult
+    public func tryResume(throwing error: Error) -> Bool {
         lock.lock()
         guard !completed else {
             lock.unlock()
-            return
+            return false
         }
         completed = true
         lock.unlock()
         continuation.resume(throwing: error)
+        return true
+    }
+
+    public func resume(returning value: T) {
+        _ = tryResume(returning: value)
+    }
+
+    public func resume(throwing error: Error) {
+        _ = tryResume(throwing: error)
+    }
+}
+
+/// 线程安全的取消动作盒子，配合 `withTaskCancellationHandler` 安全桥接非同步回调清理。
+public final class CancellationActionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var actions: [@Sendable () -> Void] = []
+
+    public init() {}
+
+    public func add(_ action: @escaping @Sendable () -> Void) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            action()
+            return
+        }
+        actions.append(action)
+        lock.unlock()
+    }
+
+    public func cancel() {
+        lock.lock()
+        guard !cancelled else {
+            lock.unlock()
+            return
+        }
+        cancelled = true
+        let pending = actions
+        actions.removeAll()
+        lock.unlock()
+        for action in pending {
+            action()
+        }
+    }
+}
+
+/// 线程安全的延时看门狗包装器，满足 Swift 6 `@Sendable` 并发检查。
+public final class WatchdogWorkItem: @unchecked Sendable {
+    private let item: DispatchWorkItem
+
+    public init(_ block: @escaping @Sendable () -> Void) {
+        self.item = DispatchWorkItem(block: block)
+    }
+
+    public func schedule(on queue: DispatchQueue, after seconds: TimeInterval) {
+        queue.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    public func cancel() {
+        item.cancel()
     }
 }
 

@@ -52,6 +52,7 @@ fun main(args: Array<String>) {
         Window(
             onCloseRequest = {
                 state.closePlayer()
+                state.shutdown()
                 exitApplication()
             },
             state = windowState,

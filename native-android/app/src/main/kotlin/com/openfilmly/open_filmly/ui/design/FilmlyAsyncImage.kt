@@ -59,8 +59,11 @@ object FilmlyImageUrlResolver {
 
         if (trimmed.startsWith("file://")) return trimmed
         if (trimmed.startsWith("/")) {
-            if (File(trimmed).exists()) return trimmed
-            return "$base/$size$trimmed"
+            // 单段路径如 `/abc.jpg` 判定为 TMDB 相对路径，直接拼接网络地址，绝不在重组主线程同步调用 File.exists()。
+            if (trimmed.length > 1 && trimmed.indexOf('/', 1) < 0) {
+                return "$base/$size$trimmed"
+            }
+            return trimmed
         }
         val lower = trimmed.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
@@ -99,12 +102,17 @@ fun FilmlyPosterImage(
     LaunchedEffect(resolvedUrl, imageCache) {
         bitmap = null
         val target = resolvedUrl ?: return@LaunchedEffect
-        val file = File(target.removePrefix("file://"))
         if (target.startsWith("/") || target.startsWith("file://")) {
-            if (file.exists()) {
-                bitmap = withContext(Dispatchers.IO) {
+            val localBitmap = withContext(Dispatchers.IO) {
+                val file = File(target.removePrefix("file://"))
+                if (file.exists()) {
                     runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+                } else {
+                    null
                 }
+            }
+            if (localBitmap != null) {
+                bitmap = localBitmap
                 return@LaunchedEffect
             }
         }

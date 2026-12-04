@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,11 +27,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 本机 LGPL LibVLC 运行库探测状态。 */
@@ -186,7 +192,7 @@ class LibVlcJnaPlayer(
 ) : PlaybackEngine {
     override val kind: PlaybackEngineKind = PlaybackEngineKind.LIBVLC
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _snapshot = MutableStateFlow(PlaybackSnapshot(engine = PlaybackEngineKind.LIBVLC))
     override val snapshotFlow: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
     override val events: Flow<PlaybackSnapshot> = snapshotFlow
@@ -196,6 +202,7 @@ class LibVlcJnaPlayer(
 
     val availability: DesktopVlcAvailability = availabilityOverride ?: LibVlcLibraryDiscovery.probe(explicitPath = explicitLibDir)
 
+    private val vlcMutex = Mutex()
     private var api: LibVlcApi? = null
     private var instancePtr: Pointer? = null
     private var mediaPlayerPtr: Pointer? = null
@@ -207,12 +214,15 @@ class LibVlcJnaPlayer(
     private val renderWidth = 1280
     private val renderHeight = 720
     private val pitch = renderWidth * 4
+
+    @Volatile
     private var frameMemory: Memory? = null
     private val pixelBytes = ByteArray(pitch * renderHeight)
     private val imageInfo = ImageInfo(renderWidth, renderHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
 
     private val lockCallback = object : LibVlcLockCallback {
         override fun invoke(opaque: Pointer?, planes: Pointer): Pointer? {
+            if (isReleased.get()) return null
             val mem = frameMemory ?: return null
             planes.setPointer(0, mem)
             return null
@@ -221,6 +231,7 @@ class LibVlcJnaPlayer(
 
     private val displayCallback = object : LibVlcDisplayCallback {
         override fun invoke(opaque: Pointer?, picture: Pointer?) {
+            if (isReleased.get()) return
             val mem = frameMemory ?: return
             mem.read(0, pixelBytes, 0, pixelBytes.size)
             runCatching {
@@ -265,61 +276,91 @@ class LibVlcJnaPlayer(
     }
 
     override suspend fun load(source: PlaybackSourceDescriptor) {
-        pendingSeekMs = source.startPositionMs.coerceAtLeast(0L)
-        _snapshot.value = _snapshot.value.copy(
-            status = PlaybackStatus.PREPARING,
-            positionMs = pendingSeekMs,
-            errorMessage = null,
-            selectedExternalSubtitleUri = null
-        )
-
-        val vlc = ensureNativeInitialized()
-        val inst = instancePtr
-        val mp = mediaPlayerPtr
-        if (vlc == null || inst == null || mp == null) {
+        withContext(Dispatchers.IO) {
+            pendingSeekMs = source.startPositionMs.coerceAtLeast(0L)
             _snapshot.value = _snapshot.value.copy(
-                status = PlaybackStatus.ERROR,
-                isBuffering = false,
-                errorMessage = availability.message.ifEmpty { "未能初始化 LGPL LibVLC 播放内核" }
+                status = PlaybackStatus.PREPARING,
+                positionMs = pendingSeekMs,
+                errorMessage = null,
+                selectedExternalSubtitleUri = null
             )
-            return
-        }
 
-        val media = if (source.urlOrPath.startsWith("http://", true) ||
-            source.urlOrPath.startsWith("https://", true) ||
-            source.urlOrPath.startsWith("file://", true) ||
-            source.urlOrPath.startsWith("smb://", true)
-        ) {
-            vlc.libvlc_media_new_location(inst, source.urlOrPath)
-        } else {
-            vlc.libvlc_media_new_path(inst, source.urlOrPath)
-        }
-        if (media == null) {
-            _snapshot.value = _snapshot.value.copy(
-                status = PlaybackStatus.ERROR,
-                errorMessage = "无法打开媒体地址：${source.urlOrPath}"
-            )
-            return
-        }
+            val oldPoll = pollJob
+            pollJob = null
+            oldPoll?.cancelAndJoin()
 
-        source.headers["User-Agent"]?.takeIf { it.isNotBlank() }?.let { ua ->
-            vlc.libvlc_media_add_option(media, ":http-user-agent=$ua")
-        }
-        vlc.libvlc_media_player_set_media(mp, media)
-        vlc.libvlc_media_release(media)
+            vlcMutex.withLock {
+                val vlc = ensureNativeInitialized()
+                val inst = instancePtr
+                val mp = mediaPlayerPtr
+                if (vlc == null || inst == null || mp == null) {
+                    _snapshot.value = _snapshot.value.copy(
+                        status = PlaybackStatus.ERROR,
+                        isBuffering = false,
+                        errorMessage = availability.message.ifEmpty { "未能初始化 LGPL LibVLC 播放内核" }
+                    )
+                    return@withContext
+                }
 
-        vlc.libvlc_media_player_play(mp)
-        if (pendingSeekMs > 0L) {
-            vlc.libvlc_media_player_set_time(mp, pendingSeekMs)
+                val media = if (source.urlOrPath.startsWith("http://", true) ||
+                    source.urlOrPath.startsWith("https://", true) ||
+                    source.urlOrPath.startsWith("file://", true) ||
+                    source.urlOrPath.startsWith("smb://", true)
+                ) {
+                    vlc.libvlc_media_new_location(inst, source.urlOrPath)
+                } else {
+                    vlc.libvlc_media_new_path(inst, source.urlOrPath)
+                }
+                if (media == null) {
+                    _snapshot.value = _snapshot.value.copy(
+                        status = PlaybackStatus.ERROR,
+                        errorMessage = "无法打开媒体地址：${source.urlOrPath}"
+                    )
+                    return@withContext
+                }
+
+                source.headers["User-Agent"]?.takeIf { it.isNotBlank() }?.let { ua ->
+                    vlc.libvlc_media_add_option(media, ":http-user-agent=$ua")
+                }
+                vlc.libvlc_media_player_set_media(mp, media)
+                vlc.libvlc_media_release(media)
+
+                vlc.libvlc_media_player_play(mp)
+                if (pendingSeekMs > 0L) {
+                    vlc.libvlc_media_player_set_time(mp, pendingSeekMs)
+                }
+                startPolling(vlc, mp)
+            }
         }
-        startPolling(vlc, mp)
     }
 
     private fun startPolling(vlc: LibVlcApi, mp: Pointer) {
         pollJob?.cancel()
         pollJob = scope.launch {
+            var tickCount = 0
             while (isActive && !isReleased.get()) {
-                val stateCode = vlc.libvlc_media_player_get_state(mp)
+                val syncTracksNow = (tickCount % 4 == 0)
+                tickCount += 1
+                var stateCode = 0
+                var pos = 0L
+                var len = 0L
+                var audio = _snapshot.value.audioTracks
+                var subs = _snapshot.value.subtitleTracks
+                val readOk = vlcMutex.withLock {
+                    if (isReleased.get() || mediaPlayerPtr !== mp) {
+                        false
+                    } else {
+                        stateCode = vlc.libvlc_media_player_get_state(mp)
+                        pos = vlc.libvlc_media_player_get_time(mp).coerceAtLeast(0L)
+                        len = vlc.libvlc_media_player_get_length(mp).coerceAtLeast(0L)
+                        if (syncTracksNow) {
+                            audio = readTracks(vlc, vlc.libvlc_audio_get_track_description(mp), vlc.libvlc_audio_get_track(mp))
+                            subs = readTracks(vlc, vlc.libvlc_video_get_spu_description(mp), vlc.libvlc_video_get_spu(mp))
+                        }
+                        true
+                    }
+                }
+                if (!readOk) break
                 val status = when (stateCode) {
                     1 -> PlaybackStatus.PREPARING
                     2 -> PlaybackStatus.BUFFERING
@@ -330,10 +371,6 @@ class LibVlcJnaPlayer(
                     7 -> PlaybackStatus.ERROR
                     else -> _snapshot.value.status
                 }
-                val pos = vlc.libvlc_media_player_get_time(mp).coerceAtLeast(0L)
-                val len = vlc.libvlc_media_player_get_length(mp).coerceAtLeast(0L)
-                val audio = readTracks(vlc, vlc.libvlc_audio_get_track_description(mp), vlc.libvlc_audio_get_track(mp))
-                val subs = readTracks(vlc, vlc.libvlc_video_get_spu_description(mp), vlc.libvlc_video_get_spu(mp))
                 _snapshot.value = _snapshot.value.copy(
                     status = status,
                     positionMs = pos,
@@ -373,43 +410,73 @@ class LibVlcJnaPlayer(
     }
 
     override suspend fun play() {
-        val vlc = api ?: return
-        val mp = mediaPlayerPtr ?: return
-        vlc.libvlc_media_player_play(mp)
-        _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.PLAYING)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                val vlc = api ?: return@withContext
+                val mp = mediaPlayerPtr ?: return@withContext
+                vlc.libvlc_media_player_play(mp)
+                _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.PLAYING)
+            }
+        }
     }
 
     override suspend fun pause() {
-        val vlc = api ?: return
-        val mp = mediaPlayerPtr ?: return
-        vlc.libvlc_media_player_set_pause(mp, 1)
-        _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.PAUSED)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                val vlc = api ?: return@withContext
+                val mp = mediaPlayerPtr ?: return@withContext
+                vlc.libvlc_media_player_set_pause(mp, 1)
+                _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.PAUSED)
+            }
+        }
     }
 
     override suspend fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         _snapshot.value = _snapshot.value.copy(positionMs = clamped)
-        val vlc = api ?: return
-        val mp = mediaPlayerPtr ?: return
-        vlc.libvlc_media_player_set_time(mp, clamped)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                val vlc = api ?: return@withContext
+                val mp = mediaPlayerPtr ?: return@withContext
+                vlc.libvlc_media_player_set_time(mp, clamped)
+            }
+        }
     }
 
     override suspend fun setSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
         _snapshot.value = _snapshot.value.copy(playbackSpeed = clamped)
-        val vlc = api ?: return
-        val mp = mediaPlayerPtr ?: return
-        vlc.libvlc_media_player_set_rate(mp, clamped)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                val vlc = api ?: return@withContext
+                val mp = mediaPlayerPtr ?: return@withContext
+                vlc.libvlc_media_player_set_rate(mp, clamped)
+            }
+        }
     }
 
     override suspend fun selectAudioTrack(trackId: String) {
         val id = trackId.toIntOrNull() ?: return
-        api?.let { vlc -> mediaPlayerPtr?.let { mp -> vlc.libvlc_audio_set_track(mp, id) } }
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                api?.let { vlc -> mediaPlayerPtr?.let { mp -> vlc.libvlc_audio_set_track(mp, id) } }
+            }
+        }
     }
 
     override suspend fun selectSubtitleTrack(trackId: String?) {
         val id = trackId?.toIntOrNull() ?: -1
-        api?.let { vlc -> mediaPlayerPtr?.let { mp -> vlc.libvlc_video_set_spu(mp, id) } }
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                api?.let { vlc -> mediaPlayerPtr?.let { mp -> vlc.libvlc_video_set_spu(mp, id) } }
+            }
+        }
         if (trackId == null) {
             _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = null)
         }
@@ -417,9 +484,14 @@ class LibVlcJnaPlayer(
 
     override suspend fun addExternalSubtitle(pathOrUrl: String, label: String) {
         val uri = if (pathOrUrl.contains("://")) pathOrUrl else File(pathOrUrl).toURI().toString()
-        api?.let { vlc ->
-            mediaPlayerPtr?.let { mp ->
-                vlc.libvlc_media_player_add_slave(mp, 0, uri, true)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                api?.let { vlc ->
+                    mediaPlayerPtr?.let { mp ->
+                        vlc.libvlc_media_player_add_slave(mp, 0, uri, true)
+                    }
+                }
             }
         }
         _snapshot.value = _snapshot.value.copy(selectedExternalSubtitleUri = pathOrUrl)
@@ -428,37 +500,75 @@ class LibVlcJnaPlayer(
     override suspend fun setVolume(volume: Int) {
         val clamped = volume.coerceIn(0, 100)
         _snapshot.value = _snapshot.value.copy(volume = clamped)
-        api?.let { vlc ->
-            mediaPlayerPtr?.let { mp ->
-                vlc.libvlc_audio_set_mute(mp, if (clamped == 0) 1 else 0)
-                vlc.libvlc_audio_set_volume(mp, clamped)
+        withContext(Dispatchers.IO) {
+            vlcMutex.withLock {
+                if (isReleased.get()) return@withContext
+                api?.let { vlc ->
+                    mediaPlayerPtr?.let { mp ->
+                        vlc.libvlc_audio_set_mute(mp, if (clamped == 0) 1 else 0)
+                        vlc.libvlc_audio_set_volume(mp, clamped)
+                    }
+                }
             }
         }
     }
 
+    private fun stopMediaPlayerWithTimeout(vlc: LibVlcApi, mp: Pointer, timeoutMs: Long = 3_500L): Boolean {
+        val done = CountDownLatch(1)
+        val worker = Thread({
+            runCatching { vlc.libvlc_media_player_stop(mp) }
+            done.countDown()
+        }, "filmly-libvlc-stop")
+        worker.isDaemon = true
+        worker.start()
+        return runCatching { done.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+    }
+
     override suspend fun stop() {
-        pollJob?.cancel()
-        pollJob = null
-        api?.let { vlc -> mediaPlayerPtr?.let { mp -> vlc.libvlc_media_player_stop(mp) } }
-        _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.IDLE)
+        withContext(Dispatchers.IO) {
+            val currentPoll = pollJob
+            pollJob = null
+            currentPoll?.cancelAndJoin()
+            vlcMutex.withLock {
+                val vlc = api
+                val mp = mediaPlayerPtr
+                if (vlc != null && mp != null && !isReleased.get()) {
+                    // 带超时保护在守护线程停止底层输入，防止断流卡死关闭窗口或返回主界面。
+                    stopMediaPlayerWithTimeout(vlc, mp)
+                }
+                _snapshot.value = _snapshot.value.copy(status = PlaybackStatus.IDLE)
+            }
+        }
     }
 
     override suspend fun release() {
         if (!isReleased.compareAndSet(false, true)) return
-        pollJob?.cancel()
-        pollJob = null
-        runCatching {
-            val vlc = api
-            mediaPlayerPtr?.let { mp ->
-                vlc?.libvlc_media_player_stop(mp)
-                vlc?.libvlc_media_player_release(mp)
+        withContext(Dispatchers.IO) {
+            val currentPoll = pollJob
+            pollJob = null
+            currentPoll?.cancelAndJoin()
+            vlcMutex.withLock {
+                val vlc = api
+                val mp = mediaPlayerPtr
+                val inst = instancePtr
+                mediaPlayerPtr = null
+                instancePtr = null
+                api = null
+                val stopped = if (vlc != null && mp != null) {
+                    stopMediaPlayerWithTimeout(vlc, mp)
+                } else {
+                    true
+                }
+                // 仅在底层真正停止后才释放原生活动指针与渲染缓冲，避免停流未果时触发野指针崩退。
+                if (stopped) {
+                    runCatching {
+                        if (vlc != null && mp != null) vlc.libvlc_media_player_release(mp)
+                        if (vlc != null && inst != null) vlc.libvlc_release(inst)
+                    }
+                    frameMemory = null
+                }
+                _frameBitmap.value = null
             }
-            instancePtr?.let { inst -> vlc?.libvlc_release(inst) }
         }
-        mediaPlayerPtr = null
-        instancePtr = null
-        api = null
-        frameMemory = null
-        _frameBitmap.value = null
     }
 }

@@ -8,9 +8,15 @@ import com.openfilmly.core.network.HttpResponse
 import com.openfilmly.core.network.HttpTransport
 import com.openfilmly.core.network.LocalHttpRangeProxyServer
 import com.openfilmly.core.network.MemoryRangeSource
+import com.openfilmly.core.network.SmbRangeSource
 import com.openfilmly.core.network.SmbService
 import com.openfilmly.core.network.WebDavService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -205,5 +211,56 @@ class NetworkSourcesTests {
         } finally {
             proxy.stop()
         }
+    }
+
+    @Test
+    fun `proxy stop aborts active slow streaming connection without hanging`() = runTest {
+        val readEntered = CompletableDeferred<Unit>()
+        val slowSource = object : com.openfilmly.core.network.RangeSource {
+            override val contentLength: Long = 1_048_576L
+            override val contentType: String = "video/x-matroska"
+            override suspend fun readRange(startInclusive: Long, endInclusive: Long): ByteArray {
+                readEntered.complete(Unit)
+                delay(15_000L)
+                return ByteArray(64)
+            }
+        }
+
+        val proxy = LocalHttpRangeProxyServer()
+        proxy.start()
+        val url = proxy.registerSource(slowSource, "slow-vid")
+        val clientTask = async(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2_000
+                    readTimeout = 10_000
+                }
+                conn.inputStream.use { it.readBytes() }
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            readEntered.await()
+        }
+        val stopStart = System.currentTimeMillis()
+        proxy.stop()
+        val stopElapsed = System.currentTimeMillis() - stopStart
+        assertTrue("stop() 耗时过长：${stopElapsed}ms", stopElapsed < 1_000L)
+
+        val clientWaitStart = System.currentTimeMillis()
+        val result = clientTask.await()
+        val clientElapsed = System.currentTimeMillis() - clientWaitStart
+        assertTrue("客户端在 stop() 后应迅速终止（实际耗时 ${clientElapsed}ms）", clientElapsed < 2_000L)
+        val body = result.getOrNull()
+        assertTrue(
+            "stop() 后慢流请求应中断或提前截断",
+            result.isFailure || (body != null && body.size < 1_048_576)
+        )
+    }
+
+    @Test
+    fun `smb range source contentLength returns minus one immediately without runBlocking`() {
+        val source = SmbRangeSource(SmbService(), "/Movies/missing.mkv")
+        assertEquals(-1L, source.contentLength)
     }
 }

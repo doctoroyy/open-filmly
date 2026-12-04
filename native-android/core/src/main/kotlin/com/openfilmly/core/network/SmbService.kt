@@ -1169,14 +1169,7 @@ class SmbRangeSource(
     private var cachedLength: Long = -1L
 
     override val contentLength: Long
-        get() {
-            if (cachedLength >= 0L) return cachedLength
-            val computed = kotlinx.coroutines.runBlocking {
-                runCatching { smbService.length(path) }.getOrDefault(0L)
-            }
-            cachedLength = computed
-            return computed
-        }
+        get() = cachedLength
 
     /** 挂起版长度查询：出错时向上抛出（代理据此返回 500，而不是一个 0 字节的 200）。 */
     override suspend fun resolveLength(): Long {

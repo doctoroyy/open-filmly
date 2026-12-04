@@ -527,7 +527,8 @@ private struct MediaDetailCoverWithIntro<Intro: View>: View {
         if MediaDetailLibrary.networkImageUrl(value, size: "w780", imageBaseUrl: imageBaseUrl) != nil {
             return true
         }
-        return FileManager.default.fileExists(atPath: value)
+        // 多段绝对路径或 file:// 视作本地文件，避免在 SwiftUI body 阶段同步调用 FileManager.fileExists。
+        return value.hasPrefix("file://") || (value.hasPrefix("/") && value.dropFirst().contains("/"))
     }
 
     var body: some View {
@@ -613,8 +614,8 @@ private struct MediaDetailCoverWithIntro<Intro: View>: View {
         } else {
             // 没有独立横幅而回退到海报时，直接复用列表页已缓存的 w500 海报，进入详情零等待。
             let maxPixelSize = hasDistinctBackdrop ? 1280 : 600
-            let isRemote = path.hasPrefix("http://") || path.hasPrefix("https://")
-            if !isRemote, FileManager.default.fileExists(atPath: path) {
+            let isLikelyLocalFile = path.hasPrefix("file://") || (path.hasPrefix("/") && path.dropFirst().contains("/"))
+            if isLikelyLocalFile {
                 MediaDetailFallbackImage(
                     candidates: [],
                     localFallbackPath: path,

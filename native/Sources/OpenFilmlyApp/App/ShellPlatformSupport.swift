@@ -405,7 +405,22 @@ final class ShellSwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // 手势挂在 UINavigationController.view 上，其下一个响应者即导航控制器本身。
         guard let navigation = gestureRecognizer.view?.next as? UINavigationController else { return false }
-        return navigation.viewControllers.count > 1
+        // 转场动画进行中或有模态弹窗时禁止触发侧滑，防止 UIKit 转场状态机死锁导致整页触摸失灵。
+        guard navigation.viewControllers.count > 1,
+              navigation.transitionCoordinator == nil,
+              navigation.topViewController?.transitionCoordinator == nil,
+              navigation.presentedViewController == nil else {
+            return false
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // 避免边缘侧滑手势与水平滚动容器同时识别引发手势状态冲突。
+        false
     }
 }
 

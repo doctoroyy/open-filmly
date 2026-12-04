@@ -16,6 +16,9 @@ import com.openfilmly.open_filmly.state.playerRestoreInstanceState
 import com.openfilmly.open_filmly.state.playerSaveInstanceState
 import com.openfilmly.open_filmly.state.setDebugLaunchArguments
 import com.openfilmly.open_filmly.ui.OpenFilmlyAppRoot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Open Filmly 原生 Android 主入口 Activity：edge-to-edge、单 Activity + Compose 壳层。
@@ -127,7 +130,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         appState.attachActivity(null)
-        appState.rangeProxy.stop()
+        // 避免在主线程同步关闭活跃套接字导致 ANR，将代理停机放到后台 IO 线程执行。
+        val proxy = appState.rangeProxy
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { proxy.stop() }
+        }
         super.onDestroy()
     }
 

@@ -91,10 +91,17 @@ public final class AVPlayerPlaybackEngine: PlaybackEngineProtocol {
             state.isBuffering = false
             return
         }
-        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
-            state.errorMessage = "找不到媒体文件，请确认外置磁盘或网络共享已挂载"
-            state.isBuffering = false
-            return
+        if url.isFileURL {
+            // 将文件系统存在性探测移至后台线程，防止已断连的挂载卷卡死主线程。
+            let exists = await Task.detached(priority: .userInitiated) {
+                FileManager.default.fileExists(atPath: url.path)
+            }.value
+            guard !Task.isCancelled else { return }
+            if !exists {
+                state.errorMessage = "找不到媒体文件，请确认外置磁盘或网络共享已挂载"
+                state.isBuffering = false
+                return
+            }
         }
 
         var options: [String: Any] = [:]
@@ -393,11 +400,17 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     @ObservationIgnored private var stallRecoveries = 0
     @ObservationIgnored private var customError: String?
     @ObservationIgnored private var trackSignature = ""
+    @ObservationIgnored private var lightweightTrackSignature = ""
+    @ObservationIgnored private var lastTrackSyncAt: Date = .distantPast
+    @ObservationIgnored private var tracksDirty = true
+    @ObservationIgnored private var openToken = UUID()
 
     /// 外挂字幕地址 → VLC 分配的字幕轨 id。
     @ObservationIgnored private var externalTrackIdByUri: [String: Int32] = [:]
     /// 刚提交给 VLC、还在等它出现在轨道列表里的外挂字幕。
     @ObservationIgnored private var awaitingSlave: (uri: String, knownIds: Set<Int32>, deadline: Date)?
+    /// 正在后台转码准备中的本地外挂字幕 URI。
+    @ObservationIgnored private var preparingSlaveUri: String?
     /// 起播前就被选中的外挂字幕（等输入线程建立后再挂载，才能分辨出它对应的轨道 id）。
     @ObservationIgnored private var queuedExternalUri: String?
     /// 用户（或自动选字幕逻辑）明确选过的音轨 / 字幕；播完后重新起播时据此恢复。
@@ -442,11 +455,13 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         intendedSubtitle = nil
         needsSelectionRestore = false
         stallRecoveries = 0
+        let token = openToken
 
         #if canImport(MobileVLCKit) || canImport(VLCKit)
-        prepare(source: source, startPositionMs: startPositionMs)
+        await prepare(source: source, startPositionMs: startPositionMs, expectedToken: token)
         #else
         try await fallbackEngine.open(source: source, startPositionMs: startPositionMs)
+        guard openToken == token else { return }
         state = fallbackEngine.state
         #endif
     }
@@ -532,6 +547,7 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         intendedAudioId = id
         player.currentAudioTrackIndex = index
         state.selectedAudioId = id
+        tracksDirty = true
         #else
         await fallbackEngine.selectAudioTrack(id: id)
         state = fallbackEngine.state
@@ -542,6 +558,7 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     public func selectSubtitle(id: String?) async {
         #if canImport(MobileVLCKit) || canImport(VLCKit)
         queuedExternalUri = nil
+        preparingSlaveUri = nil
         awaitingSlave = nil
         guard let player else { return }
         let index = id.flatMap(Int32.init) ?? -1
@@ -554,26 +571,30 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             state.selectedSubtitleId = "\(index)"
             state.selectedExternalSubtitleUri = externalTrackIdByUri.first(where: { $0.value == index })?.key
         }
+        tracksDirty = true
         #else
         await fallbackEngine.selectSubtitle(id: id)
         state = fallbackEngine.state
         #endif
     }
 
-    /// 选中一条外挂字幕（首次选中时挂载到 VLC；本地文件会先转成 UTF-8 副本）。
+    /// 选中一条外挂字幕（首次选中时挂载到 VLC；本地文件会先在后台转成 UTF-8 副本）。
     public func addExternalSubtitle(uri: String, title: String) async {
         #if canImport(MobileVLCKit) || canImport(VLCKit)
         guard let player, player.media != nil else { return }
         intendedSubtitle = .external(uri)
         if let known = externalTrackIdByUri[uri] {
             queuedExternalUri = nil
+            preparingSlaveUri = nil
             awaitingSlave = nil
             player.currentVideoSubTitleIndex = known
             state.selectedSubtitleId = "\(known)"
             state.selectedExternalSubtitleUri = uri
+            tracksDirty = true
             return
         }
         state.selectedExternalSubtitleUri = uri
+        tracksDirty = true
         guard hasStartedPlayback else {
             queuedExternalUri = uri
             return
@@ -586,6 +607,8 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     }
 
     public func stop() async {
+        openToken = UUID()
+        preparingSlaveUri = nil
         statusTimer?.invalidate()
         statusTimer = nil
         #if canImport(MobileVLCKit) || canImport(VLCKit)
@@ -618,8 +641,13 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         lastAdvanceAt = Date()
         isNetworkMedia = false
         trackSignature = ""
+        lightweightTrackSignature = ""
+        lastTrackSyncAt = .distantPast
+        tracksDirty = true
+        openToken = UUID()
         externalTrackIdByUri = [:]
         awaitingSlave = nil
+        preparingSlaveUri = nil
         queuedExternalUri = nil
         state = PlaybackState(
             isPlaying: false,
@@ -639,21 +667,35 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     }
 
     #if canImport(MobileVLCKit) || canImport(VLCKit)
+    /// 在后台线程探测本地文件是否存在及是否位于远程挂载卷，避免阻塞主线程。
+    private static func probeFileProperties(for url: URL) async -> (exists: Bool, isRemoteVolume: Bool) {
+        await Task.detached(priority: .userInitiated) {
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            let isRemote = exists && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+            return (exists, isRemote)
+        }.value
+    }
+
     /// 校验地址、新建播放器并装载媒体（不自动开始播放）。
-    private func prepare(source: PlaybackSource, startPositionMs: Int) {
+    private func prepare(source: PlaybackSource, startPositionMs: Int, expectedToken: UUID) async {
         guard var url = PlaybackUrlBuilder.makeURL(from: source.uri) else {
             fail("媒体地址无效")
             return
         }
-        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
-            fail("找不到媒体文件，请确认外置磁盘或网络共享已挂载")
-            return
+        let isHttp = url.scheme?.lowercased().hasPrefix("http") == true
+        var isRemoteVolume = false
+        if url.isFileURL {
+            let probe = await Self.probeFileProperties(for: url)
+            guard openToken == expectedToken else { return }
+            if !probe.exists {
+                fail("找不到媒体文件，请确认外置磁盘或网络共享已挂载")
+                return
+            }
+            isRemoteVolume = probe.isRemoteVolume
+        } else {
+            guard openToken == expectedToken else { return }
         }
         url = PlaybackUrlBuilder.embeddingBasicCredentials(in: url, headers: source.httpHeaders)
-
-        let isHttp = url.scheme?.lowercased().hasPrefix("http") == true
-        let isRemoteVolume = url.isFileURL
-            && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
         isNetworkMedia = isHttp || isRemoteVolume
 
         let media = VLCMedia(url: url)
@@ -773,29 +815,52 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             state.selectedSubtitleId = keepSelectedSubtitle
         }
 
-        prepare(source: source, startPositionMs: target)
-        guard autoPlay, state.errorMessage == nil, let player else { return }
-        player.play()
-        player.rate = Float(state.rate)
+        prepareStep(source: source, atMs: target, autoPlay: autoPlay)
+    }
+
+    private func prepareStep(source: PlaybackSource, atMs target: Int, autoPlay: Bool) {
+        let token = openToken
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.prepare(source: source, startPositionMs: target, expectedToken: token)
+            guard self.openToken == token, autoPlay, self.state.errorMessage == nil, let player = self.player else { return }
+            player.play()
+            player.rate = Float(self.state.rate)
+        }
     }
 
     private func attachSlave(uri: String, to player: VLCMediaPlayer) {
-        guard let url = slaveURL(for: uri) else { return }
+        let lower = uri.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            guard let url = PlaybackUrlBuilder.makeURL(from: uri) else { return }
+            mountSlaveURL(url, uri: uri, on: player)
+            return
+        }
+        guard let path = PlaybackUriClassifier.localFilePath(uri) else { return }
+        queuedExternalUri = nil
+        preparingSlaveUri = uri
+        let normalizer = subtitleNormalizer
+        let playerBox = UncheckedSendableBox(player)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let original = URL(fileURLWithPath: path)
+            let url = (try? normalizer.normalizedCopy(of: original)) ?? original
+            await MainActor.run {
+                guard let self,
+                      self.preparingSlaveUri == uri,
+                      self.player === playerBox.value,
+                      playerBox.value.media != nil else { return }
+                self.preparingSlaveUri = nil
+                self.mountSlaveURL(url, uri: uri, on: playerBox.value)
+            }
+        }
+    }
+
+    private func mountSlaveURL(_ url: URL, uri: String, on player: VLCMediaPlayer) {
         let known = Set(Self.trackIds(player.videoSubTitlesIndexes as NSArray))
         _ = player.addPlaybackSlave(url, type: .subtitle, enforce: true)
         awaitingSlave = (uri, known, Date().addingTimeInterval(6))
         queuedExternalUri = nil
-    }
-
-    /// 网络字幕（已由片源解析器转成 UTF-8 的代理地址）直接使用；本地文件先生成 UTF-8 副本。
-    private func slaveURL(for uri: String) -> URL? {
-        let lower = uri.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            return PlaybackUrlBuilder.makeURL(from: uri)
-        }
-        guard let path = PlaybackUriClassifier.localFilePath(uri) else { return nil }
-        let original = URL(fileURLWithPath: path)
-        return (try? subtitleNormalizer.normalizedCopy(of: original)) ?? original
+        tracksDirty = true
     }
 
     private func startStatusTimer() {
@@ -881,7 +946,13 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             next.isPlaying = false
         }
 
-        refreshTracks(player: player, into: &next)
+        let now = Date()
+        // 轨道列表同步涉及 libVLC 锁与元数据字典读取：仅在标记变脏、等待外挂字幕或超过 1 秒时轮询，避免每 250ms 抢占主线程。
+        if tracksDirty || awaitingSlave != nil || now.timeIntervalSince(lastTrackSyncAt) >= 1.0 {
+            lastTrackSyncAt = now
+            tracksDirty = false
+            refreshTracks(player: player, into: &next)
+        }
         if next != state {
             state = next
         }
@@ -927,8 +998,14 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     fileprivate func handleStateChange(of sender: AnyObject?) {
         guard let player, sender == nil || sender === player else { return }
         switch player.state {
-        case .ended: noteEnded()
-        case .error: sawError = true
+        case .ended:
+            tracksDirty = true
+            noteEnded()
+        case .error:
+            tracksDirty = true
+            sawError = true
+        case .opening, .playing, .paused:
+            tracksDirty = true
         case .buffering where hasStartedPlayback:
             // 播放中 VLC 每秒会发几十次 buffering 事件，交给定时轮询处理即可。
             return
@@ -947,9 +1024,7 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
 
     private func refreshTracks(player: VLCMediaPlayer, into next: inout PlaybackState) {
         let audioIds = Self.trackIds(player.audioTrackIndexes as NSArray)
-        let audioNames = (player.audioTrackNames as NSArray).compactMap { $0 as? String }
         let subtitleIds = Self.trackIds(player.videoSubTitlesIndexes as NSArray)
-        let subtitleNames = (player.videoSubTitlesNames as NSArray).compactMap { $0 as? String }
         let currentAudio = player.currentAudioTrackIndex
         let currentSubtitle = player.currentVideoSubTitleIndex
 
@@ -975,22 +1050,29 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             }
         }
 
-        let signature = "\(audioIds)|\(audioNames)|\(subtitleIds)|\(subtitleNames)|\(externalTrackIdByUri.count)"
-        if signature != trackSignature {
-            trackSignature = signature
-            let audioInfo = trackMetadata(player: player, type: VLCMediaTracksInformationTypeAudio)
-            let subtitleInfo = trackMetadata(player: player, type: VLCMediaTracksInformationTypeText)
-            let externalIds = Set(externalTrackIdByUri.values)
-            next.audioTracks = Self.buildTracks(
-                ids: audioIds, names: audioNames, metadata: audioInfo, fallback: "Audio", externalIds: []
-            )
-            next.subtitleTracks = Self.buildTracks(
-                ids: subtitleIds, names: subtitleNames, metadata: subtitleInfo, fallback: "Subtitle", externalIds: externalIds
-            )
+        // 先比对轻量签名（仅轨道 ID 与外挂映射数量），未变化时直接跳过昂贵的 names 与 media.tracksInformation 读取。
+        let quickSignature = "\(audioIds)|\(subtitleIds)|\(externalTrackIdByUri.count)"
+        if quickSignature != lightweightTrackSignature {
+            lightweightTrackSignature = quickSignature
+            let audioNames = (player.audioTrackNames as NSArray).compactMap { $0 as? String }
+            let subtitleNames = (player.videoSubTitlesNames as NSArray).compactMap { $0 as? String }
+            let signature = "\(audioIds)|\(audioNames)|\(subtitleIds)|\(subtitleNames)|\(externalTrackIdByUri.count)"
+            if signature != trackSignature {
+                trackSignature = signature
+                let audioInfo = trackMetadata(player: player, type: VLCMediaTracksInformationTypeAudio)
+                let subtitleInfo = trackMetadata(player: player, type: VLCMediaTracksInformationTypeText)
+                let externalIds = Set(externalTrackIdByUri.values)
+                next.audioTracks = Self.buildTracks(
+                    ids: audioIds, names: audioNames, metadata: audioInfo, fallback: "Audio", externalIds: []
+                )
+                next.subtitleTracks = Self.buildTracks(
+                    ids: subtitleIds, names: subtitleNames, metadata: subtitleInfo, fallback: "Subtitle", externalIds: externalIds
+                )
+            }
         }
 
         next.selectedAudioId = currentAudio >= 0 ? "\(currentAudio)" : nil
-        if awaitingSlave == nil, queuedExternalUri == nil {
+        if awaitingSlave == nil, queuedExternalUri == nil, preparingSlaveUri == nil {
             let effectiveSubtitle = player.currentVideoSubTitleIndex
             next.selectedSubtitleId = effectiveSubtitle >= 0 ? "\(effectiveSubtitle)" : nil
             next.selectedExternalSubtitleUri = effectiveSubtitle >= 0
@@ -1150,22 +1232,49 @@ final class PlayerRetirementPool {
     #if canImport(MobileVLCKit) || canImport(VLCKit)
     private struct Entry {
         let player: VLCMediaPlayer
-        let view: PlayerVideoHostView?
+        var view: PlayerVideoHostView?
         let retiredAt: Date
+        var stopCompleted: Bool
     }
+
+    private static let retireQueue = DispatchQueue(
+        label: "com.openfilmly.vlc.retire",
+        qos: .utility,
+        attributes: .concurrent
+    )
 
     private var entries: [UUID: Entry] = [:]
     private var sweepTask: Task<Void, Never>?
 
     func retire(player: VLCMediaPlayer, view: PlayerVideoHostView?) {
         player.delegate = nil
-        if player.media != nil {
-            player.stop()
-        }
+        player.drawable = nil
         // 旧画面立即隐藏，避免盖住新播放器的画面；视图本身等停稳后再移除。
         view?.isHidden = true
-        entries[UUID()] = Entry(player: player, view: view, retiredAt: Date())
+
+        let hasMedia = player.media != nil
+        let token = UUID()
+        entries[token] = Entry(
+            player: player,
+            view: view,
+            retiredAt: Date(),
+            stopCompleted: !hasMedia
+        )
+        if hasMedia {
+            // 将同步阻塞风险较高的 player.stop() 派发到独立并发后台队列，严禁阻塞主线程。
+            let box = UncheckedSendableBox(player)
+            Self.retireQueue.async {
+                box.value.stop()
+                Task { @MainActor [token] in
+                    PlayerRetirementPool.shared.markStopCompleted(token: token)
+                }
+            }
+        }
         scheduleSweep()
+    }
+
+    private func markStopCompleted(token: UUID) {
+        entries[token]?.stopCompleted = true
     }
 
     private func scheduleSweep() {
@@ -1181,16 +1290,18 @@ final class PlayerRetirementPool {
 
     private func sweep() {
         let now = Date()
-        for (token, entry) in entries {
+        for (token, var entry) in entries {
             let age = now.timeIntervalSince(entry.retiredAt)
-            let settled = entry.player.media == nil
-                || entry.player.state == .stopped
-                || entry.player.state == .ended
-                || entry.player.state == .error
-            // 至少留 3 秒让在途事件落地；没停稳的继续留着。
-            guard age >= 3, settled else { continue }
-            entry.view?.removeFromSuperview()
-            entries.removeValue(forKey: token)
+            // 不在主线程读取正在后台 stop() 中的 player.state，避免与后台线程抢占 libVLC 锁导致主线程死锁。
+            if entry.stopCompleted && age >= 3 {
+                entry.view?.removeFromSuperview()
+                entries.removeValue(forKey: token)
+            } else if !entry.stopCompleted && age >= 15 {
+                // 极端卡死兜底：先把已隐藏的 UIView 从视图树剥离，防止视图层级泄漏；仍保留实例本身等待结束。
+                entry.view?.removeFromSuperview()
+                entry.view = nil
+                entries[token] = entry
+            }
         }
     }
     #endif

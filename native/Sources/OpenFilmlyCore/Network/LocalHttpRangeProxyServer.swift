@@ -8,6 +8,8 @@ import Network
 /// `206 Partial Content` 字节范围定位，并以固定 512 KB 块流式推送，内存占用恒定极低。
 public actor LocalHttpRangeProxyServer {
     public static let streamChunkSize: Int64 = 524_288
+    private static let readHeadTimeoutSeconds: TimeInterval = 15
+    private static let sendTimeoutSeconds: TimeInterval = 20
 
     private let source: RangeSource
     private var listener: NWListener?
@@ -20,6 +22,8 @@ public actor LocalHttpRangeProxyServer {
     private var pathByToken: [String: String] = [:]
     private var tokenByPath: [String: String] = [:]
     private var memoryByToken: [String: (data: Data, contentType: String)] = [:]
+    private var activeConnections: [UUID: NWConnection] = [:]
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
 
     private let networkQueue = DispatchQueue(label: "com.openfilmly.rangeproxy", attributes: .concurrent)
 
@@ -123,6 +127,15 @@ public actor LocalHttpRangeProxyServer {
         listener?.cancel()
         listener = nil
         boundPort = nil
+        // 同步中止所有正在进行的客户端传输任务并关闭套接字，防止挂起或资源泄漏。
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+        for connection in activeConnections.values {
+            connection.cancel()
+        }
+        activeConnections.removeAll()
     }
 
     /// 为指定存储路径分配稳定访问地址。
@@ -170,27 +183,53 @@ public actor LocalHttpRangeProxyServer {
     // MARK: HTTP 流式连接处理
 
     private func acceptConnection(_ connection: NWConnection) {
-        connection.start(queue: networkQueue)
-        Task {
-            do {
-                let requestHead = try await readHttpRequestHead(from: connection)
-                guard let parsed = Self.parseHttpRequestHead(requestHead) else {
-                    try? await sendPacket(
-                        on: connection,
-                        data: Self.buildHeadData(
-                            statusLine: "HTTP/1.1 400 Bad Request",
-                            headers: ["Content-Length": "0", "Connection": "close"]
-                        ),
-                        isComplete: true
-                    )
-                    connection.cancel()
-                    return
-                }
-                await serveHttpRequest(parsed, on: connection)
-            } catch {
-                connection.cancel()
+        let connectionId = UUID()
+        activeConnections[connectionId] = connection
+        connection.stateUpdateHandler = { [weak connection] state in
+            switch state {
+            case .failed, .cancelled:
+                connection?.cancel()
+            default:
+                break
             }
         }
+        connection.start(queue: networkQueue)
+        let task = Task {
+            await self.handleAcceptedConnection(id: connectionId, connection: connection)
+        }
+        activeTasks[connectionId] = task
+    }
+
+    private func handleAcceptedConnection(id: UUID, connection: NWConnection) async {
+        defer { connection.cancel() }
+        do {
+            let requestHead = try await readHttpRequestHead(from: connection)
+            guard !Task.isCancelled else {
+                finishConnection(id: id)
+                return
+            }
+            guard let parsed = Self.parseHttpRequestHead(requestHead) else {
+                try? await sendPacket(
+                    on: connection,
+                    data: Self.buildHeadData(
+                        statusLine: "HTTP/1.1 400 Bad Request",
+                        headers: ["Content-Length": "0", "Connection": "close"]
+                    ),
+                    isComplete: true
+                )
+                finishConnection(id: id)
+                return
+            }
+            await serveHttpRequest(parsed, on: connection)
+        } catch {
+            // 对端提前断开、超时或服务停止，交由下方统一清理。
+        }
+        finishConnection(id: id)
+    }
+
+    private func finishConnection(id: UUID) {
+        activeTasks.removeValue(forKey: id)
+        activeConnections.removeValue(forKey: id)
     }
 
     private struct ParsedHttpRequest: Sendable {
@@ -377,14 +416,21 @@ public actor LocalHttpRangeProxyServer {
         var buffer = Data()
         let marker = Data("\r\n\r\n".utf8)
         while true {
-            let chunk: Data = try await withCheckedThrowingContinuation { cont in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, error in
+            try Task.checkCancellation()
+            let chunk: Data = try await runConnectionIO(
+                on: connection,
+                timeoutSeconds: Self.readHeadTimeoutSeconds,
+                timeoutMessage: "读取本地代理请求头超时"
+            ) { finish in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, error in
                     if let error {
-                        cont.resume(throwing: error)
+                        finish(.failure(error))
                     } else if let data, !data.isEmpty {
-                        cont.resume(returning: data)
+                        finish(.success(data))
+                    } else if isComplete {
+                        finish(.success(Data()))
                     } else {
-                        cont.resume(returning: Data())
+                        finish(.success(Data()))
                     }
                 }
             }
@@ -414,14 +460,55 @@ public actor LocalHttpRangeProxyServer {
     }
 
     private func sendPacket(on connection: NWConnection, data: Data, isComplete: Bool) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+        try Task.checkCancellation()
+        let _: Void = try await runConnectionIO(
+            on: connection,
+            timeoutSeconds: Self.sendTimeoutSeconds,
+            timeoutMessage: "本地代理写入响应超时"
+        ) { finish in
             connection.send(content: data, isComplete: isComplete, completion: .contentProcessed { error in
                 if let error {
-                    cont.resume(throwing: error)
+                    finish(.failure(error))
                 } else {
-                    cont.resume()
+                    finish(.success(()))
                 }
             })
+        }
+    }
+
+    /// 统一为 `NWConnection` 单次读写挂载超时与 `Task` 取消看门狗，彻底杜绝半开连接挂死 Continuation。
+    private func runConnectionIO<T: Sendable>(
+        on connection: NWConnection,
+        timeoutSeconds: TimeInterval,
+        timeoutMessage: String,
+        start: (@escaping @Sendable (Result<T, Error>) -> Void) -> Void
+    ) async throws -> T {
+        let cancelBox = CancellationActionBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
+                let gate = OnceGate(cont)
+                let watchdog = WatchdogWorkItem {
+                    connection.cancel()
+                    gate.resume(throwing: HTTPClientError.transport(timeoutMessage))
+                }
+                cancelBox.add {
+                    watchdog.cancel()
+                    connection.cancel()
+                    gate.resume(throwing: CancellationError())
+                }
+                watchdog.schedule(on: networkQueue, after: timeoutSeconds)
+                start { result in
+                    watchdog.cancel()
+                    switch result {
+                    case .success(let value):
+                        gate.resume(returning: value)
+                    case .failure(let error):
+                        gate.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancelBox.cancel()
         }
     }
 

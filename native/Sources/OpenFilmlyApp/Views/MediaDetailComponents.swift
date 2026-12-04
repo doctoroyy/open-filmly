@@ -423,10 +423,14 @@ struct MediaDetailFallbackImage<Placeholder: View>: View {
     /// 仅当回退路径是本地文件（不是网络地址 / TMDB 相对路径）且文件存在时才使用。
     private func loadLocalFallback() async -> MediaDetailPlatformImage? {
         guard let path = localFallbackPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty,
-              MediaDetailLibrary.networkImageUrl(path) == nil,
-              FileManager.default.fileExists(atPath: path) else { return nil }
+              MediaDetailLibrary.networkImageUrl(path) == nil else { return nil }
         let key = Self.cacheKey(path, maxPixelSize)
         if let hit = MediaDetailDecodedImageCache.shared.image(forKey: key) { return hit }
+        // 将 FileManager.fileExists 检查移入后台线程，不阻塞主线程。
+        let exists = await Task.detached(priority: .userInitiated) {
+            FileManager.default.fileExists(atPath: path)
+        }.value
+        guard exists else { return nil }
         let limit = maxPixelSize
         guard let data = try? await FilmlyImageCache.shared.loadImageData(
             from: URL(fileURLWithPath: path),
