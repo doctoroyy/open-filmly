@@ -145,7 +145,7 @@ try {
     Compress-Archive -Path (Join-Path $distRoot "*") -DestinationPath $portableZipPath -Force
 
     Write-Host "Running Gradle packageMsi..."
-    & .\gradlew.bat :desktop:packageMsi --no-daemon --info
+    & .\gradlew.bat :desktop:packageMsi --no-daemon
     if ($LASTEXITCODE -ne 0) {
         Get-ChildItem -Path (Join-Path $nativeAndroidDir "desktop\build\compose\logs\packageMsi") -Filter "*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
             Write-Host "=== $($_.Name) ==="
@@ -185,6 +185,10 @@ try {
             New-Item -ItemType Directory -Force -Path $msixStageDir | Out-Null
             Copy-Item -Path (Join-Path $distRoot "*") -Destination $msixStageDir -Recurse -Force
             Copy-Item -Path $msixManifestSrc -Destination (Join-Path $msixStageDir "AppxManifest.xml") -Force
+            $msixAssetsSrc = Join-Path $packagingDir "msix\Assets"
+            if (Test-Path $msixAssetsSrc) {
+                Copy-Item -Path $msixAssetsSrc -Destination (Join-Path $msixStageDir "Assets") -Recurse -Force
+            }
 
             $msixOutPath = Join-Path $resolvedOutputDir "OpenFilmly-Windows-x64.msix"
             if (Test-Path $msixOutPath) {
