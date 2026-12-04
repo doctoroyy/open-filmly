@@ -422,12 +422,18 @@ class PlayerSourceResolverTests {
             assertEquals(ResourceSourceType.LOCAL, source.sourceKind)
             assertTrue(source.uri, source.uri.startsWith("file:///"))
             assertFalse("空格与中文必须被编码", source.uri.contains(' '))
-            assertEquals(video.path, PlaybackUriClassifier.localFilePath(source.uri))
+            assertEquals(
+                video.path.replace('\\', '/'),
+                PlaybackUriClassifier.localFilePath(source.uri)?.replace('\\', '/')
+            )
             assertEquals(2, source.subtitles.size)
             assertEquals("外挂 · 简体中文 (沙丘 2.chs.srt)", source.subtitles[0].title)
             assertEquals("外挂 · 沙丘 2.srt", source.subtitles[1].title)
             // 保持原始文件地址（编码归一化在挂载时做），而不是代理地址。
-            assertEquals(chs.path, PlaybackUriClassifier.localFilePath(source.subtitles[0].uri))
+            assertEquals(
+                chs.path.replace('\\', '/'),
+                PlaybackUriClassifier.localFilePath(source.subtitles[0].uri)?.replace('\\', '/')
+            )
             assertTrue(source.subtitles.all { it.uri.startsWith("file://") })
 
             // `file://` 形式的入库路径与 content URI。
@@ -436,6 +442,10 @@ class PlayerSourceResolverTests {
             )
             assertEquals(source.uri, viaFileUri.uri)
             assertEquals(2, viaFileUri.subtitles.size)
+
+            val winUri = PlaybackUrlBuilder.fileUri("C:\\Users\\demo\\沙丘 2.mkv")
+            assertEquals("file:///C:/Users/demo/%E6%B2%99%E4%B8%98%202.mkv", winUri)
+            assertEquals("C:/Users/demo/沙丘 2.mkv", PlaybackUriClassifier.localFilePath(winUri))
             val content = PlaybackSourceResolver().resolve(
                 Media(id = "c", title = "相册视频", type = MediaType.MOVIE, path = "content://media/external/video/media/42")
             )

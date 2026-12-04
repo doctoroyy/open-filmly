@@ -352,9 +352,18 @@ object PlaybackUriClassifier {
                 rest.startsWith("//") -> rest.substring(2).let { it.substring(it.indexOf('/').coerceAtLeast(0)) }
                 else -> rest
             }
-            return PlaybackUrlBuilder.percentDecode(pathPart.substringBefore('?').substringBefore('#'))
+            val decoded = PlaybackUrlBuilder.percentDecode(pathPart.substringBefore('?').substringBefore('#'))
+            // Windows 盘符 URI（file:///C:/...）剥掉前导斜杠，还原为 C:/...。
+            return if (decoded.length >= 3 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':') {
+                decoded.substring(1)
+            } else {
+                decoded
+            }
         }
         if (trimmed.startsWith("/")) return trimmed
+        if (trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+            return trimmed
+        }
         if (hasScheme(trimmed)) return null
         return trimmed
     }
@@ -399,10 +408,17 @@ object PlaybackUrlBuilder {
         return decoded.substring(0, colon) to decoded.substring(colon + 1)
     }
 
-    /** 本地绝对路径 → `file:///…`（逐段百分号编码，中文 / 空格 / `#` / `?` 都安全）。 */
+    /** 本地绝对路径 → `file:///…`（逐段百分号编码，保留 Windows 盘符冒号，中文 / 空格 / `#` / `?` 都安全）。 */
     fun fileUri(path: String): String {
         val normalized = path.replace('\\', '/')
-        val encoded = normalized.split('/').joinToString("/") { percentEncode(it) }
+        val segments = normalized.split('/')
+        val encoded = segments.mapIndexed { idx, seg ->
+            if (idx == 0 && seg.length == 2 && seg[0].isLetter() && seg[1] == ':') {
+                seg
+            } else {
+                percentEncode(seg)
+            }
+        }.joinToString("/")
         return if (encoded.startsWith("/")) "file://$encoded" else "file:///$encoded"
     }
 
