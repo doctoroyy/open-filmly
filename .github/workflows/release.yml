@@ -12,63 +12,78 @@ concurrency:
 permissions:
   contents: write
 
-env:
-  FLUTTER_VERSION: '3.44.0'
-
 jobs:
-  analyze-and-test:
-    name: Analyze & Test
+  test-apple:
+    name: Apple Core Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift Package tests
+        run: swift test --package-path native
+
+  test-android-desktop:
+    name: Android & Desktop Core Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+          cache-dependency-path: |
+            native-android/**/*.gradle*
+            native-android/**/gradle-wrapper.properties
+            native-android/gradle/libs.versions.toml
 
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Analyze
-        run: flutter analyze lib test
-
-      - name: Run tests
-        run: |
-          find test -name '*_test.dart' \
-            ! -name 'integration_smb_real_test.dart' \
-            ! -name 'ui_automation_test.dart' \
-            -print0 | sort -z | xargs -0 flutter test
+      - name: Run core, Android and Desktop tests
+        working-directory: native-android
+        run: ./gradlew :core:test :app:testDebugUnitTest :desktop:test --no-daemon --console=plain
 
   build-macos:
-    name: Build macOS
+    name: Build macOS (SwiftUI)
     runs-on: macos-latest
-    needs: analyze-and-test
+    needs: test-apple
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache VLCKit for macOS
+        uses: actions/cache@v4
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          path: native/Vendor/VLCKit
+          key: vlckit-macos-3.7.3-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Fetch VLCKit for macOS
+        run: ./native/scripts/fetch_vlckit.sh macos
 
-      - name: Install CocoaPods dependencies
-        run: cd macos && pod install
-
-      - name: Build macOS (release, no codesign)
-        run: flutter build macos --release
+      - name: Build macOS Release (unsigned)
+        run: |
+          cd native
+          xcodegen generate
+          xcodebuild build \
+            -project OpenFilmly.xcodeproj \
+            -scheme OpenFilmly-macOS \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/release-derived \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package DMG
-        run: scripts/make_dmg.sh build/Open-Filmly-${{ github.ref_name }}-macos.dmg
+        run: |
+          scripts/make_dmg.sh \
+            "build/Open-Filmly-${{ github.ref_name }}-macos.dmg" \
+            "native/build/release-derived/Build/Products/Release/Open Filmly.app"
 
       - name: Upload macOS release asset
         uses: actions/upload-artifact@v4
@@ -77,100 +92,47 @@ jobs:
           path: build/Open-Filmly-${{ github.ref_name }}-macos.dmg
           if-no-files-found: error
 
-  build-windows:
-    name: Build Windows
-    runs-on: windows-latest
-    needs: analyze-and-test
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Build Windows
-        run: flutter build windows --release
-
-      - name: Package Windows zip
-        shell: pwsh
-        run: |
-          Compress-Archive `
-            -Path build/windows/x64/runner/Release/* `
-            -DestinationPath build/Open-Filmly-${{ github.ref_name }}-windows-x64.zip
-
-      - name: Upload Windows release asset
-        uses: actions/upload-artifact@v4
-        with:
-          name: open-filmly-windows-release-asset
-          path: build/Open-Filmly-${{ github.ref_name }}-windows-x64.zip
-          if-no-files-found: error
-
-  build-android:
-    name: Build Android
-    runs-on: ubuntu-latest
-    needs: analyze-and-test
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Build Android APKs
-        run: flutter build apk --release --split-per-abi
-
-      - name: Package Android APKs
-        run: |
-          cd build/app/outputs/flutter-apk
-          zip -j ../../../Open-Filmly-${{ github.ref_name }}-android-apks.zip *-release.apk
-
-      - name: Upload Android release asset
-        uses: actions/upload-artifact@v4
-        with:
-          name: open-filmly-android-release-asset
-          path: build/Open-Filmly-${{ github.ref_name }}-android-apks.zip
-          if-no-files-found: error
-
   build-ios:
-    name: Build iOS
+    name: Build iOS (SwiftUI)
     runs-on: macos-latest
-    needs: analyze-and-test
+    needs: test-apple
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache MobileVLCKit for iOS
+        uses: actions/cache@v4
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          path: native/Vendor/MobileVLCKit
+          key: mobilevlckit-ios-3.6.1b1-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Fetch MobileVLCKit for iOS
+        run: ./native/scripts/fetch_vlckit.sh ios
 
-      - name: Install CocoaPods dependencies
-        run: cd ios && pod install
-
-      - name: Build iOS (release, no codesign)
-        run: flutter build ios --release --no-codesign
+      - name: Build iOS Release (unsigned)
+        run: |
+          cd native
+          xcodegen generate
+          xcodebuild build \
+            -project OpenFilmly.xcodeproj \
+            -scheme OpenFilmly-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/release-derived \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package unsigned iOS app
-        run: ditto -c -k --sequesterRsrc --keepParent build/ios/iphoneos/Runner.app build/Open-Filmly-${{ github.ref_name }}-ios-unsigned.zip
+        run: |
+          mkdir -p build
+          ditto -c -k --sequesterRsrc --keepParent \
+            "native/build/release-derived/Build/Products/Release-iphoneos/Open Filmly.app" \
+            "build/Open-Filmly-${{ github.ref_name }}-ios-unsigned.zip"
 
       - name: Upload iOS release asset
         uses: actions/upload-artifact@v4
@@ -179,37 +141,125 @@ jobs:
           path: build/Open-Filmly-${{ github.ref_name }}-ios-unsigned.zip
           if-no-files-found: error
 
+  build-android:
+    name: Build Android (Kotlin Compose)
+    runs-on: ubuntu-latest
+    needs: test-android-desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+          cache-dependency-path: |
+            native-android/**/*.gradle*
+            native-android/**/gradle-wrapper.properties
+            native-android/gradle/libs.versions.toml
+
+      - name: Build Android APKs
+        working-directory: native-android
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --console=plain
+
+      - name: Package Android APKs
+        run: |
+          mkdir -p build
+          find native-android/app/build/outputs/apk -name '*.apk' -print0 | xargs -0 zip -j "build/Open-Filmly-${{ github.ref_name }}-android-apks.zip"
+
+      - name: Upload Android release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-filmly-android-release-asset
+          path: build/Open-Filmly-${{ github.ref_name }}-android-apks.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Desktop (Compose + LibVLC)
+    runs-on: windows-latest
+    needs: test-android-desktop
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+          cache-dependency-path: |
+            native-android/**/*.gradle*
+            native-android/**/gradle-wrapper.properties
+            native-android/gradle/libs.versions.toml
+
+      - name: Install WiX Toolset v3 if missing
+        run: |
+          $wixBin = $null
+          if ((Get-Command candle.exe -ErrorAction SilentlyContinue) -and (Get-Command light.exe -ErrorAction SilentlyContinue)) {
+            $wixBin = Split-Path -Parent (Get-Command candle.exe).Source
+          } else {
+            foreach ($dir in @($env:WIX, "C:\Program Files (x86)\WiX Toolset v3.14\bin", "C:\Program Files (x86)\WiX Toolset v3.11\bin") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) {
+              $binDir = if (Test-Path (Join-Path $dir "bin\candle.exe")) { Join-Path $dir "bin" } else { $dir }
+              if ((Test-Path (Join-Path $binDir "candle.exe")) -and (Test-Path (Join-Path $binDir "light.exe"))) {
+                $wixBin = $binDir
+                break
+              }
+            }
+          }
+          if (-not $wixBin) {
+            choco install wixtoolset -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install WiX Toolset v3" }
+            $installed = Get-ChildItem -Path "C:\Program Files (x86)" -Directory -Filter "WiX Toolset v3*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+            if ($installed -and (Test-Path (Join-Path $installed.FullName "bin\candle.exe"))) {
+              $wixBin = Join-Path $installed.FullName "bin"
+            }
+          }
+          if (-not $wixBin) { throw "WiX Toolset v3 not found" }
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Set up 7-Zip
+        shell: bash
+        run: |
+          if ! command -v 7z >/dev/null 2>&1; then
+            if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+              echo "/c/Program Files/7-Zip" >> "$GITHUB_PATH"
+            else
+              winget install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements
+              echo "/c/Program Files/7-Zip" >> "$GITHUB_PATH"
+            fi
+          fi
+
+      - name: Package Windows artifacts
+        run: .\native-android\scripts\package-windows.ps1 -BuildMsix
+
+      - name: Upload Windows release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-filmly-windows-release-asset
+          path: |
+            native-android/build/windows-dist/*.msi
+            native-android/build/windows-dist/*.zip
+            native-android/build/windows-dist/*.msix
+          if-no-files-found: error
+
   publish-release:
     name: Publish Release
     runs-on: ubuntu-latest
     needs:
       - build-macos
-      - build-windows
-      - build-android
       - build-ios
+      - build-android
+      - build-windows
     steps:
-      - name: Download macOS asset
+      - name: Download release assets
         uses: actions/download-artifact@v4
         with:
-          name: open-filmly-macos-release-asset
-          path: build/release-assets
-
-      - name: Download Windows asset
-        uses: actions/download-artifact@v4
-        with:
-          name: open-filmly-windows-release-asset
-          path: build/release-assets
-
-      - name: Download Android asset
-        uses: actions/download-artifact@v4
-        with:
-          name: open-filmly-android-release-asset
-          path: build/release-assets
-
-      - name: Download iOS asset
-        uses: actions/download-artifact@v4
-        with:
-          name: open-filmly-ios-release-asset
           path: build/release-assets
 
       - name: Publish GitHub release
@@ -217,18 +267,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
-          macos_asset="build/release-assets/Open-Filmly-${tag}-macos.dmg"
-          windows_asset="build/release-assets/Open-Filmly-${tag}-windows-x64.zip"
-          android_asset="build/release-assets/Open-Filmly-${tag}-android-apks.zip"
-          ios_asset="build/release-assets/Open-Filmly-${tag}-ios-unsigned.zip"
-
+          mapfile -t assets < <(find build/release-assets -type f | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No release assets found" >&2
+            exit 1
+          fi
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${tag}" "${macos_asset}" "${windows_asset}" "${android_asset}" "${ios_asset}" \
-              --clobber \
-              --repo "${GITHUB_REPOSITORY}"
+            gh release upload "${tag}" "${assets[@]}" --clobber --repo "${GITHUB_REPOSITORY}"
           else
-            gh release create "${tag}" "${macos_asset}" "${windows_asset}" "${android_asset}" "${ios_asset}" \
-              --generate-notes \
-              --title "${tag}" \
-              --repo "${GITHUB_REPOSITORY}"
+            gh release create "${tag}" "${assets[@]}" --generate-notes --title "${tag}" --repo "${GITHUB_REPOSITORY}"
           fi

@@ -1,43 +1,46 @@
 #!/usr/bin/env bash
-# Build a distributable .dmg for the macOS release of Open Filmly.
+# 为 macOS 原生构建产物打包可分发的 .dmg 镜像。
 #
-# Zero external dependencies — uses the built-in `hdiutil`. Run AFTER
-# `flutter build macos --release`.
+# 零外部依赖——直接调用系统自带 `hdiutil`。运行前请先通过 Xcode / xcodebuild 构建 Release 版 `Open Filmly.app`。
 #
-# Usage:
-#   scripts/make_dmg.sh [output.dmg]
+# 用法：
+#   scripts/make_dmg.sh [output.dmg] [path/to/Open Filmly.app]
 #
-# Produces (default): build/Open-Filmly.dmg
+# 默认输出：build/Open-Filmly.dmg
 set -euo pipefail
 
-# Resolve the Flutter app dir (this script lives in scripts/).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-cd "$APP_DIR"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT_DIR"
 
 APP_NAME="Open Filmly"
-# PRODUCT_NAME is "Open Filmly" (title case + space); keep a fallback for older
-# local builds that still produce open_filmly.app.
-RELEASE_DIR="build/macos/Build/Products/Release"
-if [[ -d "$RELEASE_DIR/Open Filmly.app" ]]; then
-  BUILT_APP="$RELEASE_DIR/Open Filmly.app"
-elif [[ -d "$RELEASE_DIR/open_filmly.app" ]]; then
-  BUILT_APP="$RELEASE_DIR/open_filmly.app"
+OUTPUT="${1:-build/Open-Filmly.dmg}"
+EXPLICIT_APP="${2:-}"
+
+if [[ -n "$EXPLICIT_APP" && -d "$EXPLICIT_APP" ]]; then
+  BUILT_APP="$EXPLICIT_APP"
 else
   BUILT_APP=""
+  for CANDIDATE in \
+    "native/build/release-derived/Build/Products/Release/Open Filmly.app" \
+    "native/build/Release/Open Filmly.app" \
+    "native/build/release-archives/OpenFilmly-macOS.xcarchive/Products/Applications/Open Filmly.app"; do
+    if [[ -d "$CANDIDATE" ]]; then
+      BUILT_APP="$CANDIDATE"
+      break
+    fi
+  done
 fi
-OUTPUT="${1:-build/Open-Filmly.dmg}"
 
 if [[ -z "$BUILT_APP" || ! -d "$BUILT_APP" ]]; then
-  echo "error: Open Filmly.app not found under $RELEASE_DIR." >&2
-  echo "Run 'flutter build macos --release' first." >&2
+  echo "error: 未找到 Open Filmly.app，请先构建 native OpenFilmly-macOS (Release) 或传入 .app 路径。" >&2
   exit 1
 fi
 
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 
-# Stage the .app under its display name plus an /Applications drop target.
+# 放入展示名称 .app 与 /Applications 拖放快捷方式。
 cp -R "$BUILT_APP" "$STAGING/$APP_NAME.app"
 ln -s /Applications "$STAGING/Applications"
 

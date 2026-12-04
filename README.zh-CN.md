@@ -4,7 +4,7 @@
 
 Open Filmly 是一个本地优先、自托管的开源 **AI-native Personal Media OS（AI 原生个人媒体操作系统）**。它连接你本地、SMB、WebDAV、Emby 与 Jellyfin 中的私人影视库，提供 TMDB 元数据刮削、持久化观看记忆、原生硬件加速播放以及内置的 **Filmly Agent**。
 
-> **Open Filmly 1.0：面向私人影视库的跨端 AI 原生个人媒体操作系统。**
+> **Open Filmly 1.0：覆盖 Apple、Android 与 Windows 桌面的纯原生 AI 私人影视操作系统。**
 
 ### 桌面端（macOS）
 
@@ -20,15 +20,15 @@ Open Filmly 是一个本地优先、自托管的开源 **AI-native Personal Medi
   <img src="docs/screenshots/ios-agent.png" alt="Open Filmly iOS Agent" width="30%" />
 </p>
 
-## 架构与多端实现
+## 架构与纯原生多端实现
 
-Open Filmly 目前同时提供 **各平台纯原生客户端** 与 **Flutter 跨端实现**：
+Open Filmly 全面采用 **纯原生跨端核心 + 原生 UI 栈** 构建：
 
 | 平台 | 技术栈 | 目录 | 核心特性 |
 | --- | --- | --- | --- |
-| **iOS & macOS** | 纯原生 **SwiftUI** | [`native/`](native/) | 暖亚麻浅色 / 深邃影院双主题设计系统、Liquid Glass 交互、VLCKit / MobileVLCKit 播放、SMB2 流式播放、旧版 Flutter SQLite 自动迁移、支持 TestFlight / App Store 分发 |
-| **Android** | 纯原生 **Kotlin + Jetpack Compose** | [`native-android/`](native-android/) | 与 Apple 端 1:1 视觉与交互对齐、ExoPlayer 优先 + LibVLC 自动回退双引擎、SMB2 / WebDAV / Emby 播放 |
-| **Windows & 跨端基线** | **Flutter** | [`lib/`](lib/) | 共享参考实现、Windows libVLC 桌面播放、完整 Dart / Flutter 单元测试与 Widget 测试套件 |
+| **iOS & macOS** | 纯原生 **SwiftUI**（`OpenFilmlyCore` + `OpenFilmlyApp`） | [`native/`](native/) | 暖亚麻浅色 / 深邃影院双主题设计系统、Liquid Glass 交互、VLCKit / MobileVLCKit 播放、SMB2 流式播放、旧版 SQLite 自动迁移、支持 TestFlight / App Store 分发 |
+| **Android** | 纯原生 **Kotlin + Jetpack Compose** | [`native-android/app/`](native-android/app/) | 与 Apple 端 1:1 视觉与交互对齐、ExoPlayer 优先 + LibVLC 自动回退双引擎、SMB2 / WebDAV / Emby 播放 |
+| **Windows 桌面端** | **Kotlin Compose Multiplatform + LibVLC** | [`native-android/desktop/`](native-android/desktop/) | 复用 `native-android/core/` 核心层、JNA 动态加载 LGPL LibVLC、支持 Portable ZIP / MSI / MSIX 打包分发 |
 
 ## 核心能力
 
@@ -40,14 +40,14 @@ Open Filmly 目前同时提供 **各平台纯原生客户端** 与 **Flutter 跨
 
 ### Filmly Agent（v2）
 借鉴 **pi agent** 与 **opencode** 的核心交互范式，将分散的 AI 能力收敛为唯一、克制、高效的 **Filmly Agent** 工作台：
-- **统一 ReAct 循环与 `AgentEvent` 流式协议**：在线多模型 Provider（Gemini / OpenAI 兼容接口）与本地离线规则引擎共用同一套 `thinking` / `tool_call_start` / `tool_call_result` / `plan_proposal` / `text_delta` / `turn_complete` 事件流。
+- **统一 ReAct 循环与 `AgentEvent` 流式协议**：在线多模型 Provider（Gemini / OpenAI / Anthropic 兼容接口）与本地离线规则引擎共用同一套 `thinking` / `tool_call_start` / `tool_call_result` / `plan_proposal` / `text_delta` / `turn_complete` 事件流。
 - **正交原子工具集**：只读工具（`search_library`、`get_media_detail`、`library_overview`、`get_watch_memory`、`recommend_media`、`search_dialogue`、`list_collections`）自动执行并展示紧凑可折叠工具轨迹与内联可点击海报条。
 - **可控的 Action Plan 审批流**：涉及命名整理或元数据修改的写操作（`propose_naming_plan`、`propose_fix_metadata`、`propose_smart_collection`）统一生成变更预览审批卡，必须经用户点击「批准执行」后才生效。
 - **斜杠快捷指令**：输入框键入 `/` 自动弹出 `/find`、`/audit`、`/recommend`、`/rename`、`/memory`、`/clear` 快捷命令面板。
 - **无剧透 AI 伴看**：结合当前播放进度提供剧情与人物问答，严格限定在已观看时间轴内。
 
 ### 原生播放体验
-- macOS / iOS 使用 **VLCKit / MobileVLCKit**，Android 使用 **ExoPlayer → LibVLC** 双引擎，Windows 使用 **libVLC**。
+- macOS / iOS 使用 **VLCKit / MobileVLCKit**，Android 使用 **ExoPlayer → LibVLC** 双引擎，Windows 桌面端使用 **LibVLC**。
 - 支持硬件解码、音轨与字幕轨道切换、外挂字幕、内置中文字体（`Noto Sans CJK SC`，根治 iOS 字幕豆腐块乱码）、倍速、上下集连播与移动端手势（三区双击、左右 Seek、左侧亮度、右侧音量、锁屏防误触）。
 
 ## 开发与构建
@@ -55,25 +55,27 @@ Open Filmly 目前同时提供 **各平台纯原生客户端** 与 **Flutter 跨
 ### Apple 原生端（iOS & macOS）
 
 ```bash
+./native/scripts/fetch_vlckit.sh
 cd native
 xcodegen generate
 open OpenFilmly.xcodeproj
+
+# 运行 Swift Core 单元测试
+swift test --package-path native
 ```
 
 ### Android 原生端
 
 ```bash
 cd native-android
-./gradlew assembleDebug testDebugUnitTest
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-### Flutter 跨端（Windows / 共享测试）
+### Windows 桌面端
 
 ```bash
-flutter pub get
-flutter run -d macos      # 或 windows / ios / android
-flutter analyze lib test
-flutter test $(find test -name '*_test.dart' ! -name 'integration_smb_real_test.dart' | sort)
+cd native-android
+./gradlew :core:test :desktop:test :desktop:run
 ```
 
 ---

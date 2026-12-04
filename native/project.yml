@@ -29,8 +29,8 @@ targets:
       - path: Sources/OpenFilmlyApp
       - path: Resources/iOSAssets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
-      # 字幕用的静态 CJK 字体（与 Flutter 版同一份）：MobileVLCKit 的 FreeType 读不了系统 PingFang，中文字幕会变成方块。
-      - path: ../assets/fonts/NotoSansSC-Regular.otf
+      # 字幕用的静态 CJK 字体：MobileVLCKit 的 FreeType 读不了系统 PingFang，中文字幕会变成方块。
+      - path: Resources/Fonts/NotoSansSC-Regular.otf
         buildPhase: resources
     settings:
       base:
@@ -44,7 +44,7 @@ targets:
     dependencies:
       - package: OpenFilmlyCore
         product: OpenFilmlyCore
-      - framework: ../ios/Pods/MobileVLCKit/MobileVLCKit.xcframework
+      - framework: Vendor/MobileVLCKit/MobileVLCKit.xcframework
         embed: true
         codeSign: true
 
@@ -72,7 +72,7 @@ targets:
     dependencies:
       - package: OpenFilmlyCore
         product: OpenFilmlyCore
-      - framework: ../macos/Pods/VLCKit/VLCKit.xcframework
+      - framework: Vendor/VLCKit/VLCKit.xcframework
         embed: true
         codeSign: true
 

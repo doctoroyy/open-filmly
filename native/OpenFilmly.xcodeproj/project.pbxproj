@@ -10,7 +10,6 @@
 		02E4DA90A0B3735EA665B9F6 /* MediaDetailEpisodeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 229ED40A7EAD0B562C965FE1 /* MediaDetailEpisodeViews.swift */; };
 		048C5A8120C595BEC43FB216 /* HomeAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A326B42A61305290AEDAA80A /* HomeAndMediaViews.swift */; };
 		0AD8FC540A6811B017009F36 /* CompanionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D21C287BD93DB6B6FD89B4AC /* CompanionViews.swift */; };
-		0BB931BB335FC14712707DAB /* NotoSansSC-Regular.otf in Resources */ = {isa = PBXBuildFile; fileRef = AF7ADF2105A63790497E8E35 /* NotoSansSC-Regular.otf */; };
 		0DB2699F127F3823F276B1E1 /* PlayerLiveUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E5D2072CA7D937CE7B358F5 /* PlayerLiveUITests.swift */; };
 		0EC23B983442F072342004A6 /* MediaDetailModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01EB59344852235CA18622E4 /* MediaDetailModel.swift */; };
 		0F343FE4937A67CF456FB4DA /* AgentPlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8D16691C45CE0D16B10C8E1 /* AgentPlanViews.swift */; };
@@ -118,6 +117,7 @@
 		CF4687DBB6E470B307BD8547 /* SourcesComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F870FF91CC04EB79887F3A /* SourcesComponents.swift */; };
 		D000E5A6B7AD6AC8E157E5B7 /* SourcesAndAgentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5BF9296E9AA413B46E4B51B /* SourcesAndAgentUITests.swift */; };
 		D0E8DCBEC621976F1D1A3320 /* LibraryPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A10570DE14FCF5E5A37FE9 /* LibraryPages.swift */; };
+		D2243B5EF83B5194B589A737 /* NotoSansSC-Regular.otf in Resources */ = {isa = PBXBuildFile; fileRef = F59E345AB4AADD105FD4BBFD /* NotoSansSC-Regular.otf */; };
 		D30DF87A4BC7749D6018853A /* ShellSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B87D9E765445DA243876BC5 /* ShellSidebarView.swift */; };
 		D3CE2778E28BF8AD65764DE6 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F7814C0E42A2F66A36FA0F /* PlayerViews.swift */; };
 		D69F387A43DA1D0F362D458F /* AgentProviderSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC5FD478FEF46A7F4FB85560 /* AgentProviderSwitcher.swift */; };
@@ -226,7 +226,7 @@
 		5E0E7978DBA7E6E4E15E28C0 /* FilmlyUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyUITestSupport.swift; sourceTree = "<group>"; };
 		69CE41781B60ABA823DEECC8 /* AgentToolTraceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentToolTraceViews.swift; sourceTree = "<group>"; };
 		6B18AA1F44BA06F1709F6571 /* PaywallViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallViews.swift; sourceTree = "<group>"; };
-		7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = VLCKit.xcframework; path = ../macos/Pods/VLCKit/VLCKit.xcframework; sourceTree = "<group>"; };
+		7143F1CE6B6802D25B5C69B1 /* VLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = VLCKit.xcframework; path = Vendor/VLCKit/VLCKit.xcframework; sourceTree = "<group>"; };
 		793D18E52EA9069B77841242 /* OpenFilmlyAppTests-macOS.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "OpenFilmlyAppTests-macOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		7CC15D1C8B2ED2C54DD0B7A1 /* AgentPosterStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPosterStrip.swift; sourceTree = "<group>"; };
 		89C1779CD87604134BD512AE /* AppState+MediaActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+MediaActions.swift"; sourceTree = "<group>"; };
@@ -243,13 +243,12 @@
 		A5A5A83BF180DB5CA74AF462 /* PlayerDesktopChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerDesktopChrome.swift; sourceTree = "<group>"; };
 		A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackEngines.swift; sourceTree = "<group>"; };
 		AF2B47F3F911C534AC10706F /* AgentSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionController.swift; sourceTree = "<group>"; };
-		AF7ADF2105A63790497E8E35 /* NotoSansSC-Regular.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NotoSansSC-Regular.otf"; sourceTree = "<group>"; };
 		B82010707A196F1E89905BB6 /* OpenFilmly-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "OpenFilmly-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		BC5FD478FEF46A7F4FB85560 /* AgentProviderSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentProviderSwitcher.swift; sourceTree = "<group>"; };
 		BDCD8F7844E3FF8D7CC00C68 /* PlayerComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerComponents.swift; sourceTree = "<group>"; };
 		BDF7452928B9197658B50715 /* OpenFilmlyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenFilmlyUITests.swift; sourceTree = "<group>"; };
 		C05C9B78E6D4395B4DA0E882 /* SettingsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsUITests.swift; sourceTree = "<group>"; };
-		C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = MobileVLCKit.xcframework; path = ../ios/Pods/MobileVLCKit/MobileVLCKit.xcframework; sourceTree = "<group>"; };
+		C2CD9F7A941207DB92008248 /* MobileVLCKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = MobileVLCKit.xcframework; path = Vendor/MobileVLCKit/MobileVLCKit.xcframework; sourceTree = "<group>"; };
 		C8D16691C45CE0D16B10C8E1 /* AgentPlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlanViews.swift; sourceTree = "<group>"; };
 		C938242A97BF382AD9A3EAB8 /* FilmlyFloatingDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmlyFloatingDock.swift; sourceTree = "<group>"; };
 		CAC2BB3CFCD34A2989D004A6 /* AppState+Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+Config.swift"; sourceTree = "<group>"; };
@@ -268,6 +267,7 @@
 		EB70E0D0A88705608AC9A747 /* ShellPlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellPlatformSupport.swift; sourceTree = "<group>"; };
 		ED9B609353A2D854675639FA /* PaywallPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallPresentation.swift; sourceTree = "<group>"; };
 		F0A758C71A3DBFBD0A70BDAF /* DetailUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailUITests.swift; sourceTree = "<group>"; };
+		F59E345AB4AADD105FD4BBFD /* NotoSansSC-Regular.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "NotoSansSC-Regular.otf"; sourceTree = "<group>"; };
 		F850DDBE4353C647E70D854E /* SourcesBrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesBrowserViews.swift; sourceTree = "<group>"; };
 		F8BC4FCFD05B830BB04EE261 /* SourcesEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesEditorViews.swift; sourceTree = "<group>"; };
 		FE35D334CB1944EE8314AB76 /* AppState+Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+Library.swift"; sourceTree = "<group>"; };
@@ -320,15 +320,6 @@
 				4219E6413B97AA1D406F8210 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
-			sourceTree = "<group>";
-		};
-		0C29860B32650BBA8AD7C83D /* fonts */ = {
-			isa = PBXGroup;
-			children = (
-				AF7ADF2105A63790497E8E35 /* NotoSansSC-Regular.otf */,
-			);
-			name = fonts;
-			path = ../assets/fonts;
 			sourceTree = "<group>";
 		};
 		219F4575352A4DF30AD1E319 /* Products */ = {
@@ -421,7 +412,7 @@
 		91D720A52454DC431C1E639B = {
 			isa = PBXGroup;
 			children = (
-				0C29860B32650BBA8AD7C83D /* fonts */,
+				E6096372092562628FCFFE38 /* Fonts */,
 				2E559CC7127B1670DBD6C21B /* OpenFilmlyApp */,
 				C264A8797A678F739C8749D8 /* OpenFilmlyAppTests */,
 				66378F41164F49D2FD40CBF1 /* OpenFilmlyUITests */,
@@ -501,6 +492,15 @@
 				A7EEBE5B1ECED68D9F4C9968 /* NativePlaybackEngines.swift */,
 			);
 			path = Playback;
+			sourceTree = "<group>";
+		};
+		E6096372092562628FCFFE38 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				F59E345AB4AADD105FD4BBFD /* NotoSansSC-Regular.otf */,
+			);
+			name = Fonts;
+			path = Resources/Fonts;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -617,19 +617,24 @@
 				TargetAttributes = {
 					32DADF0C1142FFD10968EB8A = {
 						DevelopmentTeam = JM3HNWA799;
+						ProvisioningStyle = Automatic;
 					};
 					9C4C854BEF90D6826C68C93D = {
 						DevelopmentTeam = JM3HNWA799;
+						ProvisioningStyle = Automatic;
 					};
 					A2F89E50F8A0EAF643841F85 = {
 						DevelopmentTeam = JM3HNWA799;
+						ProvisioningStyle = Automatic;
 					};
 					D3DB306FA525338D43C97EB0 = {
 						DevelopmentTeam = JM3HNWA799;
+						ProvisioningStyle = Automatic;
 						TestTargetID = A2F89E50F8A0EAF643841F85;
 					};
 					EBB95CDB935A45AFB5D2F41B = {
 						DevelopmentTeam = JM3HNWA799;
+						ProvisioningStyle = Automatic;
 					};
 				};
 			};
@@ -664,7 +669,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				0BB931BB335FC14712707DAB /* NotoSansSC-Regular.otf in Resources */,
+				D2243B5EF83B5194B589A737 /* NotoSansSC-Regular.otf in Resources */,
 				FB98DBDC605971AF35042A20 /* PrivacyInfo.xcprivacy in Resources */,
 				A2400F952BDD27D638FE6C05 /* iOSAssets.xcassets in Resources */,
 			);
@@ -866,11 +871,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Debug.entitlements";
-				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"\"../macos/Pods/VLCKit\"",
+					"\"Vendor/VLCKit\"",
 				);
 				INFOPLIST_FILE = "Resources/macOS-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
@@ -887,11 +891,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Resources/macOS-Release.entitlements";
-				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"\"../macos/Pods/VLCKit\"",
+					"\"Vendor/VLCKit\"",
 				);
 				INFOPLIST_FILE = "Resources/macOS-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
@@ -936,6 +939,7 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = dwarf;
@@ -1023,6 +1027,7 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
@@ -1131,10 +1136,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"\"../ios/Pods/MobileVLCKit\"",
+					"\"Vendor/MobileVLCKit\"",
 				);
 				INFOPLIST_FILE = "Resources/iOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -1151,10 +1156,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"\"../ios/Pods/MobileVLCKit\"",
+					"\"Vendor/MobileVLCKit\"",
 				);
 				INFOPLIST_FILE = "Resources/iOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

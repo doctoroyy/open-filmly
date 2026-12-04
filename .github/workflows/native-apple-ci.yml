@@ -6,24 +6,15 @@ on:
     branches: [main, 'codex/**']
     paths:
       - 'native/**'
-      - 'assets/fonts/**'
-      - 'ios/Podfile*'
-      - 'macos/Podfile*'
       - '.github/workflows/native-apple-ci.yml'
   pull_request:
     paths:
       - 'native/**'
-      - 'assets/fonts/**'
-      - 'ios/Podfile*'
-      - 'macos/Podfile*'
       - '.github/workflows/native-apple-ci.yml'
 
 concurrency:
   group: native-apple-ci-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  FLUTTER_VERSION: '3.44.0'
 
 jobs:
   swift-core-tests:
@@ -44,20 +35,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter (for VLCKit Pod)
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Fetch CocoaPods VLCKit for macOS
-        run: |
-          flutter pub get
-          cd macos && pod install
+      - name: Cache VLCKit for macOS
+        uses: actions/cache@v4
+        with:
+          path: native/Vendor/VLCKit
+          key: vlckit-macos-3.7.3-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
+
+      - name: Fetch VLCKit for macOS
+        run: ./native/scripts/fetch_vlckit.sh macos
 
       - name: Generate Xcode project and build macOS (unsigned)
         run: |
@@ -80,20 +68,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter (for MobileVLCKit Pod)
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Fetch CocoaPods MobileVLCKit for iOS
-        run: |
-          flutter pub get
-          cd ios && pod install
+      - name: Cache MobileVLCKit for iOS
+        uses: actions/cache@v4
+        with:
+          path: native/Vendor/MobileVLCKit
+          key: mobilevlckit-ios-3.6.1b1-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
+
+      - name: Fetch MobileVLCKit for iOS
+        run: ./native/scripts/fetch_vlckit.sh ios
 
       - name: Generate Xcode project and build iOS (unsigned)
         run: |

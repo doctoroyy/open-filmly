@@ -4,7 +4,7 @@
 
 Open Filmly is a local-first, self-hosted, open-source **AI-native personal media OS**. It connects your private media files across local storage, SMB, WebDAV, Emby, and Jellyfin with TMDB metadata, persistent viewing memory, native hardware-accelerated playback, and an integrated **Filmly Agent**.
 
-> **Open Filmly 1.0: a private, AI-native personal media OS across Apple, Android, and desktop.**
+> **Open Filmly 1.0: a private, AI-native personal media OS across Apple, Android, and Windows desktop.**
 
 ### Desktop (macOS)
 
@@ -20,15 +20,15 @@ Open Filmly is a local-first, self-hosted, open-source **AI-native personal medi
   <img src="docs/screenshots/ios-agent.png" alt="Open Filmly iOS Filmly Agent" width="30%" />
 </p>
 
-## Architecture & Platform Apps
+## Architecture & Native Platform Apps
 
-Open Filmly now ships both **pure native platform apps** and a **cross-platform Flutter app**:
+Open Filmly is built completely with **pure native platform stacks** and shared platform-agnostic cores:
 
 | Platform | Implementation | Directory | Highlights |
 | --- | --- | --- | --- |
-| **iOS & macOS** | Pure Native **SwiftUI** | [`native/`](native/) | Native Liquid Glass & warm-linen / deep-cinema dual theme, VLCKit / MobileVLCKit playback, SMB2 streaming, legacy Flutter SQLite auto-migration, App Store & TestFlight ready |
-| **Android** | Pure Native **Kotlin + Jetpack Compose** | [`native-android/`](native-android/) | Material / Filmly design system parity, ExoPlayer with automatic LibVLC fallback, SMB2 / WebDAV / Emby playback |
-| **Windows & Cross-platform** | **Flutter** | [`lib/`](lib/) | Shared reference implementation, Windows desktop libVLC playback, full Dart/Flutter test suite |
+| **iOS & macOS** | Pure Native **SwiftUI** (`OpenFilmlyCore` + `OpenFilmlyApp`) | [`native/`](native/) | Liquid Glass & warm-linen / deep-cinema dual themes, VLCKit / MobileVLCKit playback, SMB2 streaming, legacy SQLite auto-migration, App Store & TestFlight ready |
+| **Android** | Pure Native **Kotlin + Jetpack Compose** | [`native-android/app/`](native-android/app/) | Material / Filmly design system parity, ExoPlayer with automatic LibVLC fallback, SMB2 / WebDAV / Emby playback |
+| **Windows Desktop** | **Kotlin Compose Multiplatform + LibVLC** | [`native-android/desktop/`](native-android/desktop/) | Shared Kotlin core (`native-android/core/`), JNA LGPL LibVLC video rendering, Portable ZIP / MSI / MSIX packaging |
 
 ## Key Capabilities
 
@@ -47,7 +47,7 @@ Inspired by **pi agent** and **opencode**, Filmly Agent consolidates all AI capa
 - **Spoiler-Safe AI Companion**: Contextual playback Q&A grounded in the viewer's current playback timestamp.
 
 ### Native Playback
-- Hardware-accelerated playback via **VLCKit / MobileVLCKit** (iOS/macOS) and **ExoPlayer → LibVLC** (Android) / **libVLC** (Windows).
+- Hardware-accelerated playback via **VLCKit / MobileVLCKit** (iOS/macOS), **ExoPlayer → LibVLC** (Android), and **LibVLC** (Windows Desktop).
 - Audio & subtitle track switching, external subtitles, bundled CJK subtitle font (`Noto Sans CJK SC`) eliminating iOS tofu/mojibake, speed control, next/previous episode, and autoplay.
 - Mobile gesture system (triple-zone double-tap, horizontal seek, left-edge brightness, right-edge volume, screen lock) and landscape frosted control drawer.
 
@@ -56,25 +56,27 @@ Inspired by **pi agent** and **opencode**, Filmly Agent consolidates all AI capa
 ### Native Apple (iOS & macOS)
 
 ```bash
+./native/scripts/fetch_vlckit.sh
 cd native
 xcodegen generate
 open OpenFilmly.xcodeproj
+
+# Run Swift Core unit tests
+swift test --package-path native
 ```
 
 ### Native Android
 
 ```bash
 cd native-android
-./gradlew assembleDebug testDebugUnitTest
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-### Flutter (Cross-platform / Windows)
+### Windows Desktop
 
 ```bash
-flutter pub get
-flutter run -d macos      # or windows / ios / android
-flutter analyze lib test
-flutter test $(find test -name '*_test.dart' ! -name 'integration_smb_real_test.dart' | sort)
+cd native-android
+./gradlew :core:test :desktop:test :desktop:run
 ```
 
 ---

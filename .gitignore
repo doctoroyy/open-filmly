@@ -12,37 +12,23 @@
 .vscode/
 *.iml
 
-# Flutter / Dart
-.dart_tool/
-.flutter-plugins-dependencies
-.flutter_skill_uri
-.pub-cache/
-.pub/
-build/
-coverage/
-**/doc/api/
+# Apple Native & Swift
 .swiftpm/
-**/ios/Flutter/.last_build_id
+native/Vendor/
+native/build/
+native/DerivedData/
+
+# Android & Windows Desktop (Gradle)
+native-android/.gradle/
+native-android/build/
+native-android/*/build/
 
 # Symbolication / obfuscation
 app.*.symbols
 app.*.map.json
 
-# Android Studio build outputs
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# macOS Flutter build output
-macos/Flutter/ephemeral/
-macos/Pods/
-macos/Runner.xcodeproj/project.xcworkspace/xcshareddata/
-macos/Runner.xcworkspace/xcshareddata/
-macos/Runner.xcworkspace/xcuserdata/
-macos/Runner.xcodeproj/xcuserdata/
-
 # Generated release artifacts
-build/*.dmg
+build/
 release/
 dist/
 .codegraph/
