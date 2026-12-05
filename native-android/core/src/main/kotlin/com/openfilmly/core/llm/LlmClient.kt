@@ -131,6 +131,12 @@ object LlmClientFactory {
         if (preset.requiresApiKey && apiKey.isEmpty()) return null
         if (baseUrl.isEmpty() || model.isEmpty()) return null
 
+        if (preset.id == LlmProviderPresets.llamacpp.id &&
+            (credential.baseUrl.trim().isEmpty() || baseUrl == preset.defaultBaseUrl || baseUrl.startsWith("embedded://"))
+        ) {
+            return EmbeddedLlamaLlmClient(providerId = id, modelName = model)
+        }
+
         return when (preset.kind) {
             LlmProviderKind.GEMINI -> GeminiLlmClient(
                 providerId = id,

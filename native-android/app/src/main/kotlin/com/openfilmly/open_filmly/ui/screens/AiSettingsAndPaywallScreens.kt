@@ -69,8 +69,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material3.LinearProgressIndicator
+import com.openfilmly.core.llm.EmbeddedModelDownloadProgress
+import com.openfilmly.core.llm.EmbeddedModelManager
+import com.openfilmly.core.llm.EmbeddedModelSpec
 import com.openfilmly.core.llm.LlmException
 import com.openfilmly.core.llm.LlmHttpSupport
+import kotlinx.coroutines.Job
 import com.openfilmly.core.models.LlmProviderConfig
 import com.openfilmly.core.models.LlmProviderKind
 import com.openfilmly.core.models.LlmProviderPreset
@@ -370,6 +377,7 @@ fun AiProviderSettingsScreen(
                                     .verticalScroll(rememberScrollState())
                             ) {
                                 AiProviderFormPanel(
+                                    state = state,
                                     preset = LlmProviderPresets.byIdOrCustom(selectedProviderId),
                                     persistedLlm = persistedLlm,
                                     apiKeyText = apiKeyText,
@@ -442,6 +450,7 @@ fun AiProviderSettingsScreen(
                         )
                         Spacer(Modifier.height(16.dp))
                         AiProviderFormPanel(
+                            state = state,
                             preset = LlmProviderPresets.byIdOrCustom(selectedProviderId),
                             persistedLlm = persistedLlm,
                             apiKeyText = apiKeyText,
@@ -673,6 +682,7 @@ private fun NarrowProviderChip(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiProviderFormPanel(
+    state: AppState,
     preset: LlmProviderPreset,
     persistedLlm: LlmSettings,
     apiKeyText: String,
@@ -752,7 +762,10 @@ private fun AiProviderFormPanel(
 
         Spacer(Modifier.height(18.dp))
 
-        if (!preset.requiresApiKey) {
+        if (preset.id == LlmProviderPresets.llamacpp.id) {
+            EmbeddedModelManagerCard(state = state)
+            Spacer(Modifier.height(14.dp))
+        } else if (!preset.requiresApiKey) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1140,6 +1153,147 @@ private fun AiProviderStatusPill(
             style = filmlyTextStyle(10.5, FontWeight.SemiBold),
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun EmbeddedModelManagerCard(state: AppState) {
+    val c = FilmlyTheme.colors
+    val scope = rememberCoroutineScope()
+    val spec = EmbeddedModelSpec.QWEN35_0_8B
+    var ready by remember { mutableStateOf(EmbeddedModelManager.isDownloaded(state.modelsDir, spec)) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<EmbeddedModelDownloadProgress?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { downloadJob?.cancel() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .filmlyInsetDecoration(radius = 12.dp)
+            .padding(14.dp)
+            .filmlyTag("ai_embedded_model_card")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.Memory,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "内置端侧模型（设备离线运行）",
+                        color = c.textPrimary,
+                        style = filmlyTextStyle(13.5, FontWeight.SemiBold),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    AiProviderStatusPill(
+                        text = when {
+                            ready -> "已就绪"
+                            downloading -> "下载中"
+                            else -> "未下载"
+                        },
+                        active = ready,
+                        muted = !ready && !downloading,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${spec.displayName} · 无需外部服务与 API Key，下完永久离线可用。",
+                    color = c.textMuted,
+                    style = filmlyTextStyle(11.5, lineHeight = 1.35),
+                )
+            }
+        }
+
+        if (downloading && progress != null) {
+            val p = progress!!
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { p.fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = c.accent,
+                trackColor = c.surface3,
+            )
+            Spacer(Modifier.height(4.dp))
+            val doneMb = p.downloadedBytes / 1_048_576.0
+            val totalMb = p.totalBytes / 1_048_576.0
+            Text(
+                text = String.format("正在下载：%.1f MB / %.1f MB (%.0f%%)", doneMb, totalMb, p.fraction * 100f),
+                color = c.textSecondary,
+                style = filmlyTextStyle(11.5),
+            )
+        }
+
+        if (!errorText.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = errorText!!,
+                color = c.danger,
+                style = filmlyTextStyle(11.5, lineHeight = 1.35),
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                downloading -> FilmlyButton(
+                    text = "取消下载",
+                    variant = FilmlyButtonVariant.SECONDARY,
+                    height = 32.dp,
+                    onClick = {
+                        downloadJob?.cancel()
+                        downloading = false
+                    },
+                )
+                ready -> FilmlyButton(
+                    text = "删除模型释放空间",
+                    variant = FilmlyButtonVariant.GHOST,
+                    height = 32.dp,
+                    onClick = {
+                        EmbeddedModelManager.delete(state.modelsDir, spec)
+                        ready = EmbeddedModelManager.isDownloaded(state.modelsDir, spec)
+                        scope.launch { state.onDeviceLlamaRuntime.unload() }
+                        state.showToast("已删除内置端侧模型")
+                    },
+                )
+                else -> FilmlyButton(
+                    text = "一键下载内置模型",
+                    variant = FilmlyButtonVariant.PRIMARY,
+                    icon = Icons.Rounded.Download,
+                    height = 34.dp,
+                    tag = "ai_embedded_download_button",
+                    onClick = {
+                        downloading = true
+                        errorText = null
+                        progress = EmbeddedModelDownloadProgress(0L, spec.estimatedBytes)
+                        downloadJob = scope.launch {
+                            try {
+                                EmbeddedModelManager.download(state.modelsDir, spec) { p ->
+                                    progress = p
+                                }
+                                downloading = false
+                                ready = EmbeddedModelManager.isDownloaded(state.modelsDir, spec)
+                                state.showToast("内置端侧模型已就绪，可离线使用 AI 助手")
+                            } catch (ce: CancellationException) {
+                                downloading = false
+                                progress = null
+                            } catch (error: Throwable) {
+                                downloading = false
+                                errorText = error.message ?: "模型下载失败，请检查网络"
+                            }
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 

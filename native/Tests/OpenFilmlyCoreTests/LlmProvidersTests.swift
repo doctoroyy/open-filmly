@@ -23,7 +23,11 @@ final class LlmProvidersTests: XCTestCase {
             case .anthropic:
                 XCTAssertTrue(client is AnthropicLlmClient)
             case .openaiCompatible:
-                XCTAssertTrue(client is OpenAICompatibleLlmClient)
+                if preset.id == LlmProviderPresets.llamacpp.id {
+                    XCTAssertTrue(client is EmbeddedLlamaLlmClient)
+                } else {
+                    XCTAssertTrue(client is OpenAICompatibleLlmClient)
+                }
             }
         }
 

@@ -22,7 +22,9 @@ import com.openfilmly.core.intelligence.SmartCollectionGenerator
 import com.openfilmly.core.intelligence.SpoilerFreeCompanionService
 import com.openfilmly.core.intelligence.SubtitleIndexingService
 import com.openfilmly.core.intelligence.TechnicalAuditService
+import com.openfilmly.core.llm.EmbeddedModelManager
 import com.openfilmly.core.llm.LlmClientFactory
+import com.openfilmly.core.llm.OnDeviceLlamaRuntimeRegistry
 import com.openfilmly.core.media.DiscoveredVideoEntry
 import com.openfilmly.core.media.LibraryAutoScanResult
 import com.openfilmly.core.media.LibraryMutationLock
@@ -60,6 +62,7 @@ import com.openfilmly.core.purchase.ProEntitlementStore
 import com.openfilmly.open_filmly.BuildConfig
 import com.openfilmly.open_filmly.platform.AndroidSecretStore
 import com.openfilmly.open_filmly.platform.AndroidSqlDriver
+import com.openfilmly.open_filmly.platform.LlamatikOnDeviceRuntime
 import com.openfilmly.open_filmly.platform.PlayBillingGatewayImpl
 import com.openfilmly.open_filmly.playback.LibVlcPlaybackEngine
 import com.openfilmly.open_filmly.playback.Media3ExoPlayerEngine
@@ -141,9 +144,11 @@ class AppState(
     val billingGateway = PlayBillingGatewayImpl(appContext)
 
     private val dbDir = File(appContext.filesDir, "filmly_db").apply { mkdirs() }
+    val modelsDir = File(appContext.filesDir, "filmly_models").apply { mkdirs() }
     val appDatabase = AppDatabase(AndroidSqlDriver(appContext, File(dbDir, "open_filmly.db").absolutePath))
     val intelDatabase = IntelligenceDatabase(AndroidSqlDriver(appContext, File(dbDir, "open_filmly_intel.db").absolutePath))
     val offlineCatalog = OfflineMetadataCatalog(AndroidSqlDriver(appContext, File(dbDir, "offline_catalog.db").absolutePath))
+    val onDeviceLlamaRuntime = LlamatikOnDeviceRuntime()
 
     val mediaRepository = MediaRepository(appDatabase)
     val episodeRepository = EpisodeRepository(appDatabase)
@@ -203,6 +208,9 @@ class AppState(
     internal var libraryEnrichment = LibraryEnrichmentState()
 
     init {
+        OnDeviceLlamaRuntimeRegistry.register(onDeviceLlamaRuntime) {
+            EmbeddedModelManager.modelFile(modelsDir).absolutePath
+        }
         scope.launch {
             initialize()
         }

@@ -78,6 +78,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.libvlc.all)
     implementation(libs.play.billing.ktx)
+    implementation(libs.llamatik)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

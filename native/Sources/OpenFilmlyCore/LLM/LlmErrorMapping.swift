@@ -276,6 +276,11 @@ public extension LlmClientFactory {
         if preset.requiresApiKey && apiKey.isEmpty { return nil }
         if baseUrl.isEmpty || model.isEmpty { return nil }
 
+        if preset.id == LlmProviderPresets.llamacpp.id,
+           rawBaseUrl.isEmpty || baseUrl == preset.defaultBaseUrl || baseUrl.hasPrefix("embedded://") {
+            return EmbeddedLlamaLlmClient(providerId: id, modelName: model)
+        }
+
         switch preset.kind {
         case .gemini:
             return GeminiLlmClient(providerId: id, apiKey: apiKey, baseUrl: baseUrl, model: model, transport: transport)

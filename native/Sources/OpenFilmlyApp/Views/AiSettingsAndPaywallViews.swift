@@ -30,6 +30,12 @@ public struct AiProviderSettingsView: View {
     @State private var testLatencyMs: Int?
     @State private var testRequestSeq = 0
 
+    @State private var embeddedModelReady = EmbeddedModelManager.isDownloaded(.qwen35_0_8b)
+    @State private var embeddedDownloading = false
+    @State private var embeddedDownloadProgress: EmbeddedModelDownloadProgress?
+    @State private var embeddedDownloadError: String?
+    @State private var embeddedDownloadTask: Task<Void, Never>?
+
     @FocusState private var focusedField: FormField?
 
     private enum ConnectionTestPhase { case idle, testing, success, failure }
@@ -82,6 +88,7 @@ public struct AiProviderSettingsView: View {
         .onDisappear {
             // 离开页面后丢弃仍在途的连接测试结果
             testRequestSeq += 1
+            embeddedDownloadTask?.cancel()
         }
     }
 
@@ -247,7 +254,10 @@ public struct AiProviderSettingsView: View {
 
                 Spacer().frame(height: 18)
 
-                if !preset.requiresApiKey {
+                if preset.id == LlmProviderPresets.llamacpp.id {
+                    embeddedModelCard
+                        .padding(.bottom, 14)
+                } else if !preset.requiresApiKey {
                     HStack(alignment: .center, spacing: 8) {
                         AiSetIcon(systemName: "server.rack", pointSize: 11, box: 16, weight: .regular, color: t.textSecondary)
                         AiSetParagraph("本地服务无需 API Key，确保本机或局域网服务已启动即可直接测试连接与保存。", 12.5, color: t.textSecondary, height: 1.4)
@@ -394,6 +404,102 @@ public struct AiProviderSettingsView: View {
 
     private func formFieldLabel(_ text: String) -> some View {
         AiSetLine(text, 13, .medium, color: t.textSecondary)
+    }
+
+    /// 内置端侧模型（Qwen3.5-0.8B Q4_K_M）一键下载与离线状态管理卡片。
+    private var embeddedModelCard: some View {
+        let spec = EmbeddedModelSpec.qwen35_0_8b
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                AiSetIcon(systemName: "cpu", pointSize: 13, box: 18, weight: .medium, color: t.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        AiSetLine("内置端侧模型（设备离线运行）", 13.5, .semibold, color: t.textPrimary)
+                        AiSetStatusPill(
+                            text: embeddedModelReady ? "已就绪" : (embeddedDownloading ? "下载中" : "未下载"),
+                            active: embeddedModelReady,
+                            muted: !embeddedModelReady && !embeddedDownloading
+                        )
+                        .fixedSize()
+                    }
+                    AiSetParagraph("\(spec.displayName) · 无需外部服务与 API Key，下完永久离线可用。", 11.5, color: t.textMuted, height: 1.35)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if embeddedDownloading, let progress = embeddedDownloadProgress {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: progress.fraction)
+                        .tint(t.accent)
+                    let doneMB = Double(progress.downloadedBytes) / 1_048_576.0
+                    let totalMB = Double(progress.totalBytes) / 1_048_576.0
+                    AiSetLine(String(format: "正在下载：%.1f MB / %.1f MB (%.0f%%)", doneMB, totalMB, progress.fraction * 100), 11.5, color: t.textSecondary)
+                }
+            }
+
+            if let err = embeddedDownloadError, !err.isEmpty {
+                AiSetParagraph(err, 11.5, color: t.danger, height: 1.35)
+            }
+
+            HStack(spacing: 8) {
+                if embeddedDownloading {
+                    AiSetButton(label: "取消下载", variant: .secondary, height: 32, horizontalPadding: 12) {
+                        embeddedDownloadTask?.cancel()
+                        embeddedDownloading = false
+                    }
+                } else if embeddedModelReady {
+                    AiSetButton(label: "删除模型释放空间", variant: .ghost, height: 32, horizontalPadding: 10) {
+                        try? EmbeddedModelManager.delete(spec)
+                        embeddedModelReady = EmbeddedModelManager.isDownloaded(spec)
+                        Task { await EmbeddedLlamaRuntime.shared.unload() }
+                        appState.showToast("已删除内置端侧模型")
+                    }
+                } else {
+                    AiSetButton(label: "一键下载内置模型", variant: .primary, icon: "arrow.down.circle", iconPointSize: 12.5, height: 34, horizontalPadding: 14) {
+                        startEmbeddedModelDownload()
+                    }
+                    .accessibilityIdentifier("ai_embedded_download_button")
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12).fill(t.surface2))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(embeddedModelReady ? t.accent.opacity(0.35) : t.borderSubtle, lineWidth: FilmlyThemeTokens.borderWidth)
+        )
+        .accessibilityIdentifier("ai_embedded_model_card")
+    }
+
+    private func startEmbeddedModelDownload() {
+        guard !embeddedDownloading else { return }
+        embeddedDownloading = true
+        embeddedDownloadError = nil
+        embeddedDownloadProgress = EmbeddedModelDownloadProgress(downloadedBytes: 0, totalBytes: EmbeddedModelSpec.qwen35_0_8b.estimatedBytes)
+        embeddedDownloadTask = Task {
+            do {
+                _ = try await EmbeddedModelManager.download(.qwen35_0_8b) { progress in
+                    Task { @MainActor in
+                        embeddedDownloadProgress = progress
+                    }
+                }
+                await MainActor.run {
+                    embeddedDownloading = false
+                    embeddedModelReady = EmbeddedModelManager.isDownloaded(.qwen35_0_8b)
+                    appState.showToast("内置端侧模型已就绪，可离线使用 AI 助手")
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    embeddedDownloading = false
+                    embeddedDownloadProgress = nil
+                }
+            } catch {
+                await MainActor.run {
+                    embeddedDownloading = false
+                    embeddedDownloadError = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - 连接测试状态条

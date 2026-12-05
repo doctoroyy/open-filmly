@@ -346,6 +346,11 @@ public enum LlmClientFactory {
             throw LlmClientError.invalidEndpoint(preset.displayName)
         }
 
+        if preset.id == LlmProviderPresets.llamacpp.id,
+           baseUrlRaw.isEmpty || baseUrl == preset.defaultBaseUrl || baseUrl.hasPrefix("embedded://") {
+            return EmbeddedLlamaLlmClient(providerId: preset.id, modelName: model)
+        }
+
         switch preset.kind {
         case .gemini:
             return GeminiLlmClient(

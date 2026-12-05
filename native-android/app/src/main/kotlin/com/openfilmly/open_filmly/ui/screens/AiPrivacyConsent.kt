@@ -59,7 +59,7 @@ internal object AndroidAiPrivacyConsent {
         if (!ui.proState.isUnlocked) return false
         if (configAiAccess(ui) != ConfigAiAccess.READY) return false
         val activeId = ui.config.effectiveLlmSettings.activeProviderId
-        if (activeId == LlmProviderPresets.ollama.id) return false
+        if (LlmProviderPresets.isLocalProvider(activeId)) return false
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         return !prefs.getBoolean(KEY_ACCEPTED, false)
     }

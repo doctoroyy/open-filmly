@@ -80,13 +80,13 @@ class LlmProvidersTests {
         assertEquals("ant-key", requests.last().headers["x-api-key"])
         assertEquals(AnthropicLlmClient.API_VERSION, requests.last().headers["anthropic-version"])
 
-        // 测试 OpenAI 兼容协议全家族（含免 Key 的 Ollama / llama.cpp 与国产大模型）
+        // 测试 OpenAI 兼容协议全家族（含免 Key 的 Ollama 与国产大模型）；llamacpp 走进程内端侧推理
         val openAiIds = listOf(
             "openai", "deepseek", "openrouter", "qwen",
-            "moonshot", "zhipu", "siliconflow", "ollama", "llamacpp", "custom"
+            "moonshot", "zhipu", "siliconflow", "ollama", "custom"
         )
         for (id in openAiIds) {
-            val isLocalNoKey = id == "ollama" || id == "llamacpp"
+            val isLocalNoKey = id == "ollama"
             val cfg = if (isLocalNoKey) LlmProviderConfig() else LlmProviderConfig(
                 apiKey = "sk-$id",
                 baseUrl = if (id == "custom") "http://localhost:1234/v1" else "",
@@ -103,6 +103,10 @@ class LlmProvidersTests {
                 assertEquals("Bearer sk-$id", requests.last().headers["Authorization"])
             }
         }
+
+        // 验证 llamacpp 默认路由到进程内端侧 EmbeddedLlamaLlmClient
+        val embeddedClient = LlmClientFactory.create("llamacpp", LlmProviderConfig(), http)
+        assertTrue(embeddedClient is com.openfilmly.core.llm.EmbeddedLlamaLlmClient)
     }
 
     @Test
