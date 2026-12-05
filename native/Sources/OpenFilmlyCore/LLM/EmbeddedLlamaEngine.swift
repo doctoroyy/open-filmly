@@ -573,11 +573,15 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     }
 
     public func complete(_ request: LlmRequest) async throws -> LlmResponse {
+        // 首轮优先走零延迟本地意图路由，避免 0.8B 小模型复读 <tools> 或编造工具名
+        if let routed = Self.routeLocalToolCall(messages: request.messages, tools: request.tools) {
+            return LlmResponse(text: "", toolCalls: [routed], model: modelName, finishReason: "tool_calls")
+        }
         let path = resolvedModelPath()
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
+        let prompt = Self.formatChatML(messages: request.messages, tools: [], jsonMode: request.jsonMode)
         let raw = try await EmbeddedLlamaRuntime.shared.generate(
             modelPath: path,
             prompt: prompt,
@@ -598,7 +602,7 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
+        let prompt = Self.formatChatML(messages: request.messages, tools: [], jsonMode: request.jsonMode)
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let filter = QwenStreamTagFilter()
@@ -630,12 +634,22 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     }
 
     public func streamEvents(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        let model = modelName
+        // 首轮优先走零延迟本地意图路由：0ms 精准触发真实片库工具，次轮再由 Qwen 基于真实结果生成中文回答
+        if let routed = Self.routeLocalToolCall(messages: request.messages, tools: request.tools) {
+            return AsyncThrowingStream { continuation in
+                continuation.yield(.toolCall(routed))
+                continuation.yield(
+                    .done(LlmResponse(text: "", toolCalls: [routed], model: model, finishReason: "tool_calls"))
+                )
+                continuation.finish()
+            }
+        }
         let path = resolvedModelPath()
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
-        let model = modelName
+        let prompt = Self.formatChatML(messages: request.messages, tools: [], jsonMode: request.jsonMode)
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let filter = QwenStreamTagFilter()
@@ -690,79 +704,116 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     }
 
     public static let compactSystemPrompt =
-        "你是 Open Filmly 内置端侧私人影库助手。回答简洁准确、使用简体中文；需要查片库数据时必须调用工具，严禁编造影片信息。"
+        "你是 Open Filmly 内置端侧私人影库助手。请用自然简洁的简体中文回答；当对话里已提供本地片库查询结果时，严格只基于这些真实影片作答，绝不编造不存在的影片或导演。"
 
-    /// 将多轮对话与工具定义格式化为 Qwen3.5 原生 ChatML + `<tools>` 提示词，并预填 `<think>\n\n</think>\n` 关闭无效思考输出。
+    /// 零延迟本地意图路由：针对 0.8B 端侧小模型在首轮直接命中精准的片库只读/规划工具，
+    /// 避免向小模型塞入冗长 `<tools>` JSON 导致复读标签、编造工具名或预填充过慢。
+    public static func routeLocalToolCall(
+        messages: [LlmMessage],
+        tools: [LlmToolDeclaration]
+    ) -> LlmToolCall? {
+        guard !tools.isEmpty else { return nil }
+        // 只在最新一条用户消息之后尚未执行过工具时触发路由，防止死循环
+        guard let lastUserIdx = messages.lastIndex(where: { $0.role == .user }) else { return nil }
+        let hasToolAfterLastUser = messages[(lastUserIdx + 1)...].contains { $0.role == .tool }
+        guard !hasToolAfterLastUser else { return nil }
+
+        let available = Set(tools.map(\.name))
+        let text = messages[lastUserIdx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+
+        func makeCall(_ name: String, _ args: [String: Any]) -> LlmToolCall? {
+            guard available.contains(name) else { return nil }
+            let data = (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys])) ?? Data("{}".utf8)
+            let json = String(data: data, encoding: .utf8) ?? "{}"
+            return LlmToolCall(id: "local_\(UUID().uuidString.prefix(8))", name: name, argumentsJson: json)
+        }
+
+        // 1. 显式斜杠指令与高频意图精准映射
+        if lower.hasPrefix("/audit") || text.contains("体检") || text.contains("统计") || text.contains("多少部") || text.contains("健康") {
+            return makeCall("library_overview", ["scope": "all"])
+        }
+        if lower.hasPrefix("/history") || text.contains("最近看") || text.contains("观看历史") || text.contains("看过什么") || text.contains("继续播放") {
+            return makeCall("get_watch_memory", [:])
+        }
+        if text.contains("创建合集") || text.contains("建一个合集") || text.contains("建个合集") || text.contains("新建片单") || lower.hasPrefix("/collect") {
+            return makeCall("propose_smart_collection", ["collectionName": text, "query": text])
+        }
+        if text.contains("合集") || text.contains("片单") {
+            return makeCall("list_collections", [:])
+        }
+        if text.contains("修复元数据") || text.contains("重新刮削") || text.contains("缺海报") || lower.hasPrefix("/fix") {
+            return makeCall("propose_fix_metadata", ["query": text])
+        }
+        if text.contains("规范化") || text.contains("重命名") || text.contains("补字幕") || text.contains("维护") {
+            let action = text.contains("字幕") ? "subtitles" : "naming"
+            return makeCall("propose_library_maintenance", ["action": action, "query": text])
+        }
+        if text.contains("台词") || text.contains("对白") || text.contains("哪一集") {
+            return makeCall("search_dialogue", ["query": text, "limit": 6])
+        }
+        // 2. 推荐片单
+        if text.contains("推荐") || text.contains("看什么") || text.contains("片荒") || lower.hasPrefix("/recommend") {
+            return makeCall("recommend_media", ["preference": text, "limit": 5])
+        }
+        // 3. 按关键词/类型/评分/未看检索片库
+        let searchKeywords = ["找", "搜", "查", "有没有", "未看", "高分", "科幻", "悬疑", "动作", "喜剧", "动画", "纪录片", "电影", "剧集", "美剧", "日剧", "韩剧", "国产"]
+        if lower.hasPrefix("/find") || searchKeywords.contains(where: { text.contains($0) }) {
+            var args: [String: Any] = ["limit": 8]
+            let knownGenres = ["科幻", "悬疑", "动作", "喜剧", "动画", "纪录片", "剧情", "爱情", "惊悚", "犯罪", "奇幻", "冒险", "战争", "恐怖"]
+            if let g = knownGenres.first(where: { text.contains($0) }) {
+                args["genre"] = g
+            }
+            if text.contains("未看") || text.contains("没看") {
+                args["unwatchedOnly"] = true
+            }
+            if text.contains("高分") {
+                args["minRating"] = 7.5
+                args["sortBy"] = "rating"
+            }
+            if args["genre"] == nil {
+                args["query"] = text
+            }
+            return makeCall("search_library", args)
+        }
+        return nil
+    }
+
+    /// 将多轮对话格式化为精简 Qwen3.5 ChatML（不注入易被 0.8B 复读的 `<tools>` XML，直接把真实工具结果喂给模型整理回答）。
     public static func formatChatML(
         messages: [LlmMessage],
         tools: [LlmToolDeclaration] = [],
         jsonMode: Bool = false
     ) -> String {
-        let toolBlock = formatToolsBlock(tools)
         var out = ""
-        let existingSystem = messages.first { $0.role == .system }?.text
-        let baseSystem = existingSystem ?? (jsonMode
+        let baseSystem = jsonMode
             ? "你是 Open Filmly 内置端侧影库助手。只输出合法 JSON，不要输出多余解释。"
-            : Self.compactSystemPrompt)
-        let fullSystem = toolBlock.isEmpty ? baseSystem : "\(baseSystem)\n\n\(toolBlock)"
-        out += "<|im_start|>system\n\(fullSystem)<|im_end|>\n"
+            : Self.compactSystemPrompt
+        out += "<|im_start|>system\n\(baseSystem)<|im_end|>\n"
 
-        for msg in messages where msg.role != .system {
+        // 端侧小模型仅保留最近 6 条消息，确保推理飞快且不超上下文
+        let recent = messages.filter { $0.role != .system }.suffix(6)
+        for msg in recent {
             switch msg.role {
             case .system:
                 break
             case .user:
                 out += "<|im_start|>user\n\(msg.text)<|im_end|>\n"
             case .assistant:
-                var body = msg.text
-                for call in msg.toolCalls {
-                    let callLine = "<tool_call>\n{\"name\": \"\(call.name)\", \"arguments\": \(call.argumentsJson)}\n</tool_call>"
-                    body = body.isEmpty ? callLine : "\(body)\n\(callLine)"
+                let body = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !body.isEmpty {
+                    out += "<|im_start|>assistant\n\(body)<|im_end|>\n"
                 }
-                out += "<|im_start|>assistant\n\(body)<|im_end|>\n"
             case .tool:
-                let toolHeader = msg.toolName.map { "name: \($0)\n" } ?? ""
-                out += "<|im_start|>user\n<tool_response>\n\(toolHeader)\(msg.text)\n</tool_response><|im_end|>\n"
+                let snippet = msg.text.count > 2400 ? String(msg.text.prefix(2400)) + "…" : msg.text
+                let label = msg.toolName ?? "library"
+                out += "<|im_start|>user\n以下是本地片库工具（\(label)）返回的真实数据，请直接据此用简体中文向用户整理回复（不要输出 JSON 或 XML 标签）：\n\(snippet)<|im_end|>\n"
             }
         }
         // 官方 Qwen3/3.5 非思考模式预填：跳过 <think> 吐字，提速且不向界面泄漏标签。
         out += "<|im_start|>assistant\n<think>\n\n</think>\n"
         return out
-    }
-
-    private static func formatToolsBlock(_ tools: [LlmToolDeclaration]) -> String {
-        guard !tools.isEmpty else { return "" }
-        var lines: [String] = [
-            "# 工具调用规则",
-            "查片库必须先输出单个工具调用，严禁编造：",
-            "<tool_call>",
-            "{\"name\": \"工具名\", \"arguments\": {}}",
-            "</tool_call>",
-            "<tools>",
-        ]
-        for tool in tools {
-            // 为 0.8B 端侧小模型压缩工具描述与参数表，减少 60%+ 首字预填充耗时
-            let shortDesc = tool.description.count > 48 ? String(tool.description.prefix(48)) : tool.description
-            let rawParams = tool.parametersJsonSchema.mapValues(\.rawFoundationValue)
-            var compactProps: [String: String] = [:]
-            if let props = rawParams["properties"] as? [String: Any] {
-                for (k, v) in props {
-                    let typeStr = (v as? [String: Any])?["type"] as? String ?? "string"
-                    compactProps[k] = typeStr
-                }
-            }
-            let schemaObj: [String: Any] = [
-                "name": tool.name,
-                "desc": shortDesc,
-                "args": compactProps,
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: schemaObj, options: [.sortedKeys]),
-               let json = String(data: data, encoding: .utf8) {
-                lines.append(json)
-            }
-        }
-        lines.append("</tools>")
-        return lines.joined(separator: "\n")
     }
 
     /// 从 Qwen3.5 原始输出中剥离 `<think>...</think>` 与 `<tool_call>...</tool_call>` 并解析出真实工具调用列表。
