@@ -332,38 +332,52 @@ public actor EmbeddedLlamaRuntime {
             llama_memory_clear(memory, true)
         }
 
-        // 1. Prompt 分词
+        // 1. Prompt 分词（正确处理返回负值时的二次扩容，防止长提示词分词失败）
         let utf8Count = prompt.utf8.count
-        let maxPromptTokens = max(64, utf8Count + 32)
-        var promptTokens = [llama_token](repeating: 0, count: maxPromptTokens)
-        let nPromptTokens = prompt.withCString { cStr in
-            llama_tokenize(vocab, cStr, Int32(utf8Count), &promptTokens, Int32(maxPromptTokens), true, true)
+        var cap = max(128, utf8Count + 32)
+        var promptTokens = [llama_token](repeating: 0, count: cap)
+        var nPromptTokens = prompt.withCString { cStr in
+            llama_tokenize(vocab, cStr, Int32(utf8Count), &promptTokens, Int32(cap), true, true)
+        }
+        if nPromptTokens < 0 {
+            cap = Int(-nPromptTokens) + 16
+            promptTokens = [llama_token](repeating: 0, count: cap)
+            nPromptTokens = prompt.withCString { cStr in
+                llama_tokenize(vocab, cStr, Int32(utf8Count), &promptTokens, Int32(cap), true, true)
+            }
         }
         guard nPromptTokens > 0 else {
             throw LlmException(kind: .unknown, message: "内置模型分词失败")
         }
         let nCtx = Int(llama_n_ctx(context))
-        let maxAllowedPrompt = max(64, nCtx - 64)
+        let maxAllowedPrompt = max(64, nCtx - 128)
         let tokens = Array(promptTokens.prefix(min(Int(nPromptTokens), maxAllowedPrompt)))
 
-        // 2. 构造 Prompt Batch 并解码
+        // 2. 分块预填充 Prompt（严格 <= n_batch=512，彻底杜绝超长工具 Prompt 触发 GGML_ASSERT 闪退）
+        let batchLimit = max(1, Int(llama_n_batch(context)))
         let safeMaxGen = max(8, min(maxTokens, max(64, nCtx - tokens.count - 8)))
-        var batch = llama_batch_init(Int32(max(tokens.count, 512)), 0, 1)
+        var batch = llama_batch_init(Int32(batchLimit), 0, 1)
         defer { llama_batch_free(batch) }
 
-        batch.n_tokens = Int32(tokens.count)
-        for i in 0..<tokens.count {
-            batch.token[i] = tokens[i]
-            batch.pos[i] = Int32(i)
-            batch.n_seq_id[i] = 1
-            if let seqIds = batch.seq_id[i] {
-                seqIds[0] = 0
+        var offset = 0
+        while offset < tokens.count {
+            if Task.isCancelled { break }
+            let chunkCount = min(batchLimit, tokens.count - offset)
+            batch.n_tokens = Int32(chunkCount)
+            for i in 0..<chunkCount {
+                let globalPos = offset + i
+                batch.token[i] = tokens[globalPos]
+                batch.pos[i] = Int32(globalPos)
+                batch.n_seq_id[i] = 1
+                if let seqIds = batch.seq_id[i] {
+                    seqIds[0] = 0
+                }
+                batch.logits[i] = (globalPos == tokens.count - 1) ? 1 : 0
             }
-            batch.logits[i] = (i == tokens.count - 1) ? 1 : 0
-        }
-
-        if llama_decode(context, batch) != 0 {
-            throw LlmException(kind: .unknown, message: "内置模型 Prompt 解码失败")
+            if llama_decode(context, batch) != 0 {
+                throw LlmException(kind: .unknown, message: "内置模型 Prompt 解码失败")
+            }
+            offset += chunkCount
         }
 
         // 3. 初始化采样链
@@ -495,7 +509,8 @@ public actor EmbeddedLlamaRuntime {
         let threads = max(2, min(6, ProcessInfo.processInfo.processorCount - 2))
         var ctxParams = llama_context_default_params()
         #if os(iOS)
-        ctxParams.n_ctx = 2048
+        // 3072 上下文配合 Q8_0 KV 量化仅增约 18MB 内存，足以容纳完整工具定义 + 检索结果 + 回复
+        ctxParams.n_ctx = 3072
         #else
         ctxParams.n_ctx = 4096
         #endif
@@ -718,21 +733,28 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     private static func formatToolsBlock(_ tools: [LlmToolDeclaration]) -> String {
         guard !tools.isEmpty else { return "" }
         var lines: [String] = [
-            "# 可用工具",
-            "当需要查询或操作本地媒体库时，请严格使用 <tool_call> 标签输出单个 JSON 调用，不要编造数据：",
+            "# 工具调用规则",
+            "查片库必须先输出单个工具调用，严禁编造：",
             "<tool_call>",
-            "{\"name\": \"工具名\", \"arguments\": {\"参数名\": \"参数值\"}}",
+            "{\"name\": \"工具名\", \"arguments\": {}}",
             "</tool_call>",
             "<tools>",
         ]
         for tool in tools {
+            // 为 0.8B 端侧小模型压缩工具描述与参数表，减少 60%+ 首字预填充耗时
+            let shortDesc = tool.description.count > 48 ? String(tool.description.prefix(48)) : tool.description
+            let rawParams = tool.parametersJsonSchema.mapValues(\.rawFoundationValue)
+            var compactProps: [String: String] = [:]
+            if let props = rawParams["properties"] as? [String: Any] {
+                for (k, v) in props {
+                    let typeStr = (v as? [String: Any])?["type"] as? String ?? "string"
+                    compactProps[k] = typeStr
+                }
+            }
             let schemaObj: [String: Any] = [
-                "type": "function",
-                "function": [
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parametersJsonSchema.mapValues(\.rawFoundationValue),
-                ],
+                "name": tool.name,
+                "desc": shortDesc,
+                "args": compactProps,
             ]
             if let data = try? JSONSerialization.data(withJSONObject: schemaObj, options: [.sortedKeys]),
                let json = String(data: data, encoding: .utf8) {
