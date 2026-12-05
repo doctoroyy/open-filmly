@@ -77,7 +77,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.openfilmly.core.diagnostics.FilmlyLog
+import com.openfilmly.core.diagnostics.FilmlyLogCategory
 import com.openfilmly.core.models.AppConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 import com.openfilmly.core.models.LibraryShelf
 import com.openfilmly.core.models.LlmProviderPresets
 import com.openfilmly.open_filmly.BuildConfig
@@ -379,6 +385,9 @@ fun ConfigScreen(
     var autoScan by remember { mutableStateOf(true) }
     var aiAllowRemoteText by remember { mutableStateOf(false) }
     var aiMemoryEnabled by remember { mutableStateOf(true) }
+    var crashReportingEnabled by remember { mutableStateOf(true) }
+    var sentryDsn by remember { mutableStateOf("") }
+    var exportingDiagnostics by remember { mutableStateOf(false) }
 
     // 页面状态
     var filled by remember { mutableStateOf(false) }
@@ -407,6 +416,8 @@ fun ConfigScreen(
             autoScan = cfg.autoScanOnStartup
             aiAllowRemoteText = cfg.aiAllowRemoteText
             aiMemoryEnabled = cfg.aiMemoryEnabled
+            crashReportingEnabled = cfg.crashReportingEnabled
+            sentryDsn = cfg.sentryDsn
             filled = true
         }
     }
@@ -424,7 +435,9 @@ fun ConfigScreen(
             tmdbImageBaseUrl = tmdbImageBaseUrl.trim(),
             aiAllowRemoteText = aiAllowRemoteText,
             aiMemoryEnabled = aiMemoryEnabled,
-            autoScanOnStartup = autoScan
+            autoScanOnStartup = autoScan,
+            crashReportingEnabled = crashReportingEnabled,
+            sentryDsn = sentryDsn.trim()
         )
     }
 
@@ -507,6 +520,36 @@ fun ConfigScreen(
                 }
             } finally {
                 transferring = false
+            }
+        }
+    }
+
+    val exportDiagnosticsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        if (exportingDiagnostics) return@rememberLauncherForActivityResult
+        exportingDiagnostics = true
+        scope.launch {
+            val tmpZip = File(context.cacheDir, "filmly_diag_${UUID.randomUUID()}.zip")
+            try {
+                withContext(Dispatchers.IO) {
+                    FilmlyLog.exportArchive(tmpZip)
+                    val output = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: context.contentResolver.openOutputStream(uri)
+                        ?: error("无法写入所选位置")
+                    output.use { out -> tmpZip.inputStream().use { input -> input.copyTo(out) } }
+                }
+                FilmlyLog.info(FilmlyLogCategory.APP, "Android 用户已导出诊断日志包")
+                state.showToast("诊断日志已导出")
+            } catch (error: Throwable) {
+                configRethrowCancellation(error) {
+                    FilmlyLog.warning(FilmlyLogCategory.APP, "导出诊断日志失败", mapOf("error" to configErrorText(it)))
+                    state.showToast("导出诊断日志失败：${configErrorText(it)}")
+                }
+            } finally {
+                runCatching { tmpZip.delete() }
+                exportingDiagnostics = false
             }
         }
     }
@@ -838,6 +881,38 @@ fun ConfigScreen(
                             enabled = !transferring,
                             tag = "config_export_database_button",
                             onClick = ::beginExport
+                        )
+                    }
+
+                    Spacer(Modifier.height(24.dp))
+
+                    // 诊断与错误上报
+                    ConfigSection(title = "诊断与错误上报") {
+                        FilmlySwitchTile(
+                            title = "自动上报崩溃与卡顿 (Sentry)",
+                            subtitle = "仅上报匿名崩溃堆栈、主线程卡顿与错误摘要，自动脱敏凭据",
+                            checked = crashReportingEnabled,
+                            onCheckedChange = { checked ->
+                                crashReportingEnabled = checked
+                                persistToggle { it.copy(crashReportingEnabled = checked) }
+                            },
+                            padding = PaddingValues(bottom = 14.dp),
+                            tag = "config_crash_reporting_switch"
+                        )
+                        ConfigField(
+                            value = sentryDsn,
+                            onValueChange = { sentryDsn = it },
+                            label = "Sentry DSN（可选）",
+                            hint = "留空时回退环境变量或构建默认配置",
+                            tag = "config_sentry_dsn"
+                        )
+                        FilmlyButton(
+                            text = if (exportingDiagnostics) "正在打包诊断日志…" else "导出诊断日志",
+                            icon = if (exportingDiagnostics) null else Icons.Outlined.FileUpload,
+                            loading = exportingDiagnostics,
+                            enabled = !exportingDiagnostics,
+                            tag = "config_export_diagnostics_button",
+                            onClick = { exportDiagnosticsLauncher.launch("OpenFilmly-Diagnostics.zip") }
                         )
                     }
 

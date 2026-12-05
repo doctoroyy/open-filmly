@@ -19,8 +19,11 @@ import com.openfilmly.desktop.platform.DesktopWindowChrome
 import com.openfilmly.desktop.state.DesktopAppState
 import com.openfilmly.desktop.state.DesktopPlaybackSession
 import com.openfilmly.desktop.state.DesktopRoute
+import com.openfilmly.core.diagnostics.FilmlyHangWatchdog
 import com.openfilmly.desktop.ui.DesktopAppShell
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.SwingUtilities
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
 import java.awt.Dimension
@@ -42,6 +45,18 @@ fun main(args: Array<String>) {
     }
 
     val state = DesktopAppState()
+    val edtThreadRef = AtomicReference<Thread?>(null)
+    FilmlyHangWatchdog.start(
+        uiPoster = { task ->
+            SwingUtilities.invokeLater {
+                if (edtThreadRef.get() == null) {
+                    edtThreadRef.set(Thread.currentThread())
+                }
+                task.run()
+            }
+        },
+        uiThreadProvider = { edtThreadRef.get() }
+    )
     application {
         val ui by state.ui.collectAsState()
         val windowState = rememberWindowState(

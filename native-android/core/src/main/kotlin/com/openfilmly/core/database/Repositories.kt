@@ -528,6 +528,7 @@ class ConfigRepository(
         private const val SECRET_LEGACY_SMB = "filmly.secret.legacy.smb_password"
         private const val SECRET_LEGACY_WEBDAV = "filmly.secret.legacy.webdav_password"
         private const val SECRET_LEGACY_EMBY = "filmly.secret.legacy.emby_password"
+        private const val SECRET_LEGACY_OPENLIST = "filmly.secret.legacy.openlist_password"
     }
 
     suspend fun loadConfig(): AppConfig {
@@ -570,6 +571,7 @@ class ConfigRepository(
             smbPassword = secretStore.getSecret(SECRET_LEGACY_SMB) ?: sanitized.smbPassword,
             webdavPassword = secretStore.getSecret(SECRET_LEGACY_WEBDAV) ?: sanitized.webdavPassword,
             embyPassword = secretStore.getSecret(SECRET_LEGACY_EMBY) ?: sanitized.embyPassword,
+            openlistPassword = secretStore.getSecret(SECRET_LEGACY_OPENLIST) ?: sanitized.openlistPassword,
             tmdbApiKey = restoredTmdbKey,
             resourceSources = restoredSources,
             llm = restoredLlm,
@@ -585,6 +587,7 @@ class ConfigRepository(
         secretStore.setSecret(SECRET_LEGACY_SMB, config.smbPassword)
         secretStore.setSecret(SECRET_LEGACY_WEBDAV, config.webdavPassword)
         secretStore.setSecret(SECRET_LEGACY_EMBY, config.embyPassword)
+        secretStore.setSecret(SECRET_LEGACY_OPENLIST, config.openlistPassword)
 
         config.resourceSources.forEach { source ->
             secretStore.setSecret("$SECRET_SOURCE_PREFIX${source.id}", source.password)
@@ -605,6 +608,7 @@ class ConfigRepository(
             smbPassword = "",
             webdavPassword = "",
             embyPassword = "",
+            openlistPassword = "",
             resourceSources = config.resourceSources.map { it.copy(password = "") },
             llm = effectiveLlm.copy(providers = redactedProviders)
         )

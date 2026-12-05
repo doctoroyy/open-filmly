@@ -12,6 +12,8 @@ public struct OpenFilmlyApp: App {
 
     public init() {
         FilmlyLog.bootstrap()
+        FilmlySentryClient.shared.installCrashHandler()
+        FilmlySentryClient.shared.configure(dsn: "", enabled: true)
         FilmlyHangWatchdog.shared.start()
         #if canImport(MetricKit)
         FilmlyMetricKitReporter.shared.start()

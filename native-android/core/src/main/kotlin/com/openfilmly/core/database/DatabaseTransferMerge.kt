@@ -95,6 +95,7 @@ object DatabaseTransferMerge {
             smbPassword = incoming.smbPassword.ifEmpty { local.smbPassword },
             webdavPassword = incoming.webdavPassword.ifEmpty { local.webdavPassword },
             embyPassword = incoming.embyPassword.ifEmpty { local.embyPassword },
+            openlistPassword = incoming.openlistPassword.ifEmpty { local.openlistPassword },
             resourceSources = incoming.resourceSources.map { source ->
                 if (source.password.isNotEmpty()) source
                 else source.copy(password = localSources[source.id]?.password.orEmpty())

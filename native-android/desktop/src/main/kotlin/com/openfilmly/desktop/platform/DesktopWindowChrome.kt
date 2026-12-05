@@ -89,6 +89,16 @@ object DesktopWindowChrome {
         if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
     }
 
+    /** 选择诊断日志压缩包导出目标路径。 */
+    fun pickDiagnosticsExportFile(suggestedName: String = "OpenFilmly-Diagnostics.zip"): File? = runOnEdt {
+        val chooser = JFileChooser().apply {
+            dialogTitle = "导出诊断日志"
+            selectedFile = File(suggestedName)
+            fileFilter = FileNameExtensionFilter("ZIP 压缩包 (*.zip)", "zip")
+        }
+        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+    }
+
     private fun <T> runOnEdt(block: () -> T): T? {
         if (SwingUtilities.isEventDispatchThread()) {
             return runCatching(block).getOrNull()

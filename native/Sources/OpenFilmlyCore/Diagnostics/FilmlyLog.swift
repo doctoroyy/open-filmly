@@ -210,6 +210,15 @@ public enum FilmlyLog {
         storage.appendBreadcrumb(line)
         storage.logToSystem(level: level, category: category, line: message + (suffix.isEmpty ? "" : " " + suffix))
         storage.enqueueLine(line)
+
+        if (level == .error || level == .fault), metadata["_skipSentry"] == nil {
+            FilmlySentryClient.shared.captureMessage(
+                message,
+                level: level == .fault ? .fatal : .error,
+                category: category.rawValue,
+                metadata: metadata
+            )
+        }
     }
 
     private static func formatMetadata(_ metadata: [String: String]) -> String {

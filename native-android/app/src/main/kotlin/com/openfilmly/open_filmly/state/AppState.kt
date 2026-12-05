@@ -12,6 +12,9 @@ import com.openfilmly.core.database.IntelligenceStore
 import com.openfilmly.core.database.IntelligenceSummaryCounts
 import com.openfilmly.core.database.LibraryTimestampNormalizer
 import com.openfilmly.core.database.MediaRepository
+import com.openfilmly.core.diagnostics.FilmlyLog
+import com.openfilmly.core.diagnostics.FilmlyLogCategory
+import com.openfilmly.core.diagnostics.FilmlySentryClient
 import com.openfilmly.core.database.PlaybackProgressRepository
 import com.openfilmly.core.intelligence.AskFilmlyService
 import com.openfilmly.core.intelligence.PlaybackMemoryService
@@ -208,6 +211,8 @@ class AppState(
     }
 
     private suspend fun initialize() {
+        val startMs = System.currentTimeMillis()
+        FilmlyLog.info(FilmlyLogCategory.APP, "Android AppState.initialize 开始")
         appDatabase.ensureInitialized()
         // 旧版 Flutter 媒体库自动迁移（见 `AppStateLibrary.kt`）：必须在打开智能库、写入任何数据之前。
         val legacyMigration = if (uiTestingSeed) {
@@ -225,6 +230,7 @@ class AppState(
         }
 
         val cfg = configRepository.loadConfig()
+        FilmlySentryClient.shared.configure(cfg.sentryDsn, cfg.crashReportingEnabled)
         val playerPref = PlaybackEngineKind.fromRaw(configRepository.getPreferredPlayer())
         proStore.startObservingTransactions(scope)
         val pro = proStore.load()
@@ -239,6 +245,11 @@ class AppState(
             preferredPlayer = playerPref,
             proState = pro,
             isReady = true
+        )
+        FilmlyLog.info(
+            FilmlyLogCategory.APP,
+            "Android AppState.initialize 完成",
+            mapOf("elapsedMs" to (System.currentTimeMillis() - startMs).toString())
         )
         legacyMigration?.bannerMessage?.let { shell.showToast(it) }
     }

@@ -30,6 +30,7 @@ public extension AppState {
         try await configRepo.saveAppConfig(updated)
         config = updated
         themePreference = FilmlyThemePreference.fromStorage(updated.themeMode)
+        FilmlySentryClient.shared.configure(dsn: updated.sentryDsn, enabled: updated.crashReportingEnabled)
     }
 
     /// 切换并持久化主题偏好（对应 `setFilmlyThemePreference`）：先即时换肤，再落盘。

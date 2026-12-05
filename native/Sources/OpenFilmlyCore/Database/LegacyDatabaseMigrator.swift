@@ -178,6 +178,7 @@ public enum LegacyDatabaseMigrator {
         guard !cfg.llm.hasAnyConfiguredProvider else { return false }
         guard cfg.webdavUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard cfg.embyUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard cfg.openlistUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return cfg.resourceSources.allSatisfy { source in
             demoResourceEndpoints.contains(source.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
         }

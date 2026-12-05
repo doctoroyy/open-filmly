@@ -7,6 +7,7 @@ public enum ResourceSourceType: String, Codable, CaseIterable, Sendable {
     case smb
     case emby
     case jellyfin
+    case openlist
     case cloud
 
     public var label: String {
@@ -16,12 +17,15 @@ public enum ResourceSourceType: String, Codable, CaseIterable, Sendable {
         case .smb: return "SMB"
         case .emby: return "Emby"
         case .jellyfin: return "Jellyfin"
+        case .openlist: return "OpenList"
         case .cloud: return "云盘"
         }
     }
 
     public static func fromRaw(_ raw: String?) -> ResourceSourceType {
-        ResourceSourceType(rawValue: raw?.lowercased() ?? "") ?? .webdav
+        let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normalized == "alist" { return .openlist }
+        return ResourceSourceType(rawValue: normalized) ?? .webdav
     }
 }
 
@@ -106,7 +110,7 @@ public struct ResourceSource: Identifiable, Codable, Hashable, Sendable {
         }
         let host = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if host.isEmpty { return type.label }
-        if type == .webdav && !host.contains("://") {
+        if (type == .webdav || type == .openlist) && !host.contains("://") {
             return "\(protocolScheme)://\(host)"
         }
         return host
@@ -408,7 +412,14 @@ public struct AppConfig: Codable, Hashable, Sendable {
     public var embyUrl: String
     public var embyUsername: String
     public var embyPassword: String
+    public var openlistUrl: String
+    public var openlistUsername: String
+    public var openlistPassword: String
     public var resourceSources: [ResourceSource]
+    /// 是否自动上报崩溃与卡顿诊断日志（Sentry）。
+    public var crashReportingEnabled: Bool
+    /// Sentry DSN 地址（留空时仅回退构建环境变量/Info.plist 默认值）。
+    public var sentryDsn: String
     /// 外观主题偏好：`"dark"`（默认暗夜影院）、`"light"`（暖纸浅色）或 `"system"`（跟随系统）。
     public var themeMode: String
 
@@ -441,7 +452,12 @@ public struct AppConfig: Codable, Hashable, Sendable {
         embyUrl: String = "",
         embyUsername: String = "",
         embyPassword: String = "",
+        openlistUrl: String = "",
+        openlistUsername: String = "",
+        openlistPassword: String = "",
         resourceSources: [ResourceSource] = [],
+        crashReportingEnabled: Bool = true,
+        sentryDsn: String = "",
         themeMode: String = "dark"
     ) {
         self.smbHost = smbHost
@@ -472,7 +488,12 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.embyUrl = embyUrl
         self.embyUsername = embyUsername
         self.embyPassword = embyPassword
+        self.openlistUrl = openlistUrl
+        self.openlistUsername = openlistUsername
+        self.openlistPassword = openlistPassword
         self.resourceSources = resourceSources
+        self.crashReportingEnabled = crashReportingEnabled
+        self.sentryDsn = sentryDsn
         self.themeMode = themeMode
     }
 
@@ -506,7 +527,12 @@ public struct AppConfig: Codable, Hashable, Sendable {
         embyUrl = try c.decodeIfPresent(String.self, forKey: .embyUrl) ?? ""
         embyUsername = try c.decodeIfPresent(String.self, forKey: .embyUsername) ?? ""
         embyPassword = try c.decodeIfPresent(String.self, forKey: .embyPassword) ?? ""
+        openlistUrl = try c.decodeIfPresent(String.self, forKey: .openlistUrl) ?? ""
+        openlistUsername = try c.decodeIfPresent(String.self, forKey: .openlistUsername) ?? ""
+        openlistPassword = try c.decodeIfPresent(String.self, forKey: .openlistPassword) ?? ""
         resourceSources = try c.decodeIfPresent([ResourceSource].self, forKey: .resourceSources) ?? []
+        crashReportingEnabled = try c.decodeIfPresent(Bool.self, forKey: .crashReportingEnabled) ?? true
+        sentryDsn = try c.decodeIfPresent(String.self, forKey: .sentryDsn) ?? ""
         let rawTheme = try c.decodeIfPresent(String.self, forKey: .themeMode)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         themeMode = rawTheme.isEmpty ? "dark" : rawTheme
     }

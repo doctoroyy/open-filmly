@@ -12,12 +12,17 @@ enum class ResourceSourceType(val rawValue: String, val label: String) {
     @SerialName("smb") SMB("smb", "SMB"),
     @SerialName("emby") EMBY("emby", "Emby"),
     @SerialName("jellyfin") JELLYFIN("jellyfin", "Jellyfin"),
+    @SerialName("openlist") OPENLIST("openlist", "OpenList"),
     @SerialName("cloud") CLOUD("cloud", "云盘");
 
     companion object {
-        fun fromRaw(raw: String?): ResourceSourceType = entries.firstOrNull {
-            it.rawValue.equals(raw?.trim(), ignoreCase = true)
-        } ?: WEBDAV
+        fun fromRaw(raw: String?): ResourceSourceType {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            if (normalized == "alist") return OPENLIST
+            return entries.firstOrNull {
+                it.rawValue.equals(normalized, ignoreCase = true)
+            } ?: WEBDAV
+        }
     }
 }
 
@@ -291,7 +296,12 @@ data class AppConfig(
     val embyUrl: String = "",
     val embyUsername: String = "",
     val embyPassword: String = "",
+    val openlistUrl: String = "",
+    val openlistUsername: String = "",
+    val openlistPassword: String = "",
     val resourceSources: List<ResourceSource> = emptyList(),
+    val crashReportingEnabled: Boolean = true,
+    val sentryDsn: String = "",
     val themeMode: String = "dark",
 ) {
     /** 自动兼容旧版单个 `geminiApiKey` 迁移到多服务商 `LlmSettings`。 */

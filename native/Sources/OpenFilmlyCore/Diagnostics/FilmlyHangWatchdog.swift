@@ -140,12 +140,27 @@ public final class FilmlyHangWatchdog: @unchecked Sendable {
                     "elapsedMs": "\(elapsedMs)",
                     "breadcrumbs": crumbs,
                 ])
+                FilmlySentryClient.shared.captureMessage(
+                    "主线程无响应 ≥ \(elapsedMs)ms",
+                    level: .warning,
+                    category: FilmlyLogCategory.hang.rawValue,
+                    metadata: ["elapsedMs": "\(elapsedMs)"],
+                    fingerprint: "hang:warning"
+                )
             case .reportSevere(let elapsedMs):
                 let crumbs = FilmlyLog.recentBreadcrumbs(25).joined(separator: " | ")
                 FilmlyLog.error(.hang, "疑似卡死：主线程无响应 ≥ \(elapsedMs)ms", [
                     "elapsedMs": "\(elapsedMs)",
                     "breadcrumbs": crumbs,
+                    "_skipSentry": "1",
                 ])
+                FilmlySentryClient.shared.captureMessage(
+                    "疑似卡死：主线程无响应 ≥ \(elapsedMs)ms",
+                    level: .error,
+                    category: FilmlyLogCategory.hang.rawValue,
+                    metadata: ["elapsedMs": "\(elapsedMs)"],
+                    fingerprint: "hang:severe"
+                )
             case .none:
                 break
             }

@@ -195,6 +195,7 @@ object LegacyDatabaseMigrator {
         if (config.llm.hasAnyConfiguredProvider) return false
         if (config.webdavUrl.isNotBlank()) return false
         if (config.embyUrl.isNotBlank()) return false
+        if (config.openlistUrl.isNotBlank()) return false
         return config.resourceSources.all { source ->
             source.id.startsWith("demo-") || source.endpoint.trim() in demoResourceEndpoints
         }

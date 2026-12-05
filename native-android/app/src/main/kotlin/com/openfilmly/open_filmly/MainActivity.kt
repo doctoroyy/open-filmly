@@ -3,7 +3,17 @@ package com.openfilmly.open_filmly
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
+import com.openfilmly.core.diagnostics.FilmlyCrashHandler
+import com.openfilmly.core.diagnostics.FilmlyHangWatchdog
+import com.openfilmly.core.diagnostics.FilmlyLog
+import com.openfilmly.core.diagnostics.FilmlyLogCategory
+import com.openfilmly.core.diagnostics.FilmlyLogLevel
+import com.openfilmly.core.diagnostics.FilmlySentryClient
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -39,6 +49,26 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        FilmlyLog.bootstrap(
+            directory = File(applicationContext.filesDir, "Diagnostics"),
+            platformTag = "android"
+        ) { level, category, body ->
+            val tag = "Filmly.${category.tag}"
+            when (level) {
+                FilmlyLogLevel.DEBUG -> Log.d(tag, body)
+                FilmlyLogLevel.INFO, FilmlyLogLevel.NOTICE -> Log.i(tag, body)
+                FilmlyLogLevel.WARNING -> Log.w(tag, body)
+                FilmlyLogLevel.ERROR, FilmlyLogLevel.FAULT -> Log.e(tag, body)
+            }
+        }
+        FilmlyCrashHandler.install()
+        FilmlySentryClient.shared.configure(dsn = "", enabled = true)
+        val mainHandler = Handler(Looper.getMainLooper())
+        FilmlyHangWatchdog.start(
+            uiPoster = mainHandler::post,
+            uiThreadProvider = { Looper.getMainLooper().thread }
+        )
+
         val uiTesting = intent?.getBooleanExtra("ui_testing", false) == true
         appState = AppState(applicationContext, uiTestingSeed = uiTesting)
         appState.attachActivity(this)
@@ -50,6 +80,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             OpenFilmlyAppRoot(state = appState)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        FilmlyLog.info(FilmlyLogCategory.LIFECYCLE, "MainActivity onStart")
+    }
+
+    override fun onStop() {
+        FilmlyLog.info(FilmlyLogCategory.LIFECYCLE, "MainActivity onStop")
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

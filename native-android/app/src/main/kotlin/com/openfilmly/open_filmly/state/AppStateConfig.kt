@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import com.openfilmly.core.database.DatabaseTransferException
 import com.openfilmly.core.database.DatabaseTransferResult
 import com.openfilmly.core.database.DatabaseTransferService
+import com.openfilmly.core.diagnostics.FilmlySentryClient
 import com.openfilmly.core.database.exportSnapshot
 import com.openfilmly.core.database.mergeImport
 import com.openfilmly.core.intelligence.AskFilmlySearch
@@ -58,6 +59,7 @@ internal fun configErrorText(error: Throwable): String =
  */
 suspend fun AppState.configSave(updated: AppConfig) {
     configApplyInMemory(updated)
+    FilmlySentryClient.shared.configure(updated.sentryDsn, updated.crashReportingEnabled)
     withContext(NonCancellable) { configRepository.saveConfig(updated) }
 }
 

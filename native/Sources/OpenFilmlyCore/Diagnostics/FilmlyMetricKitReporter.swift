@@ -49,13 +49,24 @@ public final class FilmlyMetricKitReporter: NSObject, MXMetricManagerSubscriber,
             let cpuCount = payload.cpuExceptionDiagnostics?.count ?? 0
             let diskCount = payload.diskWriteExceptionDiagnostics?.count ?? 0
 
-            FilmlyLog.error(.hang, "收到 MetricKit 诊断载荷", [
+            let meta = [
                 "hang": "\(hangCount)",
                 "crash": "\(crashCount)",
                 "cpuException": "\(cpuCount)",
                 "diskWrite": "\(diskCount)",
                 "file": fileURL.lastPathComponent,
-            ])
+                "_skipSentry": "1",
+            ]
+            FilmlyLog.error(.hang, "收到 MetricKit 诊断载荷", meta)
+            if crashCount > 0 || hangCount > 0 {
+                FilmlySentryClient.shared.captureMessage(
+                    "MetricKit 诊断报告: crash=\(crashCount), hang=\(hangCount)",
+                    level: crashCount > 0 ? .fatal : .error,
+                    category: "metrickit",
+                    metadata: meta,
+                    fingerprint: "metrickit:\(stamp):\(index)"
+                )
+            }
         }
     }
 

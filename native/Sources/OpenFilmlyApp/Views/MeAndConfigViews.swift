@@ -230,6 +230,8 @@ public struct ConfigView: View {
     @State private var autoScan = true
     @State private var aiAllowRemoteText = false
     @State private var aiMemoryEnabled = true
+    @State private var crashReportingEnabled = true
+    @State private var sentryDsn = ""
 
     // 页面状态
     @State private var filled = false
@@ -343,6 +345,7 @@ public struct ConfigView: View {
                 aiUnderstandingSection(isMobile: isMobile).padding(.top, 20)
                 cacheSection.padding(.top, 24)
                 migrationSection.padding(.top, 24)
+                diagnosticsSection.padding(.top, 24)
                 aboutAndLegalSection.padding(.top, 24)
 
                 FilmlyButton(
@@ -719,6 +722,25 @@ public struct ConfigView: View {
         }
     }
 
+    // MARK: 诊断与错误上报
+
+    private var diagnosticsSection: some View {
+        section("诊断与错误上报") {
+            toggleRow(
+                title: "自动上报崩溃与卡顿 (Sentry)",
+                subtitle: "仅上报匿名崩溃堆栈、主线程卡顿与错误摘要，自动脱敏凭据",
+                isOn: $crashReportingEnabled,
+                identifier: "config_crash_reporting_switch"
+            )
+            field(
+                $sentryDsn,
+                label: "Sentry DSN（可选）",
+                hint: "留空时回退环境变量或构建默认配置",
+                identifier: "config_sentry_dsn"
+            )
+        }
+    }
+
     // MARK: 法律与关于
 
     private var aboutAndLegalSection: some View {
@@ -926,6 +948,8 @@ public struct ConfigView: View {
         aiAllowRemoteText = c.aiAllowRemoteText
         aiMemoryEnabled = c.aiMemoryEnabled
         autoScan = c.autoScanOnStartup
+        crashReportingEnabled = c.crashReportingEnabled
+        sentryDsn = c.sentryDsn
         filled = true
     }
 
@@ -948,6 +972,8 @@ public struct ConfigView: View {
         next.aiAllowRemoteText = aiAllowRemoteText
         next.aiMemoryEnabled = aiMemoryEnabled
         next.autoScanOnStartup = autoScan
+        next.crashReportingEnabled = crashReportingEnabled
+        next.sentryDsn = Self.trimmed(sentryDsn)
         // 扫描目录与本地 Worker 相关字段只在桌面端可编辑；移动端保持已存值不动。
         if !SmcMetrics.isMobile {
             next.selectedFolders = folders
