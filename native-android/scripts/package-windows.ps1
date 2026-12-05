@@ -76,6 +76,16 @@ try {
                     $header = [System.IO.File]::ReadAllBytes($archivePath) | Select-Object -First 6
                     $is7zMagic = ($header.Count -eq 6 -and $header[0] -eq 0x37 -and $header[1] -eq 0x7A -and $header[2] -eq 0xBC -and $header[3] -eq 0xAF -and $header[4] -eq 0x27 -and $header[5] -eq 0x1C)
                     if ($fileInfo.Length -gt 10MB -and $is7zMagic) {
+                        # Pin the official VideoLAN checksum for the default bundled version.
+                        if ($VlcVersion -eq "3.0.21") {
+                            $expectedSha256 = "9d2b24d6bc4196b3da8d181a3878678ba272e2a7690321f8826da76a69b2fb9c"
+                            $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+                            if ($actualSha256 -ne $expectedSha256) {
+                                throw "LibVLC SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+                            }
+                            Write-Host "LibVLC SHA-256 verified: $actualSha256"
+                        }
+                        Write-Host "Downloaded LibVLC: $($fileInfo.Length) bytes"
                         $downloadedOk = $true
                         break
                     }
