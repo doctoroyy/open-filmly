@@ -377,6 +377,65 @@ public enum MediaLibraryEntryFactory {
         "webdav|\(baseUrl)|\(relativePath)"
     }
 
+    // MARK: - OpenList
+
+    /// [relativePath] 是相对 OpenList 根地址的服务器路径（`/Movies/Dune.2021.mkv`）。
+    public static func fromOpenListFile(baseUrl: String, relativePath: String) -> LibraryEntry {
+        let logical = logicalPath(relativePath)
+        let basename = PathUtil.basenameWithoutExtension(relativePath)
+        let type = detectType(logical, basename)
+        let title = titleFor(type, logical, basename)
+        let year = extractYear(logical)
+        let id = openListId(baseUrl: baseUrl, relativePath: relativePath)
+
+        if type == .tv {
+            let showDir = tvShowDirectoryFromPath(logical)
+            let showId = sourceScopedTvShowId(
+                kind: "openlist",
+                sourceScope: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                title: title
+            )
+            let media = Media(
+                id: showId,
+                title: title,
+                year: year,
+                type: .tv,
+                path: showId,
+                fullPath: showDir,
+                detailsJson: encodeJson([
+                    "source": ["kind": "openlist", "base": baseUrl, "path": "/\(showDir)"],
+                ])
+            )
+            let episode = parseEpisode(
+                id: id,
+                showId: showId,
+                logicalPath: logical,
+                basename: basename,
+                filePath: id,
+                fullPath: relativePath
+            )
+            return LibraryEntry(media: media, episode: episode)
+        }
+
+        let media = Media(
+            id: id,
+            title: title,
+            year: year,
+            type: type,
+            path: id,
+            fullPath: relativePath,
+            detailsJson: encodeJson([
+                "source": ["kind": "openlist", "base": baseUrl, "path": relativePath],
+            ])
+        )
+        return LibraryEntry(media: media)
+    }
+
+    public static func openListId(baseUrl: String, relativePath: String) -> String {
+        let cleanBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "openlist|\(cleanBase)|\(relativePath)"
+    }
+
     // MARK: - Emby / Jellyfin
 
     public static func fromEmbyMovieOrShow(

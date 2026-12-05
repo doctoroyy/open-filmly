@@ -16,6 +16,7 @@ public enum AppDestination: Hashable, Identifiable {
     case shelfGrid(LibraryShelf)
     case smbBrowser(ResourceSource)
     case webDavBrowser(ResourceSource)
+    case openListBrowser(ResourceSource)
     case embyBrowser(ResourceSource)
     case localFolders
     /// 「添加新文件源」类型选择页（Flutter `/sources/add`）。
@@ -37,6 +38,7 @@ public enum AppDestination: Hashable, Identifiable {
         case .shelfGrid(let s): return "shelf_\(s.rawValue)"
         case .smbBrowser(let src): return "smb_\(src.id)"
         case .webDavBrowser(let src): return "webdav_\(src.id)"
+        case .openListBrowser(let src): return "openlist_\(src.id)"
         case .embyBrowser(let src): return "emby_\(src.id)"
         case .localFolders: return "local_folders"
         case .addResourceSource: return "sources_add"
@@ -291,6 +293,7 @@ public final class AppState {
             }
 
             try await reloadAllData()
+            FilmlySentryClient.shared.configure(dsn: config.sentryDsn, enabled: config.crashReportingEnabled)
             // 恢复本地文件夹访问权限（macOS security-scoped 书签 / iOS 容器路径），实现见 `AppState+Sources.swift`。
             await sourcesRestoreLocalFolderAccess()
             if let migrationBanner {
@@ -377,6 +380,7 @@ public final class AppState {
     public func saveConfig(_ updated: AppConfig) async {
         config = updated
         themePreference = FilmlyThemePreference.fromStorage(updated.themeMode)
+        FilmlySentryClient.shared.configure(dsn: updated.sentryDsn, enabled: updated.crashReportingEnabled)
         try? await configRepo?.saveAppConfig(updated)
     }
 
@@ -710,7 +714,8 @@ public final class AppState {
                 return try await embyService.authenticate(
                     EmbyConfig(baseUrl: capturedConfig.embyUrl, username: capturedConfig.embyUsername, password: capturedConfig.embyPassword)
                 )
-            }
+            },
+            openListConfigForBase: { base in Self.playerOpenListConfig(in: capturedConfig, targetBaseUrl: base) }
         )
         return PlaybackCoordinator(
             progressRepository: progressRepo,

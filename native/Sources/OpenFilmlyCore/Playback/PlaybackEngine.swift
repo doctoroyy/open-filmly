@@ -30,6 +30,17 @@ public struct WebDavMediaSource: Equatable, Sendable {
     }
 }
 
+/// 从 `Media.detailsJson["source"]` 解析的 OpenList 来源元信息。
+public struct OpenListMediaSource: Equatable, Sendable {
+    public let baseUrl: String
+    public let path: String
+
+    public init(baseUrl: String, path: String) {
+        self.baseUrl = baseUrl
+        self.path = path
+    }
+}
+
 /// 从 `Media.detailsJson["source"]` 解析的 Emby/Jellyfin 来源元信息。
 public struct EmbyMediaSource: Equatable, Sendable {
     public let baseUrl: String
@@ -90,6 +101,20 @@ public enum MediaSourceMetadata {
         let path = (source["path"] as? String) ?? ""
         guard !base.isEmpty, !path.isEmpty else { return nil }
         return WebDavMediaSource(baseUrl: base, path: path)
+    }
+
+    public static func openListSourceFor(_ media: Media) -> OpenListMediaSource? {
+        guard let raw = media.detailsJson, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let source = decoded["source"] as? [String: Any],
+              (source["kind"] as? String)?.lowercased() == "openlist" else {
+            return nil
+        }
+        let base = (source["base"] as? String) ?? ""
+        let path = (source["path"] as? String) ?? ""
+        guard !base.isEmpty, !path.isEmpty else { return nil }
+        return OpenListMediaSource(baseUrl: base, path: path)
     }
 
     public static func embySourceFor(_ media: Media) -> EmbyMediaSource? {
@@ -153,6 +178,28 @@ public enum MediaSourceMetadata {
                 type: .movie,
                 path: episode.path,
                 fullPath: davPath,
+                posterPath: show.posterPath,
+                detailsJson: json
+            )
+        }
+
+        if let ol = openListSourceFor(show) {
+            let olPath = (episode.fullPath?.isEmpty == false ? episode.fullPath! : episode.path)
+            let details: [String: Any] = [
+                "source": [
+                    "kind": "openlist",
+                    "base": ol.baseUrl,
+                    "path": olPath,
+                ],
+            ]
+            let json = (try? String(data: JSONSerialization.data(withJSONObject: details), encoding: .utf8)) ?? show.detailsJson
+            return Media(
+                id: episode.id,
+                title: episode.title.isEmpty ? show.title : episode.title,
+                year: show.year,
+                type: .movie,
+                path: episode.path,
+                fullPath: olPath,
                 posterPath: show.posterPath,
                 detailsJson: json
             )
@@ -374,6 +421,7 @@ public enum PlaybackResolverError: Error, LocalizedError, Sendable {
     case localFileNotFound(String)
     case noPlayableSource
     case smbFileNotFound(String)
+    case openListNotConnected
     case embyNotConnected
     case noEpisodes
 
@@ -383,6 +431,7 @@ public enum PlaybackResolverError: Error, LocalizedError, Sendable {
         case .localFileNotFound(let path): return "找不到媒体文件，请确认外置硬盘或网络共享已连接：\(path)"
         case .noPlayableSource: return "当前媒体条目没有可用的播放路径"
         case .smbFileNotFound(let path): return "在 SMB 共享上找不到该文件，可能已被移动或删除：\(path)"
+        case .openListNotConnected: return "OpenList 源未配置或连接失败，请先在资源库中配置 OpenList 服务器"
         case .embyNotConnected: return "Emby 源未连接，请先在片源设置中登录 Emby / Jellyfin"
         case .noEpisodes: return "该剧暂无剧集，请先扫描片源或手动匹配元数据"
         }
@@ -401,9 +450,11 @@ public final class PlaybackSourceResolver: Sendable {
     private let smbConfigProvider: (@Sendable () -> SmbConfig?)?
     private let smbConfigForHost: (@Sendable (String) -> SmbConfig?)?
     private let webDavConfigProvider: (@Sendable () -> WebDavConfig?)?
+    private let openListConfigForBase: (@Sendable (String) -> OpenListConfig?)?
     private let embyService: EmbyService?
     private let embySessionProvider: (@Sendable () async throws -> EmbySession?)?
     private let webDavServiceFactory: (@Sendable (WebDavConfig) -> WebDavService)?
+    private let openListServiceFactory: (@Sendable (OpenListConfig) -> OpenListService)?
 
     /// - Parameter smbConfigForHost: 按主机查找已保存的 SMB 凭据（多台 NAS 时避免拿错账号）；
     ///   未提供或返回 `nil` 时回退到 `smbConfigProvider`。
@@ -415,16 +466,20 @@ public final class PlaybackSourceResolver: Sendable {
         embyService: EmbyService? = nil,
         embySessionProvider: (@Sendable () async throws -> EmbySession?)? = nil,
         smbConfigForHost: (@Sendable (String) -> SmbConfig?)? = nil,
-        webDavServiceFactory: (@Sendable (WebDavConfig) -> WebDavService)? = nil
+        webDavServiceFactory: (@Sendable (WebDavConfig) -> WebDavService)? = nil,
+        openListConfigForBase: (@Sendable (String) -> OpenListConfig?)? = nil,
+        openListServiceFactory: (@Sendable (OpenListConfig) -> OpenListService)? = nil
     ) {
         self.smbService = smbService
         self.proxyServer = proxyServer
         self.smbConfigProvider = smbConfigProvider
         self.smbConfigForHost = smbConfigForHost
         self.webDavConfigProvider = webDavConfigProvider
+        self.openListConfigForBase = openListConfigForBase
         self.embyService = embyService
         self.embySessionProvider = embySessionProvider
         self.webDavServiceFactory = webDavServiceFactory
+        self.openListServiceFactory = openListServiceFactory
     }
 
     /// 根据媒体记录及可选分集覆盖路径解析最终播放流地址与外挂字幕。
@@ -463,6 +518,11 @@ public final class PlaybackSourceResolver: Sendable {
                 sourceKind: .webdav,
                 prefersVlcEngine: true
             )
+        }
+
+        // 2.5 OpenList 来源（实时换取带 sign 的直链、网盘自定义 Header 与同目录外挂字幕）
+        if let olSource = MediaSourceMetadata.openListSourceFor(effectiveMedia) {
+            return try await resolveOpenListStream(source: olSource)
         }
 
         // 3. Emby / Jellyfin 来源
@@ -701,6 +761,44 @@ public final class PlaybackSourceResolver: Sendable {
         }
         let basePath = baseUrl.path.hasSuffix("/") ? baseUrl.path : baseUrl.path + "/"
         return (target.path + "/").hasPrefix(basePath) || baseUrl.path.isEmpty || baseUrl.path == "/"
+    }
+
+    // MARK: OpenList
+
+    private func resolveOpenListStream(source: OpenListMediaSource) async throws -> PlaybackSource {
+        let cfg = openListConfigForBase?(source.baseUrl) ?? OpenListConfig(baseUrl: source.baseUrl)
+        guard !cfg.normalizedBaseUrl.isEmpty else {
+            throw PlaybackResolverError.openListNotConnected
+        }
+        let service = openListServiceFactory?(cfg) ?? OpenListService(config: cfg)
+        let info = try await service.getFileInfo(source.path)
+        let subtitles = await findOpenListSubtitles(mediaPath: source.path, service: service)
+        return PlaybackSource(
+            uri: info.rawUrl,
+            httpHeaders: info.headers,
+            subtitles: subtitles,
+            sourceKind: .openlist,
+            prefersVlcEngine: true
+        )
+    }
+
+    private func findOpenListSubtitles(mediaPath: String, service: OpenListService) async -> [PlaybackSubtitleSource] {
+        let normalized = OpenListService.normalizeFilePath(mediaPath)
+        let parentDir = (normalized as NSString).deletingLastPathComponent
+        guard let entries = try? await service.listDir(parentDir.isEmpty ? "/" : parentDir) else { return [] }
+        let matched = ExternalSubtitleFinder.findAmongSiblings(
+            mediaPath: normalized,
+            siblingPaths: entries.filter { !$0.isDirectory }.map(\.path)
+        )
+        var results: [PlaybackSubtitleSource] = []
+        for sub in matched {
+            let name = (sub.path as NSString).lastPathComponent
+            let title = ExternalSubtitleFinder.playerLabel(fileName: name, language: sub.languageHint)
+            if let subInfo = try? await service.getFileInfo(sub.path), !subInfo.rawUrl.isEmpty {
+                results.append(PlaybackSubtitleSource(uri: subInfo.rawUrl, title: title, language: sub.languageHint))
+            }
+        }
+        return results
     }
 
     // MARK: Emby

@@ -110,8 +110,8 @@ fun AddResourceSourceScreen(state: AppState, ui: AppUiSnapshot) {
 
             Spacer(Modifier.height(18.dp))
 
-            // 分组 1：WebDAV
-            FilmlySection(title = "WebDAV") {
+            // 分组 1：网络存储
+            FilmlySection(title = "网络存储") {
                 FilmlyListTile(
                     icon = Icons.Rounded.CloudQueue,
                     title = "WebDAV",
@@ -119,6 +119,16 @@ fun AddResourceSourceScreen(state: AppState, ui: AppUiSnapshot) {
                     emphasized = true,
                     onClick = {
                         state.shell.push(AppDestination.EditResourceSource(ResourceSourceType.WEBDAV))
+                    }
+                )
+                FilmlySectionDivider()
+                FilmlyListTile(
+                    icon = Icons.Rounded.Storage,
+                    title = "OpenList",
+                    subtitle = "挂载阿里云盘、115、夸克等多网盘聚合目录",
+                    emphasized = true,
+                    onClick = {
+                        state.shell.push(AppDestination.EditResourceSource(ResourceSourceType.OPENLIST))
                     }
                 )
             }
@@ -231,8 +241,8 @@ fun EditResourceSourceScreen(
             username = existing.username
             password = existing.password
             domain = existing.domain
-            // 若历史 WebDAV/Emby endpoint 存了完整 URL，拆分为协议/主机/端口/路径，防止拼接重复
-            if ((type == ResourceSourceType.WEBDAV || type == ResourceSourceType.EMBY || type == ResourceSourceType.JELLYFIN) &&
+            // 若历史 WebDAV/OpenList/Emby endpoint 存了完整 URL，拆分为协议/主机/端口/路径，防止拼接重复
+            if ((type == ResourceSourceType.WEBDAV || type == ResourceSourceType.OPENLIST || type == ResourceSourceType.EMBY || type == ResourceSourceType.JELLYFIN) &&
                 (endpoint.startsWith("http://", ignoreCase = true) || endpoint.startsWith("https://", ignoreCase = true))
             ) {
                 runCatching { URI(endpoint) }.getOrNull()?.let { uri ->
@@ -243,9 +253,10 @@ fun EditResourceSourceScreen(
                 }
             }
         } else {
-            protocol = "https"
+            protocol = if (type == ResourceSourceType.OPENLIST) "http" else "https"
             port = when (type) {
                 ResourceSourceType.SMB -> "445"
+                ResourceSourceType.OPENLIST -> "5244"
                 ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> "8096"
                 ResourceSourceType.WEBDAV -> ""
                 else -> ""
@@ -387,8 +398,9 @@ fun EditResourceSourceScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            // WebDAV / Emby / Jellyfin 协议切换
+            // WebDAV / OpenList / Emby / Jellyfin 协议切换
             if (type == ResourceSourceType.WEBDAV ||
+                type == ResourceSourceType.OPENLIST ||
                 type == ResourceSourceType.EMBY ||
                 type == ResourceSourceType.JELLYFIN
             ) {
@@ -407,6 +419,7 @@ fun EditResourceSourceScreen(
                 placeholder = when (type) {
                     ResourceSourceType.SMB -> "例如：客厅 NAS"
                     ResourceSourceType.WEBDAV -> "例如：Alist 网盘"
+                    ResourceSourceType.OPENLIST -> "例如：我的 OpenList"
                     else -> "例如：家庭影院服务器"
                 },
                 prefixIcon = Icons.Rounded.Storage
@@ -437,6 +450,7 @@ fun EditResourceSourceScreen(
                     label = "端口",
                     placeholder = when (type) {
                         ResourceSourceType.SMB -> "445"
+                        ResourceSourceType.OPENLIST -> "5244"
                         ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> "8096"
                         else -> if (protocol == "https") "443" else "80"
                     },
@@ -447,12 +461,20 @@ fun EditResourceSourceScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            if (type == ResourceSourceType.WEBDAV || type == ResourceSourceType.SMB) {
+            if (type == ResourceSourceType.WEBDAV || type == ResourceSourceType.OPENLIST || type == ResourceSourceType.SMB) {
                 SourcesOutlinedField(
                     value = path,
                     onValueChange = { path = it },
-                    label = if (type == ResourceSourceType.SMB) "共享目录（可选）" else "基础路径",
-                    placeholder = if (type == ResourceSourceType.SMB) "例如：Media" else "例如：/dav",
+                    label = when (type) {
+                        ResourceSourceType.SMB -> "共享目录（可选）"
+                        ResourceSourceType.OPENLIST -> "起始路径（可选）"
+                        else -> "基础路径"
+                    },
+                    placeholder = when (type) {
+                        ResourceSourceType.SMB -> "例如：Media"
+                        ResourceSourceType.OPENLIST -> "默认根目录 /"
+                        else -> "例如：/dav"
+                    },
                     prefixIcon = Icons.Rounded.FolderOpen
                 )
                 Spacer(Modifier.height(14.dp))
@@ -465,7 +487,11 @@ fun EditResourceSourceScreen(
                     usernameError = null
                 },
                 label = if (type == ResourceSourceType.EMBY || type == ResourceSourceType.JELLYFIN) "用户名" else "用户名（可选）",
-                placeholder = if (type == ResourceSourceType.SMB) "guest" else "请输入用户名",
+                placeholder = when (type) {
+                    ResourceSourceType.SMB -> "guest"
+                    ResourceSourceType.OPENLIST -> "使用令牌或匿名请留空"
+                    else -> "请输入用户名"
+                },
                 prefixIcon = Icons.Rounded.PersonOutline,
                 errorText = usernameError
             )
@@ -475,8 +501,8 @@ fun EditResourceSourceScreen(
             SourcesOutlinedField(
                 value = password,
                 onValueChange = { password = it },
-                label = "密码",
-                placeholder = "请输入密码（将本地加密存储）",
+                label = if (type == ResourceSourceType.OPENLIST) "密码 / 令牌" else "密码",
+                placeholder = if (type == ResourceSourceType.OPENLIST) "密码或个人令牌（匿名留空）" else "请输入密码（将本地加密存储）",
                 prefixIcon = Icons.Rounded.Lock,
                 obscureText = !passwordVisible,
                 imeAction = ImeAction.Done,

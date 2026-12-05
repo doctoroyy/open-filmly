@@ -176,6 +176,8 @@ enum LibraryConsolidation {
             return "smb|\((string(source["host"]) ?? "").lowercased())|\((string(source["share"]) ?? "").lowercased())"
         case "webdav":
             return "webdav|\((string(source["base"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        case "openlist":
+            return "openlist|\((string(source["base"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
         case "emby":
             return "emby|\((string(source["base"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
         default:
@@ -299,12 +301,14 @@ public struct NetworkLibraryImportResult: Equatable, Sendable {
 public enum LibraryImportError: Error, LocalizedError, Sendable {
     case smbNotConnected
     case webDavNotConnected
+    case openListNotConnected
     case embyNotConnected
 
     public var errorDescription: String? {
         switch self {
         case .smbNotConnected: return "SMB 连接尚未建立"
         case .webDavNotConnected: return "WebDAV 连接尚未建立"
+        case .openListNotConnected: return "OpenList 连接尚未建立"
         case .embyNotConnected: return "Emby 未连接"
         }
     }
@@ -443,6 +447,66 @@ public final class WebDavLibraryImportService: Sendable {
                 }
                 if !MediaLibraryEntryFactory.isImportableVideo(entry.path) { continue }
                 let libraryEntry = MediaLibraryEntryFactory.fromWebDavFile(
+                    baseUrl: baseUrl,
+                    relativePath: entry.path
+                )
+                try await accumulator.record(
+                    libraryEntry,
+                    mediaRepository: mediaRepository,
+                    episodeRepository: episodeRepository
+                )
+            }
+            stack.append(contentsOf: subfolders.reversed())
+        }
+
+        try await accumulator.consolidate(mediaRepository: mediaRepository, episodeRepository: episodeRepository)
+        return NetworkLibraryImportResult(
+            scannedFiles: accumulator.scannedFiles,
+            importedItems: accumulator.importedItems,
+            movieCount: accumulator.movieCount,
+            tvCount: accumulator.tvCount,
+            episodeCount: accumulator.episodeCount,
+            rootPath: rootPath,
+            mediaIds: accumulator.mediaIds
+        )
+    }
+}
+
+// MARK: - OpenList 目录导入
+
+/// 递归把 OpenList 目录下的视频文件导入媒体库。
+public final class OpenListLibraryImportService: Sendable {
+    private let openList: OpenListService
+    private let mediaRepository: MediaRepository
+    private let episodeRepository: EpisodeRepository?
+
+    public init(openList: OpenListService, mediaRepository: MediaRepository, episodeRepository: EpisodeRepository? = nil) {
+        self.openList = openList
+        self.mediaRepository = mediaRepository
+        self.episodeRepository = episodeRepository
+    }
+
+    /// [rootPath] 是相对 OpenList 根地址的目录路径（`/` 或 `/Movies/`）。
+    public func importFolder(_ rootPath: String) async throws -> NetworkLibraryImportResult {
+        let baseUrl = openList.config.normalizedBaseUrl
+        guard !baseUrl.isEmpty else {
+            throw LibraryImportError.openListNotConnected
+        }
+
+        var accumulator = ImportAccumulator()
+        var visited = Set<String>()
+        var stack: [String] = [OpenListService.normalizeDirPath(rootPath)]
+        while let dirPath = stack.popLast() {
+            if !visited.insert(dirPath).inserted { continue }
+            let entries = try await openList.listDir(dirPath)
+            var subfolders: [String] = []
+            for entry in entries {
+                if entry.isDirectory {
+                    subfolders.append(OpenListService.normalizeDirPath(entry.path))
+                    continue
+                }
+                if !MediaLibraryEntryFactory.isImportableVideo(entry.path) { continue }
+                let libraryEntry = MediaLibraryEntryFactory.fromOpenListFile(
                     baseUrl: baseUrl,
                     relativePath: entry.path
                 )

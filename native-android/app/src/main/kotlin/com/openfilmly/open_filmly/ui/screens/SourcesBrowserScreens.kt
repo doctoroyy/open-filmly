@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openfilmly.core.media.MediaLibraryEntryFactory
 import com.openfilmly.core.models.ResourceSourceType
+import com.openfilmly.core.network.OpenListEntry
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.SmbFileEntry
 import com.openfilmly.core.network.SmbService
 import com.openfilmly.core.network.WebDavEntry
@@ -61,17 +64,21 @@ import com.openfilmly.core.network.WebDavService
 import com.openfilmly.open_filmly.state.AppState
 import com.openfilmly.open_filmly.state.AppUiSnapshot
 import com.openfilmly.open_filmly.state.SourcesEmbyBrowserModel
+import com.openfilmly.open_filmly.state.SourcesOpenListBrowserModel
 import com.openfilmly.open_filmly.state.SourcesSmbBrowserModel
 import com.openfilmly.open_filmly.state.SourcesWebDavBrowserModel
 import com.openfilmly.open_filmly.state.resolvedEmbyUrl
+import com.openfilmly.open_filmly.state.resolvedOpenListUrl
 import com.openfilmly.open_filmly.state.resolvedWebDavUrl
 import com.openfilmly.open_filmly.state.sourcesDescribeError
 import com.openfilmly.open_filmly.state.sourcesEnrichMetadata
 import com.openfilmly.open_filmly.state.sourcesGoBack
 import com.openfilmly.open_filmly.state.sourcesIdsWithoutPoster
 import com.openfilmly.open_filmly.state.sourcesImportEmbyLibrary
+import com.openfilmly.open_filmly.state.sourcesImportOpenListFolder
 import com.openfilmly.open_filmly.state.sourcesImportSmbFolder
 import com.openfilmly.open_filmly.state.sourcesImportWebDavFolder
+import com.openfilmly.open_filmly.state.sourcesPlayOpenListFile
 import com.openfilmly.open_filmly.state.sourcesPlaySmbFile
 import com.openfilmly.open_filmly.state.sourcesPlayWebDavFile
 import com.openfilmly.open_filmly.state.sourcesResolve
@@ -888,6 +895,374 @@ fun WebDavBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
                                                     }
                                                     isVideo -> {
                                                         state.sourcesPlayWebDavFile(model.toWebDavConfig(), entry.path)
+                                                    }
+                                                    else -> Unit
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (model.selectedPaths.isNotEmpty() || model.importing) {
+                    Spacer(Modifier.height(8.dp))
+                    SourcesSelectionImportPanel(
+                        selectedCount = model.selectedPaths.size,
+                        importing = model.importing,
+                        progressText = model.importProgress,
+                        onImport = { runImport(model.selectedPaths.toList()) },
+                        onClear = { model.selectedPaths = emptySet() },
+                        modifier = Modifier.padding(bottom = if (isMobile) 92.dp else 20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * OpenList（兼容 AList v3）浏览与导入页面。
+ * 供 `ShellDestinations` 接线调用：签名 `(sourceId, state, ui)`。
+ */
+@Composable
+fun OpenListBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
+    val c = FilmlyTheme.colors
+    val isMobile = FilmlyTheme.isMobileLayout
+    val horizontalPadding = FilmlyMetrics.pageHorizontalPadding(isMobile)
+    val bottomClearance = FilmlyMetrics.bottomScrollClearance(isMobile)
+    val coroutineScope = rememberCoroutineScope()
+
+    val model = remember(sourceId) { SourcesOpenListBrowserModel() }
+    val resolvedSource = remember(sourceId, ui.config.resourceSources) {
+        state.sourcesResolve(ResourceSourceType.OPENLIST, sourceId)
+    }
+
+    suspend fun loadDirectory(dirPath: String) {
+        model.loading = true
+        model.errorMessage = null
+        try {
+            val cfg = model.toOpenListConfig()
+            val normDir = OpenListService.normalizeDirPath(dirPath)
+            val list = withContext(Dispatchers.IO) {
+                OpenListService(state.appHttp).listDir(cfg, normDir)
+            }.sortedWith(
+                compareByDescending<OpenListEntry> { it.isDirectory }.thenBy { it.name.lowercase() }
+            )
+            model.currentPath = normDir
+            model.entries = list
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            model.errorMessage = sourcesDescribeError(e)
+        } finally {
+            model.loading = false
+        }
+    }
+
+    suspend fun connectAndLoad(initialPath: String = "/") {
+        val cfg = model.toOpenListConfig()
+        if (cfg.normalizedBaseUrl.isEmpty()) {
+            model.errorMessage = "请输入有效的 OpenList 地址"
+            return
+        }
+        model.connecting = true
+        model.errorMessage = null
+        try {
+            withContext(Dispatchers.IO) { OpenListService(state.appHttp).testConnectionOrThrow(cfg) }
+            model.connected = true
+            val startDir = OpenListService.normalizeDirPath(initialPath)
+            model.pathHistory = if (startDir == "/") listOf("/") else listOf("/", startDir)
+            model.selectedPaths = emptySet()
+            loadDirectory(startDir)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            model.connected = false
+            model.errorMessage = sourcesDescribeError(e)
+        } finally {
+            model.connecting = false
+        }
+    }
+
+    fun navigateUp() {
+        if (model.pathHistory.size <= 1) return
+        val nextHistory = model.pathHistory.dropLast(1)
+        model.pathHistory = nextHistory
+        model.selectedPaths = emptySet()
+        coroutineScope.launch { loadDirectory(nextHistory.last()) }
+    }
+
+    fun runImport(paths: List<String>) {
+        if (model.importing || paths.isEmpty()) return
+        model.importing = true
+        model.importProgress = "正在准备导入…"
+        coroutineScope.launch {
+            try {
+                val cfg = model.toOpenListConfig()
+                val res = state.sourcesImportOpenListFolder(cfg, paths, sourceId) { progress ->
+                    model.importProgress = progress
+                }
+                if (state.ui.value.config.tmdbApiKey.isNotBlank() && res.importedMediaIds.isNotEmpty()) {
+                    model.importProgress = "正在同步 TMDB 元数据…"
+                    state.sourcesEnrichMetadata(res.importedMediaIds)
+                }
+                model.selectedPaths = emptySet()
+                state.sourcesShowToast(
+                    "导入完成：${res.importedMovies} 部电影，${res.importedEpisodes} 集剧集"
+                )
+            } catch (e: Throwable) {
+                state.sourcesShowToast("导入失败：${sourcesDescribeError(e)}")
+            } finally {
+                model.importing = false
+                model.importProgress = ""
+            }
+        }
+    }
+
+    LaunchedEffect(sourceId, resolvedSource) {
+        if (resolvedSource != null && model.baseUrl.isBlank()) {
+            model.baseUrl = resolvedSource.resolvedOpenListUrl()
+            model.username = resolvedSource.username
+            model.password = resolvedSource.password
+            if (model.baseUrl.isNotBlank() && !model.connected && !model.connecting) {
+                connectAndLoad(resolvedSource.path.ifBlank { "/" })
+            }
+        }
+    }
+
+    BackHandler(enabled = model.connected && model.pathHistory.size > 1) {
+        navigateUp()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .statusBarsPadding()
+                .padding(horizontal = horizontalPadding)
+        ) {
+            Spacer(Modifier.height(if (isMobile) 10.dp else 18.dp))
+
+            FilmlyPageHeader(
+                title = resolvedSource?.name?.ifBlank { "OpenList 浏览" } ?: "OpenList 浏览",
+                subtitle = if (model.connected) "当前目录：${model.currentPath}" else "连接 OpenList（兼容 AList v3）多网盘聚合目录",
+                onBack = { state.sourcesGoBack() },
+                trailing = if (model.connected) {
+                    {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilmlyCircleButton(
+                                icon = Icons.Rounded.Refresh,
+                                contentDescription = "刷新目录",
+                                onClick = { coroutineScope.launch { loadDirectory(model.currentPath) } }
+                            )
+                            FilmlyCircleButton(
+                                icon = Icons.Rounded.LinkOff,
+                                contentDescription = "断开连接",
+                                onClick = {
+                                    model.connected = false
+                                    model.entries = emptyList()
+                                    model.selectedPaths = emptySet()
+                                }
+                            )
+                        }
+                    }
+                } else null
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            if (!model.connected) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .filmlyBouncingOverscroll()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    FilmlyCard(padding = PaddingValues(16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SourcesInsetField(
+                                value = model.baseUrl,
+                                onValueChange = { model.baseUrl = it },
+                                label = "OpenList 服务器地址",
+                                placeholder = "https://openlist.example.com:5244",
+                                keyboardType = KeyboardType.Uri
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SourcesInsetField(
+                                    value = model.username,
+                                    onValueChange = { model.username = it },
+                                    label = "用户名（可选）",
+                                    placeholder = "令牌或匿名留空",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SourcesInsetField(
+                                    value = model.password,
+                                    onValueChange = { model.password = it },
+                                    label = "密码 / 令牌",
+                                    placeholder = "匿名可留空",
+                                    obscureText = true,
+                                    imeAction = ImeAction.Done,
+                                    onImeAction = { coroutineScope.launch { connectAndLoad() } },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (!model.errorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = model.errorMessage!!,
+                                    color = c.danger,
+                                    style = filmlyTextStyle(12.5, lineHeight = 1.4)
+                                )
+                            }
+                            FilmlyButton(
+                                text = "连接 OpenList",
+                                icon = Icons.Rounded.Storage,
+                                variant = FilmlyButtonVariant.ACCENT,
+                                loading = model.connecting,
+                                expanded = true,
+                                onClick = { coroutineScope.launch { connectAndLoad() } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(bottomClearance))
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (model.pathHistory.size > 1) {
+                        FilmlyButton(
+                            text = "上级目录",
+                            icon = Icons.Rounded.ArrowUpward,
+                            variant = FilmlyButtonVariant.SECONDARY,
+                            height = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            onClick = ::navigateUp
+                        )
+                    }
+                    FilmlyButton(
+                        text = "导入此文件夹",
+                        icon = Icons.Rounded.CreateNewFolder,
+                        variant = FilmlyButtonVariant.PRIMARY,
+                        height = 36.dp,
+                        enabled = !model.importing,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        onClick = { runImport(listOf(model.currentPath)) }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    val selectablePaths = remember(model.entries) {
+                        model.entries.mapNotNull { entry ->
+                            val isVideo = !entry.isDirectory && MediaLibraryEntryFactory.isVideoPath(entry.name)
+                            if (entry.isDirectory || isVideo) entry.path else null
+                        }
+                    }
+                    if (selectablePaths.isNotEmpty()) {
+                        val allSelected = selectablePaths.all { it in model.selectedPaths }
+                        FilmlyButton(
+                            text = if (allSelected) "取消全选" else "全选",
+                            icon = Icons.Rounded.SelectAll,
+                            variant = FilmlyButtonVariant.GHOST,
+                            height = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            onClick = {
+                                model.selectedPaths = if (allSelected) emptySet() else selectablePaths.toSet()
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                when {
+                    model.loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FilmlyLoadingIndicator(radius = 16.dp)
+                        }
+                    }
+
+                    !model.errorMessage.isNullOrBlank() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FilmlyErrorState(
+                                message = model.errorMessage!!,
+                                onRetry = { coroutineScope.launch { loadDirectory(model.currentPath) } }
+                            )
+                        }
+                    }
+
+                    model.entries.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FilmlyEmptyState(
+                                icon = Icons.Rounded.Folder,
+                                title = "文件夹为空",
+                                message = "当前目录下没有子文件夹或视频文件"
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .filmlyBouncingOverscroll(),
+                            contentPadding = PaddingValues(bottom = bottomClearance)
+                        ) {
+                            item {
+                                FilmlySection {
+                                    model.entries.forEachIndexed { idx, entry ->
+                                        if (idx > 0) FilmlySectionDivider()
+                                        val isVideo = !entry.isDirectory && MediaLibraryEntryFactory.isVideoPath(entry.name)
+                                        val isSelected = entry.path in model.selectedPaths
+
+                                        BrowserFileRow(
+                                            name = entry.name,
+                                            isDirectory = entry.isDirectory,
+                                            isVideo = isVideo,
+                                            sizeBytes = entry.sizeBytes,
+                                            selectable = entry.isDirectory || isVideo,
+                                            selected = isSelected,
+                                            onToggleSelect = {
+                                                model.selectedPaths = if (isSelected) {
+                                                    model.selectedPaths - entry.path
+                                                } else {
+                                                    model.selectedPaths + entry.path
+                                                }
+                                            },
+                                            onOpen = {
+                                                when {
+                                                    entry.isDirectory -> {
+                                                        val target = OpenListService.normalizeDirPath(entry.path)
+                                                        model.pathHistory = model.pathHistory + target
+                                                        model.selectedPaths = emptySet()
+                                                        coroutineScope.launch { loadDirectory(target) }
+                                                    }
+                                                    isVideo -> {
+                                                        state.sourcesPlayOpenListFile(model.toOpenListConfig(), entry.path)
                                                     }
                                                     else -> Unit
                                                 }

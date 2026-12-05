@@ -52,7 +52,7 @@ public extension AppState {
     func sourcesReturnToRoot() {
         func isSourcesFlow(_ destination: AppDestination) -> Bool {
             switch destination {
-            case .addResourceSource, .editResourceSource, .smbBrowser, .webDavBrowser, .embyBrowser, .localFolders:
+            case .addResourceSource, .editResourceSource, .smbBrowser, .webDavBrowser, .openListBrowser, .embyBrowser, .localFolders:
                 return true
             default:
                 return false
@@ -142,6 +142,16 @@ public extension AppState {
         ).importFolder(path)
     }
 
+    /// 把一个 OpenList 目录递归导入媒体库。
+    func sourcesImportOpenListFolder(_ path: String, service: OpenListService) async throws -> NetworkLibraryImportResult {
+        guard let mediaRepo else { throw LibraryImportError.openListNotConnected }
+        return try await OpenListLibraryImportService(
+            openList: service,
+            mediaRepository: mediaRepo,
+            episodeRepository: episodeRepo
+        ).importFolder(path)
+    }
+
     /// 导入 Emby / Jellyfin 媒体库的全部电影与剧集。
     func sourcesImportEmbyLibrary(session: EmbySession, baseUrl: String) async throws -> EmbyImportResult {
         guard let mediaRepo else { throw LibraryImportError.embyNotConnected }
@@ -193,6 +203,24 @@ public extension AppState {
             "source": ["kind": "webdav", "base": baseUrl, "path": entry.path],
         ]
         let id = MediaLibraryEntryFactory.webDavId(baseUrl: baseUrl, relativePath: entry.path)
+        openPlayer(
+            media: Media(
+                id: id,
+                title: entry.name,
+                type: .movie,
+                path: id,
+                fullPath: entry.path,
+                detailsJson: Self.sourcesEncodeJson(details)
+            )
+        )
+    }
+
+    /// 在 OpenList 浏览器里点击视频文件：构造临时条目交由播放解析器实时换取带 sign 的直链与请求头。
+    func sourcesPlayOpenListFile(_ entry: OpenListEntry, baseUrl: String) {
+        let details: [String: Any] = [
+            "source": ["kind": "openlist", "base": baseUrl, "path": entry.path],
+        ]
+        let id = MediaLibraryEntryFactory.openListId(baseUrl: baseUrl, relativePath: entry.path)
         openPlayer(
             media: Media(
                 id: id,
@@ -392,7 +420,7 @@ public extension AppState {
             return false
         }
         let path = media.path.lowercased()
-        for prefix in ["smb://", "webdav", "emby", "http://", "https://", "tv:smb:", "tv:webdav:"]
+        for prefix in ["smb://", "webdav", "openlist", "emby", "http://", "https://", "tv:smb:", "tv:webdav:", "tv:openlist:"]
         where path.hasPrefix(prefix) {
             return false
         }

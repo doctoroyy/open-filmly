@@ -56,6 +56,7 @@ extension AppState {
         case .shelfGrid(let shelf): return shellPath(forShelf: shelf)
         case .smbBrowser: return "/smb"
         case .webDavBrowser: return "/webdav"
+        case .openListBrowser: return "/openlist"
         case .embyBrowser: return "/emby"
         case .localFolders: return "/sources/local"
         default:
@@ -140,7 +141,7 @@ struct ShellSidebarView: View {
         let favoritesSelected = location.hasPrefix("/favorites")
         // Flutter 仅判断 `/sources`，导致浏览 SMB / WebDAV / Emby 目录时误点亮「首页」；
         // 这里按移动端 `_mobileTabIndex` 的归属规则把三类浏览页一并归入「来源」。
-        let sourcesSelected = ["/sources", "/smb", "/webdav", "/emby"].contains { location.hasPrefix($0) }
+        let sourcesSelected = ["/sources", "/smb", "/webdav", "/openlist", "/emby"].contains { location.hasPrefix($0) }
         let agentSelected = location.hasPrefix("/agent")
         let selectedIndex = appState.shellSidebarSelectedIndex(paths: Self.navItems.map(\.path))
         let navHighlightAllowed = !settingsSelected && !favoritesSelected && !sourcesSelected && !agentSelected

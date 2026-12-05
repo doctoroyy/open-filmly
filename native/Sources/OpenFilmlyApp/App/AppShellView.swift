@@ -421,6 +421,8 @@ public struct AppShellView: View {
             SmbBrowserView(source: source)
         case .webDavBrowser(let source):
             WebDavBrowserView(source: source)
+        case .openListBrowser(let source):
+            OpenListBrowserView(source: source)
         case .embyBrowser(let source):
             EmbyBrowserView(source: source)
         case .localFolders:

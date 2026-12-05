@@ -9,6 +9,8 @@ import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.core.network.EmbySession
 import com.openfilmly.core.network.HttpTransport
 import com.openfilmly.core.network.LocalHttpRangeProxyServer
+import com.openfilmly.core.network.OpenListConfig
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.PlaybackEmby
 import com.openfilmly.core.network.PlaybackWebDav
 import com.openfilmly.core.network.PlaybackWebDavClient
@@ -36,6 +38,11 @@ data class SmbMediaSource(
 )
 
 data class WebDavMediaSource(
+    val baseUrl: String,
+    val path: String
+)
+
+data class OpenListMediaSource(
     val baseUrl: String,
     val path: String
 )
@@ -103,6 +110,14 @@ object MediaSourceMetadata {
         return if (base.isNotEmpty() && path.isNotEmpty()) WebDavMediaSource(base, path) else null
     }
 
+    fun openListSourceFor(media: Media): OpenListMediaSource? {
+        val src = sourceObject(media) ?: return null
+        if (src.text("kind").lowercase(Locale.ROOT) != "openlist") return null
+        val base = src.text("base")
+        val path = src.text("path")
+        return if (base.isNotEmpty() && path.isNotEmpty()) OpenListMediaSource(base, path) else null
+    }
+
     fun embySourceFor(media: Media): EmbyMediaSource? {
         val src = sourceObject(media) ?: return null
         val kind = src.text("kind").lowercase(Locale.ROOT)
@@ -154,6 +169,29 @@ object MediaSourceMetadata {
                         put("kind", "webdav")
                         put("base", dav.baseUrl)
                         put("path", davPath)
+                    }
+                )
+            }.toString()
+            return Media(
+                id = episode.id,
+                title = title,
+                type = MediaType.UNKNOWN,
+                path = episode.path,
+                fullPath = episode.fullPath,
+                posterPath = show.posterPath,
+                detailsJson = details
+            )
+        }
+
+        openListSourceFor(show)?.let { ol ->
+            val olPath = episode.fullPath?.takeIf { it.isNotEmpty() } ?: episode.path
+            val details = buildJsonObject {
+                put(
+                    "source",
+                    buildJsonObject {
+                        put("kind", "openlist")
+                        put("base", ol.baseUrl)
+                        put("path", olPath)
                     }
                 )
             }.toString()
@@ -222,6 +260,10 @@ sealed class PlaybackResolverException(message: String, cause: Throwable? = null
     class NoPlayableSource : PlaybackResolverException("当前媒体条目没有可用的播放路径")
     class SmbFileNotFound(val path: String) :
         PlaybackResolverException("在 SMB 共享上找不到该文件，可能已被移动或删除：$path")
+    class OpenListNotConfigured(detail: String? = null) : PlaybackResolverException(
+        if (detail.isNullOrEmpty()) "OpenList 源未配置或连接失败，请先在资源库中添加 OpenList 服务器"
+        else "OpenList 源连接失败：$detail"
+    )
     class EmbyNotConnected(detail: String? = null) : PlaybackResolverException(
         if (detail.isNullOrEmpty()) "Emby 源未连接，请先在片源设置中登录 Emby / Jellyfin"
         else "Emby 源连接失败：$detail"
@@ -244,6 +286,8 @@ class PlaybackSourceResolver(
     private val webDavConfigProvider: (() -> PlaybackWebDavConfig?)? = null,
     private val webDavClientFactory: ((PlaybackWebDavConfig) -> PlaybackWebDavClient)? = null,
     private val embySessionProvider: (suspend () -> EmbySession?)? = null,
+    private val openListConfigForBase: ((String) -> OpenListConfig?)? = null,
+    private val openListService: OpenListService? = null,
     private val localFileExists: (String) -> Boolean = { File(it).exists() }
 ) {
     companion object {
@@ -264,7 +308,9 @@ class PlaybackSourceResolver(
             smbConfigForHost = { host -> PlayerSourceCredentials.smbConfig(config(), host) },
             webDavConfigProvider = { PlayerSourceCredentials.webDavConfig(config()) },
             webDavClientFactory = { PlaybackWebDavClient(http, it) },
-            embySessionProvider = embySessionProvider
+            embySessionProvider = embySessionProvider,
+            openListConfigForBase = { base -> PlayerSourceCredentials.openListConfig(config(), base) },
+            openListService = OpenListService(http)
         )
     }
 
@@ -278,7 +324,7 @@ class PlaybackSourceResolver(
         config: AppConfig,
         startPositionMs: Long
     ): PlaybackSourceDescriptor {
-        val delegate = if (smbConfigProvider == null && smbConfigForHost == null && webDavConfigProvider == null) {
+        val delegate = if (smbConfigProvider == null && smbConfigForHost == null && webDavConfigProvider == null && openListConfigForBase == null) {
             PlaybackSourceResolver(
                 smbService = smbService,
                 proxyServer = proxyServer,
@@ -287,6 +333,8 @@ class PlaybackSourceResolver(
                 webDavConfigProvider = { PlayerSourceCredentials.webDavConfig(config) },
                 webDavClientFactory = webDavClientFactory,
                 embySessionProvider = embySessionProvider,
+                openListConfigForBase = { base -> PlayerSourceCredentials.openListConfig(config, base) },
+                openListService = openListService ?: OpenListService(),
                 localFileExists = localFileExists
             )
         } else {
@@ -318,6 +366,11 @@ class PlaybackSourceResolver(
                 subtitles = subtitles,
                 sourceKind = ResourceSourceType.WEBDAV
             )
+        }
+
+        // 2.5 OpenList：起播时实时请求 /api/fs/get 换取带 sign 的直链、网盘自定义 Header 与同目录外挂字幕。
+        MediaSourceMetadata.openListSourceFor(effective)?.let { olSource ->
+            return resolveOpenListStream(olSource)
         }
 
         // 3. Emby / Jellyfin。
@@ -523,6 +576,45 @@ class PlaybackSourceResolver(
         }
     }
 
+    // ───────────────────────────── OpenList ─────────────────────────────
+
+    private suspend fun resolveOpenListStream(source: OpenListMediaSource): PlaybackSource {
+        val cfg = openListConfigForBase?.invoke(source.baseUrl) ?: OpenListConfig(baseUrl = source.baseUrl)
+        if (cfg.normalizedBaseUrl.isEmpty()) throw PlaybackResolverException.OpenListNotConfigured()
+        val service = openListService ?: OpenListService()
+        val info = try {
+            service.getFileInfo(cfg, source.path)
+        } catch (e: Exception) {
+            throw PlaybackResolverException.OpenListNotConfigured(e.message ?: e.javaClass.simpleName)
+        }
+        val subtitles = findOpenListSubtitles(cfg, source.path, service)
+        return PlaybackSource(
+            uri = info.rawUrl,
+            httpHeaders = info.headers,
+            subtitles = subtitles,
+            sourceKind = ResourceSourceType.OPENLIST
+        )
+    }
+
+    private suspend fun findOpenListSubtitles(
+        config: OpenListConfig,
+        mediaPath: String,
+        service: OpenListService
+    ): List<PlaybackSubtitleSource> {
+        val normalized = OpenListService.normalizeFilePath(mediaPath)
+        val parentDir = ExternalSubtitleFinder.posixDirname(normalized)
+        val entries = runCatching { service.listDir(config, parentDir) }.getOrNull() ?: return emptyList()
+        val matched = ExternalSubtitleFinder.findAmongSiblings(
+            normalized,
+            entries.filter { !it.isDirectory }.map { it.path }
+        )
+        return matched.mapNotNull { sub ->
+            val info = runCatching { service.getFileInfo(config, sub.path) }.getOrNull() ?: return@mapNotNull null
+            if (info.rawUrl.isEmpty()) return@mapNotNull null
+            PlaybackSubtitleSource(uri = info.rawUrl, title = sub.label, language = sub.languageHint)
+        }
+    }
+
     // ───────────────────────────── Emby ─────────────────────────────
 
     private suspend fun resolveEmbyStream(itemId: String): PlaybackSource {
@@ -632,5 +724,25 @@ object PlayerSourceCredentials {
             "${source.protocolScheme.ifBlank { "http" }}://$raw:$port"
         }
         return com.openfilmly.core.network.PlaybackEmbyConfig(url, source.username, source.password)
+    }
+
+    /** 按根地址查找已保存的 OpenList 凭据：优先匹配主机/根地址相同的启用来源，其次回退单字段配置或首个启用来源。 */
+    fun openListConfig(config: AppConfig, targetBaseUrl: String? = null): OpenListConfig? {
+        val wantedNorm = targetBaseUrl?.let { OpenListConfig.normalizeBaseUrl(it).lowercase(Locale.ROOT) }.orEmpty()
+        val sources = config.resourceSources.filter {
+            it.type == ResourceSourceType.OPENLIST && it.enabled && it.endpoint.isNotBlank()
+        }
+        val matched = if (wantedNorm.isNotEmpty()) {
+            sources.firstOrNull {
+                val cand = OpenListConfig.fromResourceSource(it).normalizedBaseUrl.lowercase(Locale.ROOT)
+                cand == wantedNorm || cand.contains(wantedNorm.substringAfter("://").substringBefore('/'))
+            }
+        } else null
+        if (matched != null) return OpenListConfig.fromResourceSource(matched)
+        if (config.openlistUrl.isNotBlank()) {
+            return OpenListConfig(config.openlistUrl, config.openlistUsername, config.openlistPassword)
+        }
+        sources.firstOrNull()?.let { return OpenListConfig.fromResourceSource(it) }
+        return if (wantedNorm.isNotEmpty()) OpenListConfig(baseUrl = targetBaseUrl!!) else null
     }
 }

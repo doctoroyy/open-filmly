@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -101,6 +102,9 @@ fun SourcesScreen(state: AppState, ui: AppUiSnapshot) {
     val webdavSources = remember(enabledSources) {
         enabledSources.filter { it.type == ResourceSourceType.WEBDAV }
     }
+    val openlistSources = remember(enabledSources) {
+        enabledSources.filter { it.type == ResourceSourceType.OPENLIST }
+    }
     val smbSources = remember(enabledSources) {
         enabledSources.filter { it.type == ResourceSourceType.SMB }
     }
@@ -114,6 +118,7 @@ fun SourcesScreen(state: AppState, ui: AppUiSnapshot) {
         when (source.type) {
             ResourceSourceType.SMB -> state.shell.push(AppDestination.SmbBrowser(source.id))
             ResourceSourceType.WEBDAV -> state.shell.push(AppDestination.WebDavBrowser(source.id))
+            ResourceSourceType.OPENLIST -> state.shell.push(AppDestination.OpenListBrowser(source.id))
             ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN ->
                 state.shell.push(AppDestination.EmbyBrowser(source.id))
             ResourceSourceType.LOCAL -> state.shell.push(AppDestination.LocalFolders)
@@ -238,6 +243,31 @@ fun SourcesScreen(state: AppState, ui: AppUiSnapshot) {
                     )
                 } else {
                     webdavSources.forEachIndexed { index, source ->
+                        if (index > 0) FilmlySectionDivider()
+                        SourcesEntryTile(
+                            source = source,
+                            onTap = { openSourceBrowser(source) },
+                            onMore = { actionTarget = source }
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 分组 3.5：OpenList
+            FilmlySection(title = "OpenList") {
+                if (openlistSources.isEmpty()) {
+                    FilmlyListTile(
+                        icon = Icons.Rounded.Storage,
+                        title = "添加 OpenList 聚合源",
+                        subtitle = "挂载阿里云盘、115、夸克等多网盘聚合目录",
+                        onClick = {
+                            state.shell.push(AppDestination.EditResourceSource(ResourceSourceType.OPENLIST))
+                        }
+                    )
+                } else {
+                    openlistSources.forEachIndexed { index, source ->
                         if (index > 0) FilmlySectionDivider()
                         SourcesEntryTile(
                             source = source,

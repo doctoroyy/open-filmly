@@ -30,6 +30,7 @@ import com.openfilmly.open_filmly.ui.screens.LibraryShelfGridScreen
 import com.openfilmly.open_filmly.ui.screens.LocalFoldersScreen
 import com.openfilmly.open_filmly.ui.screens.MeHubScreen
 import com.openfilmly.open_filmly.ui.screens.MediaDetailScreen
+import com.openfilmly.open_filmly.ui.screens.OpenListBrowserScreen
 import com.openfilmly.open_filmly.ui.screens.PlayerScreen
 import com.openfilmly.open_filmly.ui.screens.SearchAndAskScreen
 import com.openfilmly.open_filmly.ui.screens.SmbBrowserScreen
@@ -94,6 +95,7 @@ internal fun ShellDestinationContent(destination: AppDestination, state: AppStat
         is AppDestination.ShelfGrid -> LibraryShelfGridScreen(shelf = destination.shelf, state = state)
         is AppDestination.SmbBrowser -> SmbBrowserScreen(sourceId = destination.sourceId, state = state, ui = ui)
         is AppDestination.WebDavBrowser -> WebDavBrowserScreen(sourceId = destination.sourceId, state = state, ui = ui)
+        is AppDestination.OpenListBrowser -> OpenListBrowserScreen(sourceId = destination.sourceId, state = state, ui = ui)
         is AppDestination.EmbyBrowser -> EmbyBrowserScreen(sourceId = destination.sourceId, state = state, ui = ui)
         AppDestination.LocalFolders -> LocalFoldersScreen(state = state, ui = ui)
         AppDestination.AddResourceSource -> AddResourceSourceScreen(state = state, ui = ui)

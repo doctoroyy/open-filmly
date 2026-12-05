@@ -751,6 +751,106 @@ object MediaLibraryEntryFactory {
         return JsonObject(mapOf("source" to sourceObj)).toString()
     }
 
+    fun openListId(baseUrl: String, relativePath: String): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanRel = PosixPath.normalize(relativePath).trimStart('/')
+        return "openlist|$cleanBase|$cleanRel"
+    }
+
+    /**
+     * 从 OpenList 文件路径构建媒体库条目。
+     */
+    fun fromOpenListFile(
+        baseUrl: String,
+        filePath: String,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): LibraryEntry {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val relPath = PosixPath.normalize(filePath).trimStart('/')
+        val fileName = PosixPath.basename(relPath)
+        val stem = PosixPath.basenameWithoutExtension(relPath)
+        val parentDir = PosixPath.dirname(relPath)
+        val parentName = PosixPath.basename(parentDir)
+        val folderSeason = parseSeasonFolderName(parentName)
+        val showDir = if (folderSeason != null) PosixPath.dirname(parentDir) else parentDir
+        val showFolderName = PosixPath.basename(showDir)
+
+        val isParentTvContainer = folderSeason != null ||
+            (!isDumpOrInboxFolderName(parentName) && parseEpisodeFromName(stem, allowBareNumber = true) != null)
+        val parsedEpisode = parseEpisodeFromName(stem, allowBareNumber = folderSeason != null || isParentTvContainer)
+        val effectiveEpisode = parsedEpisode?.let {
+            if (folderSeason != null && it.season == 1 && folderSeason != 1 &&
+                !Regex("""S0*\d|第\s*\d+\s*季|\dx\d""", RegexOption.IGNORE_CASE).containsMatchIn(stem)
+            ) {
+                it.copy(season = folderSeason)
+            } else {
+                it
+            }
+        }
+
+        val nowIso = FilmlyDateCoding.stringFromEpochMs(nowEpochMs)
+        val scopeKey = base64UrlNoPad(cleanBase.lowercase())
+
+        if (effectiveEpisode != null) {
+            val rawShowTitle = inferShowTitle(stem, showFolderName)
+            val showTitle = cleanTitle(rawShowTitle).ifEmpty { stem }
+            val year = extractYear(showFolderName).ifEmpty { extractYear(stem) }
+            val showId = "tv:openlist:$scopeKey:${tvSlug(showTitle)}"
+            val resolvedShowDir = showDir.ifEmpty { parentDir }
+            val showSourcePath = if (resolvedShowDir.isEmpty()) "/" else "/$resolvedShowDir"
+            val showDetails = buildOpenListDetailsJson(cleanBase, showSourcePath)
+            val show = Media(
+                id = showId,
+                title = showTitle,
+                year = year,
+                type = MediaType.TV,
+                path = showId,
+                fullPath = resolvedShowDir,
+                detailsJson = showDetails,
+                dateAdded = nowIso,
+                lastUpdated = nowIso
+            )
+            val epId = openListId(cleanBase, relPath)
+            val episode = Episode(
+                id = epId,
+                showId = showId,
+                seasonNumber = effectiveEpisode.season,
+                episodeNumber = effectiveEpisode.episode,
+                title = "第 ${effectiveEpisode.episode} 集",
+                path = epId,
+                fullPath = relPath,
+                dateAdded = nowIso
+            )
+            return LibraryEntry(media = show, episodes = listOf(episode))
+        }
+
+        val movieTitle = cleanTitle(stem).ifEmpty { fileName }
+        val year = extractYear(stem).ifEmpty { extractYear(parentName) }
+        val movieId = openListId(cleanBase, relPath)
+        val movieDetails = buildOpenListDetailsJson(cleanBase, "/$relPath")
+        val movie = Media(
+            id = movieId,
+            title = movieTitle,
+            year = year,
+            type = MediaType.MOVIE,
+            path = movieId,
+            fullPath = relPath,
+            detailsJson = movieDetails,
+            dateAdded = nowIso,
+            lastUpdated = nowIso
+        )
+        return LibraryEntry(media = movie, episodes = emptyList())
+    }
+
+    private fun buildOpenListDetailsJson(baseUrl: String, sourcePath: String): String {
+        val sourceObj = buildJsonObject {
+            put("kind", "openlist")
+            put("base", baseUrl)
+            put("path", sourcePath)
+        }
+        return JsonObject(mapOf("source" to sourceObj)).toString()
+    }
+
     /**
      * 从 Emby 电影或剧集项目构建媒体实体。
      */

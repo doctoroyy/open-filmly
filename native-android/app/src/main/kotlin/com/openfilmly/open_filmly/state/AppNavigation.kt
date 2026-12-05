@@ -39,6 +39,9 @@ sealed interface AppDestination {
     /** Flutter `/webdav?sourceId=`。 */
     data class WebDavBrowser(val sourceId: String? = null) : AppDestination
 
+    /** OpenList 目录浏览与导入（`/openlist?sourceId=`）。 */
+    data class OpenListBrowser(val sourceId: String? = null) : AppDestination
+
     /** Flutter `/emby?sourceId=`。 */
     data class EmbyBrowser(val sourceId: String? = null) : AppDestination
 
@@ -68,6 +71,7 @@ sealed interface AppDestination {
             is ShelfGrid -> shelfPath(shelf)
             is SmbBrowser -> "/smb" + sourceQuery(sourceId)
             is WebDavBrowser -> "/webdav" + sourceQuery(sourceId)
+            is OpenListBrowser -> "/openlist" + sourceQuery(sourceId)
             is EmbyBrowser -> "/emby" + sourceQuery(sourceId)
             LocalFolders -> "/sources/local"
             AddResourceSource -> "/sources/add"
@@ -106,6 +110,7 @@ sealed interface AppDestination {
                 "/recent" -> RecentPlayed
                 "/smb" -> SmbBrowser(params["sourceId"])
                 "/webdav" -> WebDavBrowser(params["sourceId"])
+                "/openlist" -> OpenListBrowser(params["sourceId"])
                 "/emby" -> EmbyBrowser(params["sourceId"])
                 "/sources/local" -> LocalFolders
                 "/sources/add" -> AddResourceSource

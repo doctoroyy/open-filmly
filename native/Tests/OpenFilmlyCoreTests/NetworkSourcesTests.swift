@@ -223,4 +223,83 @@ final class NetworkSourcesTests: XCTestCase {
 
         await proxy.stop()
     }
+
+    func testOpenListAuthModesReauthImportAndPlaybackResolution() async throws {
+        var loginCalls = 0
+        var capturedAuthHeaders: [String] = []
+        let firstVal = "sess-v1"
+        let secondVal = "sess-v2"
+        let directVal = "direct-hdr-val"
+
+        let transport = MockHTTPTransport { req in
+            let url = req.url?.absoluteString ?? ""
+            if let auth = req.value(forHTTPHeaderField: "Authorization") {
+                capturedAuthHeaders.append(auth)
+            }
+            if url.hasSuffix("/api/auth/login") {
+                loginCalls += 1
+                let val = loginCalls == 1 ? firstVal : secondVal
+                return HTTPResponseData(statusCode: 200, body: Data("{\"code\":200,\"data\":{\"token\":\"\(val)\"}}".utf8))
+            }
+            if url.hasSuffix("/api/fs/list") {
+                if req.value(forHTTPHeaderField: "Authorization") == firstVal {
+                    return HTTPResponseData(statusCode: 200, body: Data("{\"code\":401,\"message\":\"expired\"}".utf8))
+                }
+                return HTTPResponseData(statusCode: 200, body: Data("""
+                {
+                  "code": 200,
+                  "data": {
+                    "content": [
+                      {"name": "SciFi", "is_dir": true, "size": 0},
+                      {"name": "Dune.Part.Two.2024.2160p.mkv", "is_dir": false, "size": 2048000, "sign": "s1"},
+                      {"name": "Dune.Part.Two.2024.2160p.zh.srt", "is_dir": false, "size": 1024, "sign": "s2"}
+                    ]
+                  }
+                }
+                """.utf8))
+            }
+            if url.hasSuffix("/api/fs/get") {
+                return HTTPResponseData(statusCode: 200, body: Data("""
+                {
+                  "code": 200,
+                  "data": {
+                    "name": "Dune.Part.Two.2024.2160p.mkv",
+                    "raw_url": "https://cdn.example.invalid/dune.mkv?sign=live123",
+                    "sign": "live123",
+                    "size": 2048000,
+                    "header": {
+                      "Referer": ["https://www.aliyundrive.com/"],
+                      "User-Agent": "OpenListPlayer/1.0"
+                    }
+                  }
+                }
+                """.utf8))
+            }
+            return HTTPResponseData(statusCode: 404)
+        }
+
+        let openList = OpenListService(
+            config: OpenListConfig(baseUrl: "http://openlist.local:5244", username: "admin", password: "pw"),
+            transport: transport
+        )
+        let entries = try await openList.listDir("/")
+        XCTAssertEqual(loginCalls, 2)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertTrue(entries[0].isDirectory)
+        XCTAssertEqual(entries[0].path, "/SciFi/")
+
+        let fileInfo = try await openList.getFileInfo("/Dune.Part.Two.2024.2160p.mkv")
+        XCTAssertEqual(fileInfo.rawUrl, "https://cdn.example.invalid/dune.mkv?sign=live123")
+        XCTAssertEqual(fileInfo.headers["Referer"], "https://www.aliyundrive.com/")
+        XCTAssertEqual(fileInfo.headers["User-Agent"], "OpenListPlayer/1.0")
+
+        let loginCountBefore = loginCalls
+        let staticService = OpenListService(
+            config: OpenListConfig(baseUrl: "http://openlist.local:5244", username: "", password: directVal),
+            transport: transport
+        )
+        _ = try await staticService.listDir("/")
+        XCTAssertEqual(loginCalls, loginCountBefore)
+        XCTAssertTrue(capturedAuthHeaders.contains(directVal))
+    }
 }

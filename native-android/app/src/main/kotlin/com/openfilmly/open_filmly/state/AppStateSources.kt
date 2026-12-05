@@ -17,6 +17,7 @@ import com.openfilmly.core.media.LibraryScanResult
 import com.openfilmly.core.media.LibraryScannerService
 import com.openfilmly.core.media.MediaLibraryEntryFactory
 import com.openfilmly.core.media.NetworkLibraryImportResult
+import com.openfilmly.core.media.OpenListLibraryImportService
 import com.openfilmly.core.media.SmbLibraryImportService
 import com.openfilmly.core.media.TmdbMetadataService
 import com.openfilmly.core.media.WebDavLibraryImportService
@@ -29,6 +30,9 @@ import com.openfilmly.core.models.ResourceSource
 import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.core.network.EmbyConfig
 import com.openfilmly.core.network.EmbyService
+import com.openfilmly.core.network.OpenListConfig
+import com.openfilmly.core.network.OpenListEntry
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.SmbConfig
 import com.openfilmly.core.network.SmbFileEntry
 import com.openfilmly.core.network.SmbService
@@ -96,6 +100,21 @@ fun AppState.sourcesResolve(type: ResourceSourceType, sourceId: String?): Resour
             )
         } else null
 
+        ResourceSourceType.OPENLIST -> if (cfg.openlistUrl.isNotBlank()) {
+            val parsed = runCatching { URI(OpenListConfig.normalizeBaseUrl(cfg.openlistUrl)) }.getOrNull()
+            ResourceSource(
+                id = sourceId ?: "legacy-openlist",
+                name = parsed?.host ?: "OpenList",
+                type = ResourceSourceType.OPENLIST,
+                endpoint = cfg.openlistUrl,
+                protocolScheme = parsed?.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: "http",
+                port = parsed?.port?.takeIf { it > 0 }?.toString() ?: "5244",
+                username = cfg.openlistUsername,
+                password = cfg.openlistPassword,
+                path = "/"
+            )
+        } else null
+
         ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> if (cfg.embyUrl.isNotBlank()) {
             val parsed = runCatching { URI(EmbyService.normalizeBaseUrl(cfg.embyUrl)) }.getOrNull()
             ResourceSource(
@@ -145,6 +164,24 @@ fun ResourceSource.resolvedWebDavUrl(): String {
 }
 
 /**
+ * 拼接 OpenList 完整服务器地址（省略协议时默认 http，兼容内网 5244 端口）。
+ */
+fun ResourceSource.resolvedOpenListUrl(): String {
+    val raw = endpoint.trim()
+    if (raw.isEmpty()) return ""
+    if (raw.startsWith("http://", ignoreCase = true) ||
+        raw.startsWith("https://", ignoreCase = true)
+    ) {
+        return OpenListConfig.normalizeBaseUrl(raw)
+    }
+    val scheme = if (protocolScheme.equals("https", ignoreCase = true)) "https" else "http"
+    val cleanPort = port.trim().toIntOrNull()
+    val isDefaultPort = (scheme == "http" && cleanPort == 80) || (scheme == "https" && cleanPort == 443)
+    val portSuffix = if (cleanPort != null && cleanPort > 0 && !isDefaultPort) ":$cleanPort" else ""
+    return "$scheme://${raw.trimEnd('/')}$portSuffix"
+}
+
+/**
  * 拼接 Emby / Jellyfin 完整服务器 URL。
  */
 fun ResourceSource.resolvedEmbyUrl(): String {
@@ -190,6 +227,11 @@ suspend fun AppState.sourcesSave(source: ResourceSource) {
                 webdavUsername = source.username.trim(),
                 webdavPassword = source.password
             )
+            ResourceSourceType.OPENLIST -> next.copy(
+                openlistUrl = source.resolvedOpenListUrl(),
+                openlistUsername = source.username.trim(),
+                openlistPassword = source.password
+            )
             ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> next.copy(
                 embyUrl = source.resolvedEmbyUrl(),
                 embyUsername = source.username.trim(),
@@ -228,6 +270,14 @@ suspend fun AppState.sourcesDelete(sourceId: String) {
                     webdavUrl = fallback?.resolvedWebDavUrl().orEmpty(),
                     webdavUsername = fallback?.username.orEmpty(),
                     webdavPassword = fallback?.password.orEmpty()
+                )
+            }
+            ResourceSourceType.OPENLIST -> if (next.openlistUrl == target.resolvedOpenListUrl()) {
+                val fallback = remaining.firstOrNull { it.type == ResourceSourceType.OPENLIST }
+                next = next.copy(
+                    openlistUrl = fallback?.resolvedOpenListUrl().orEmpty(),
+                    openlistUsername = fallback?.username.orEmpty(),
+                    openlistPassword = fallback?.password.orEmpty()
                 )
             }
             ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> if (next.embyUrl == target.resolvedEmbyUrl()) {
@@ -332,6 +382,14 @@ suspend fun AppState.sourcesTestConnection(source: ResourceSource): Result<Strin
                 )
                 "WebDAV 连接成功"
             }
+            ResourceSourceType.OPENLIST -> {
+                val url = source.resolvedOpenListUrl()
+                require(url.isNotEmpty()) { "OpenList 地址不能为空" }
+                OpenListService(appHttp).testConnectionOrThrow(
+                    OpenListConfig(baseUrl = url, username = source.username.trim(), password = source.password)
+                )
+                "OpenList 连接成功"
+            }
             ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> {
                 val url = source.resolvedEmbyUrl()
                 require(url.isNotEmpty()) { "服务器地址不能为空" }
@@ -378,6 +436,27 @@ suspend fun AppState.sourcesImportWebDavFolder(
 ): NetworkLibraryImportResult {
     val result = withContext(Dispatchers.IO) {
         WebDavLibraryImportService(WebDavService(appHttp), mediaRepository, episodeRepository)
+            .importSelectedPaths(config, selectedPaths, onProgress)
+    }
+    if (!sourceId.isNullOrBlank()) {
+        val current = ui.value.config.resourceSources.firstOrNull { it.id == sourceId }
+        if (current != null) {
+            val mergedPaths = (current.importedPaths + selectedPaths).distinct()
+            sourcesSave(current.copy(importedPaths = mergedPaths))
+        }
+    }
+    refreshState()
+    return result
+}
+
+suspend fun AppState.sourcesImportOpenListFolder(
+    config: OpenListConfig,
+    selectedPaths: List<String>,
+    sourceId: String? = null,
+    onProgress: ((String) -> Unit)? = null
+): NetworkLibraryImportResult {
+    val result = withContext(Dispatchers.IO) {
+        OpenListLibraryImportService(OpenListService(appHttp), mediaRepository, episodeRepository)
             .importSelectedPaths(config, selectedPaths, onProgress)
     }
     if (!sourceId.isNullOrBlank()) {
@@ -450,6 +529,28 @@ fun AppState.sourcesPlayWebDavFile(config: WebDavConfig, filePath: String) {
         type = MediaType.MOVIE,
         path = mediaId,
         fullPath = relPath,
+        detailsJson = details
+    )
+    openPlayer(ephemeral)
+}
+
+/**
+ * 从 OpenList 浏览器直接播放单个视频文件（交由播放解析器实时换取带 sign 的直链与网盘请求头）。
+ */
+fun AppState.sourcesPlayOpenListFile(config: OpenListConfig, filePath: String) {
+    val cleanBase = config.normalizedBaseUrl
+    val normalizedPath = OpenListService.normalizeFilePath(filePath)
+    val title = MediaLibraryEntryFactory.cleanTitle(
+        MediaLibraryEntryFactory.PosixPath.basenameWithoutExtension(normalizedPath)
+    ).ifEmpty { MediaLibraryEntryFactory.PosixPath.basename(normalizedPath) }
+    val mediaId = MediaLibraryEntryFactory.openListId(cleanBase, normalizedPath)
+    val details = """{"source":{"kind":"openlist","base":"${escapeJson(cleanBase)}","path":"${escapeJson(normalizedPath)}"}}"""
+    val ephemeral = Media(
+        id = mediaId,
+        title = title,
+        type = MediaType.MOVIE,
+        path = mediaId,
+        fullPath = normalizedPath,
         detailsJson = details
     )
     openPlayer(ephemeral)
@@ -684,6 +785,31 @@ class SourcesWebDavBrowserModel {
 
     fun toWebDavConfig(): WebDavConfig = WebDavConfig(
         baseUrl = WebDavService.normalizeBaseUrl(baseUrl),
+        username = username.trim(),
+        password = password
+    )
+}
+
+@Stable
+class SourcesOpenListBrowserModel {
+    var baseUrl by mutableStateOf("")
+    var username by mutableStateOf("")
+    var password by mutableStateOf("")
+
+    var connected by mutableStateOf(false)
+    var connecting by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var importing by mutableStateOf(false)
+    var importProgress by mutableStateOf("")
+    var errorMessage by mutableStateOf<String?>(null)
+
+    var currentPath by mutableStateOf("/")
+    var pathHistory by mutableStateOf<List<String>>(listOf("/"))
+    var entries by mutableStateOf<List<OpenListEntry>>(emptyList())
+    var selectedPaths by mutableStateOf<Set<String>>(emptySet())
+
+    fun toOpenListConfig(): OpenListConfig = OpenListConfig(
+        baseUrl = OpenListConfig.normalizeBaseUrl(baseUrl),
         username = username.trim(),
         password = password
     )

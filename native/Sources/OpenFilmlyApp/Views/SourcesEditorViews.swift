@@ -65,6 +65,13 @@ public struct AddResourceSourceView: View {
             destination: .editResourceSource(type: .webdav, sourceId: nil)
         ),
         Option(
+            id: "source_card_openlist",
+            icon: "server.rack",
+            title: "OpenList",
+            subtitle: "挂载阿里云盘、115、夸克等多网盘聚合目录",
+            destination: .editResourceSource(type: .openlist, sourceId: nil)
+        ),
+        Option(
             id: "source_card_smb",
             icon: SourcesIcon.storage,
             title: "SMB",
@@ -191,7 +198,9 @@ public struct ResourceSourceEditorView: View {
     }
 
     private var isWebDav: Bool { type == .webdav }
-    private var isNetwork: Bool { isWebDav || type == .smb }
+    private var isOpenList: Bool { type == .openlist }
+    private var isHttpNetwork: Bool { isWebDav || isOpenList }
+    private var isNetwork: Bool { isHttpNetwork || type == .smb }
     private var isServer: Bool { type == .emby || type == .jellyfin }
     private var isEditing: Bool { sourceId != nil }
 
@@ -256,36 +265,36 @@ public struct ResourceSourceEditorView: View {
                     kind: .plain,
                     identifier: "resource_source_name_input"
                 )
-                if isWebDav {
+                if isHttpNetwork {
                     protocolField
                 }
                 SourcesOutlinedField(
                     label: "地址",
                     text: $endpoint,
-                    hint: isWebDav ? "请输入 IP 或域名" : "请输入 NAS IP 或域名",
+                    hint: isHttpNetwork ? "请输入 IP 或域名" : "请输入 NAS IP 或域名",
                     kind: .url,
-                    identifier: isWebDav ? "webdav_address_input" : "smb_host_input"
+                    identifier: isOpenList ? "openlist_address_input" : (isWebDav ? "webdav_address_input" : "smb_host_input")
                 )
                 if isNetwork {
                     SourcesOutlinedField(
                         label: "端口",
                         text: $port,
-                        hint: isWebDav ? "80" : "445",
+                        hint: isOpenList ? "5244" : (isWebDav ? "80" : "445"),
                         kind: .number,
-                        identifier: isWebDav ? "webdav_port_input" : "smb_port_input"
+                        identifier: isOpenList ? "openlist_port_input" : (isWebDav ? "webdav_port_input" : "smb_port_input")
                     )
                 }
                 if isNetwork || isServer {
                     SourcesOutlinedField(
                         label: "用户名",
                         text: $username,
-                        hint: "选填",
+                        hint: isOpenList ? "选填（使用 API Token 或匿名请留空）" : "选填",
                         identifier: "resource_source_username_input"
                     )
                     SourcesOutlinedField(
                         label: "密码",
                         text: $password,
-                        hint: "选填",
+                        hint: isOpenList ? "密码或个人 API Token（匿名留空）" : "选填",
                         obscured: $obscure,
                         identifier: "resource_source_password_input"
                     )
@@ -294,7 +303,7 @@ public struct ResourceSourceEditorView: View {
                     SourcesOutlinedField(
                         label: "路径",
                         text: $path,
-                        hint: isWebDav ? "选填，例如：/dav" : "选填，例如：/media",
+                        hint: isOpenList ? "选填，默认根目录 /" : (isWebDav ? "选填，例如：/dav" : "选填，例如：/media"),
                         identifier: "resource_source_path_input"
                     )
                     SourcesButton("智能粘贴", icon: "doc.on.clipboard", variant: .ghost, height: 36) {
@@ -408,6 +417,12 @@ public struct ResourceSourceEditorView: View {
             endpoint = config.webdavUrl
             username = config.webdavUsername
             password = config.webdavPassword
+        } else if isOpenList {
+            protocolScheme = "http"
+            port = "5244"
+            endpoint = config.openlistUrl
+            username = config.openlistUsername
+            password = config.openlistPassword
         } else if type == .smb {
             port = "445"
             endpoint = config.smbHost
@@ -433,7 +448,7 @@ public struct ResourceSourceEditorView: View {
     private func smartPaste() {
         guard let text = SourcesClipboard.string()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return }
-        if isWebDav, let components = URLComponents(string: text), let scheme = components.scheme, !scheme.isEmpty,
+        if isHttpNetwork, let components = URLComponents(string: text), let scheme = components.scheme, !scheme.isEmpty,
            text.contains("://") {
             // 协议只接受 http / https，其它写法（如 dav://）保留当前选择。
             if let normalized = Self.normalizedScheme(scheme) {
@@ -476,7 +491,7 @@ public struct ResourceSourceEditorView: View {
 
     private func save() async {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedEndpoint = isWebDav ? webDavUrl() : endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEndpoint = isHttpNetwork ? webDavUrl() : endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedName.isEmpty {
             error = "请输入文件源名称"
             return
@@ -496,7 +511,7 @@ public struct ResourceSourceEditorView: View {
             name: trimmedName,
             type: type,
             endpoint: resolvedEndpoint,
-            protocolScheme: isWebDav ? protocolScheme : "https",
+            protocolScheme: isHttpNetwork ? protocolScheme : "https",
             port: port.trimmingCharacters(in: .whitespacesAndNewlines),
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             password: password,
@@ -513,6 +528,10 @@ public struct ResourceSourceEditorView: View {
                 config.webdavUrl = source.endpoint
                 config.webdavUsername = source.username
                 config.webdavPassword = source.password
+            case .openlist:
+                config.openlistUrl = source.endpoint
+                config.openlistUsername = source.username
+                config.openlistPassword = source.password
             case .smb:
                 config.smbHost = source.endpoint
                 config.smbUsername = source.username.isEmpty ? "guest" : source.username

@@ -1149,3 +1149,389 @@ public struct EmbyBrowserView: View {
         }
     }
 }
+
+// MARK: - OpenList 浏览器
+
+/// OpenList（兼容 AList v3）浏览器页的状态与行为。
+@MainActor
+@Observable
+final class SourcesOpenListBrowserModel {
+    let sourceId: String?
+
+    var url = ""
+    var user = ""
+    var pass = ""
+
+    var connecting = false
+    var connected = false
+    var loading = false
+    var importing = false
+    var obscurePass = true
+    var error: String?
+
+    /// 目录栈；为空表示根路径（`/`）。
+    var stack: [String] = []
+    var entries: [OpenListEntry] = []
+    var selectedPaths: Set<String> = []
+
+    @ObservationIgnored private var prefilled = false
+    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private var service: OpenListService?
+
+    init(sourceId: String?) {
+        self.sourceId = sourceId
+    }
+
+    var currentPath: String { stack.last ?? "/" }
+
+    func bind(_ appState: AppState) {
+        self.appState = appState
+        guard !prefilled, appState.isReady else { return }
+        prefilled = true
+        let config = appState.config
+        if let source = sourceFromConfig(appState) {
+            if url.isEmpty { url = source.endpoint }
+            if user.isEmpty { user = source.username }
+            if pass.isEmpty { pass = source.password }
+            return
+        }
+        if url.isEmpty { url = config.openlistUrl }
+        if user.isEmpty { user = config.openlistUsername }
+        if pass.isEmpty { pass = config.openlistPassword }
+    }
+
+    private func sourceFromConfig(_ appState: AppState) -> ResourceSource? {
+        appState.sourcesResolve(sourceId: sourceId, fallbackTypes: [.openlist])
+    }
+
+    private func saveSource(importedPath: String? = nil) async {
+        guard let appState else { return }
+        let address = OpenListConfig.normalizeBaseUrl(url)
+        let existing = sourceFromConfig(appState)
+        var paths = existing?.importedPaths ?? []
+        if let importedPath, !importedPath.isEmpty, !paths.contains(importedPath) {
+            paths.append(importedPath)
+        }
+        let source = ResourceSource(
+            id: existing?.id ?? sourceId ?? AppState.sourcesNewId(.openlist),
+            name: existing?.name ?? "我的 OpenList",
+            type: .openlist,
+            endpoint: address,
+            protocolScheme: address.hasPrefix("https://") ? "https" : "http",
+            port: existing?.port ?? "5244",
+            username: user.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: pass,
+            path: currentPath,
+            importedPaths: paths
+        )
+        await appState.sourcesSave(source) { config in
+            config.openlistUrl = address
+            config.openlistUsername = source.username
+            config.openlistPassword = source.password
+        }
+    }
+
+    func connect() async {
+        guard let appState, !connecting else { return }
+        let address = OpenListConfig.normalizeBaseUrl(url)
+        if address.isEmpty {
+            error = "请输入 OpenList 服务地址"
+            return
+        }
+        connecting = true
+        error = nil
+        defer { connecting = false }
+        do {
+            let openList = OpenListService(
+                config: OpenListConfig(
+                    baseUrl: address,
+                    username: user.trimmingCharacters(in: .whitespacesAndNewlines),
+                    password: pass
+                )
+            )
+            try await openList.testConnection()
+            service = openList
+            await saveSource()
+
+            connected = true
+            let initialPath = sourceFromConfig(appState)?.path.trimmingCharacters(in: .whitespacesAndNewlines) ?? "/"
+            let normalizedInitial = OpenListService.normalizeDirPath(initialPath)
+            if normalizedInitial != "/" {
+                stack = [normalizedInitial]
+                await loadDir(normalizedInitial)
+            } else {
+                stack.removeAll()
+                await loadDir("/")
+            }
+        } catch {
+            self.error = "连接失败：\(appState.sourcesDescribe(error))"
+        }
+    }
+
+    func disconnect() {
+        service = nil
+        connected = false
+        entries = []
+        stack.removeAll()
+        selectedPaths.removeAll()
+        error = nil
+    }
+
+    private func loadDir(_ path: String) async {
+        guard let appState, let service else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let listed = try await service.listDir(path)
+            entries = listed.sorted { a, b in
+                if a.isDirectory != b.isDirectory { return a.isDirectory }
+                return a.name.lowercased() < b.name.lowercased()
+            }
+        } catch {
+            self.error = "读取目录失败：\(appState.sourcesDescribe(error))"
+        }
+    }
+
+    func enter(_ dir: OpenListEntry) async {
+        selectedPaths.removeAll()
+        stack.append(dir.path)
+        await loadDir(dir.path)
+    }
+
+    func goUp() async {
+        if stack.isEmpty { return }
+        selectedPaths.removeAll()
+        stack.removeLast()
+        await loadDir(currentPath)
+    }
+
+    func toggleSelection(_ entry: OpenListEntry) {
+        if selectedPaths.contains(entry.path) {
+            selectedPaths.remove(entry.path)
+        } else {
+            selectedPaths.insert(entry.path)
+        }
+    }
+
+    var allDirectoriesSelected: Bool {
+        let directories = entries.filter(\.isDirectory)
+        return !directories.isEmpty && directories.allSatisfy { selectedPaths.contains($0.path) }
+    }
+
+    func toggleSelectAll() {
+        if allDirectoriesSelected {
+            selectedPaths.removeAll()
+        } else {
+            selectedPaths = Set(entries.filter(\.isDirectory).map(\.path))
+        }
+    }
+
+    func isVideo(_ entry: OpenListEntry) -> Bool {
+        !entry.isDirectory && MediaLibraryEntryFactory.isVideoPath(entry.name)
+    }
+
+    func tap(_ entry: OpenListEntry) async {
+        if entry.isDirectory {
+            await enter(entry)
+            return
+        }
+        guard isVideo(entry), let appState, let service else { return }
+        appState.sourcesPlayOpenListFile(entry, baseUrl: service.config.normalizedBaseUrl)
+    }
+
+    func importCurrentFolder() async {
+        await importFolders([currentPath])
+    }
+
+    func importSelected() async {
+        await importFolders(entries.map(\.path).filter { selectedPaths.contains($0) })
+    }
+
+    private func importFolders(_ paths: [String]) async {
+        guard let appState, let service, !paths.isEmpty, !importing else { return }
+        importing = true
+        defer { importing = false }
+        do {
+            var importedItems = 0
+            var movieCount = 0
+            var tvCount = 0
+            var mediaIds: [String] = []
+            for path in paths {
+                let result = try await appState.sourcesImportOpenListFolder(path, service: service)
+                importedItems += result.importedItems
+                movieCount += result.movieCount
+                tvCount += result.tvCount
+                mediaIds.append(contentsOf: result.mediaIds)
+                await saveSource(importedPath: path)
+            }
+
+            var metaMsg = ""
+            if let meta = try await appState.sourcesEnrichMetadata(mediaIds: mediaIds) {
+                metaMsg = "，元数据 \(meta.updatedItems) 项已更新"
+            }
+
+            await appState.sourcesInvalidateLibraryViews()
+            selectedPaths.removeAll()
+            appState.showToast("导入完成：\(importedItems) 项（电影 \(movieCount) / 剧集 \(tvCount)）\(metaMsg)")
+        } catch {
+            await appState.sourcesInvalidateLibraryViews()
+            appState.showToast("导入失败：\(appState.sourcesDescribe(error))")
+        }
+    }
+}
+
+/// OpenList 浏览器：连接 OpenList / AList v3 服务，浏览多网盘挂载目录，勾选导入或直接播放。
+public struct OpenListBrowserView: View {
+    @Environment(\.filmlyTokens) private var t
+    @Environment(AppState.self) private var appState
+
+    public let source: ResourceSource
+
+    @State private var model: SourcesOpenListBrowserModel
+
+    public init(source: ResourceSource) {
+        self.source = source
+        _model = State(initialValue: SourcesOpenListBrowserModel(sourceId: source.id))
+    }
+
+    public var body: some View {
+        let isMobile = !appState.usesSidebarLayout
+        let hPad = SourcesMetrics.pageHorizontalPadding(isMobile)
+        VStack(alignment: .leading, spacing: 0) {
+            SourcesPageHeader(
+                title: source.name.isEmpty ? "OpenList" : source.name,
+                subtitle: model.connected
+                    ? "已连接 · \(model.currentPath == "/" ? "根目录" : model.currentPath)"
+                    : "连接 OpenList（兼容 AList v3）多网盘聚合目录",
+                backIdentifier: "openlist_back_button",
+                onBack: { appState.sourcesGoBack() }
+            ) {
+                if model.connected {
+                    SourcesCircleButton(icon: SourcesIcon.linkOff) {
+                        model.disconnect()
+                    }
+                    .accessibilityIdentifier("openlist_disconnect_button")
+                    .accessibilityLabel("断开连接")
+                }
+            }
+            Spacer().frame(height: 24)
+            if model.connected {
+                browser
+            } else {
+                connectForm
+            }
+        }
+        .padding(EdgeInsets(top: isMobile ? 12 : 28, leading: hPad, bottom: 24, trailing: hPad))
+        .sourcesPageChrome(t)
+        .task(id: appState.isReady) {
+            model.bind(appState)
+        }
+    }
+
+    private var connectForm: some View {
+        @Bindable var model = model
+        let submit: () -> Void = { Task { await self.model.connect() } }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                SourcesCard(radius: 18, padding: EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SourcesInsetField(
+                            label: "OpenList 地址", text: $model.url, hint: "https://openlist.example.com:5244",
+                            kind: .url, identifier: "openlist_url_input", onSubmit: submit
+                        )
+                        SourcesInsetField(
+                            label: "用户名（可选）", text: $model.user, hint: "使用令牌或匿名请留空",
+                            identifier: "openlist_user_input", onSubmit: submit
+                        )
+                        SourcesInsetField(
+                            label: "密码（可选）", text: $model.pass, hint: "密码或个人令牌（匿名留空）",
+                            obscured: $model.obscurePass, identifier: "openlist_pass_input", onSubmit: submit
+                        )
+                    }
+                }
+                if let error = model.error {
+                    SourcesText(error, size: 13, color: t.danger, lines: nil)
+                        .padding(.top, 16)
+                        .accessibilityIdentifier("openlist_error_text")
+                }
+                Spacer().frame(height: 22)
+                SourcesButton(
+                    model.connecting ? "连接中…" : "连接",
+                    icon: "link",
+                    variant: .accent,
+                    loading: model.connecting,
+                    action: model.connecting ? nil : submit
+                )
+                .accessibilityIdentifier("openlist_connect_button")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private var browser: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SourcesFlowLayout(spacing: 12, runSpacing: 12) {
+                if !model.stack.isEmpty {
+                    SourcesButton(
+                        "上级目录",
+                        icon: "arrow.up",
+                        action: model.loading ? nil : { Task { await model.goUp() } }
+                    )
+                    .accessibilityIdentifier("openlist_up_button")
+                }
+                SourcesButton(
+                    model.importing ? "导入中…" : "导入此文件夹",
+                    icon: "arrow.down.to.line",
+                    variant: .accent,
+                    loading: model.importing,
+                    action: model.importing ? nil : { Task { await model.importCurrentFolder() } }
+                )
+                .accessibilityIdentifier("openlist_import_folder_button")
+                SourcesButton(
+                    model.allDirectoriesSelected ? "取消全选" : "全选",
+                    icon: model.allDirectoriesSelected ? "square.dashed" : "square.dashed.inset.filled",
+                    action: model.loading ? nil : { model.toggleSelectAll() }
+                )
+                .accessibilityIdentifier("openlist_select_all_button")
+            }
+            Spacer().frame(height: 20)
+            if let error = model.error {
+                SourcesText(error, size: 13, color: t.danger, lines: nil)
+            }
+            if !model.selectedPaths.isEmpty {
+                SourcesSelectionImportPanel(count: model.selectedPaths.count, importing: model.importing) {
+                    Task { await model.importSelected() }
+                }
+                .padding(.top, 12)
+            }
+            Spacer().frame(height: 12)
+            Group {
+                if model.loading {
+                    SourcesLoadingIndicator()
+                } else if model.entries.isEmpty {
+                    SourcesText("此目录为空", size: 13, color: t.textMuted)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(model.entries, id: \.path) { entry in
+                                SourcesBrowserEntryTile(
+                                    name: entry.name,
+                                    kind: entry.isDirectory ? .folder : (model.isVideo(entry) ? .video : .other),
+                                    sizeText: SourcesSmbBrowserModel.formatSize(entry.sizeBytes),
+                                    selected: model.selectedPaths.contains(entry.path),
+                                    identifier: "openlist_entry_\(entry.name)",
+                                    onTap: { Task { await model.tap(entry) } },
+                                    onToggleSelection: { model.toggleSelection(entry) }
+                                )
+                            }
+                        }
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}

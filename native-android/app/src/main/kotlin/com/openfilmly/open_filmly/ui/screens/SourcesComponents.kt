@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MovieFilter
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.openfilmly.core.models.ResourceSource
 import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.open_filmly.state.resolvedEmbyUrl
+import com.openfilmly.open_filmly.state.resolvedOpenListUrl
 import com.openfilmly.open_filmly.state.resolvedWebDavUrl
 import com.openfilmly.open_filmly.ui.design.FilmlyBadge
 import com.openfilmly.open_filmly.ui.design.FilmlyButton
@@ -76,6 +78,7 @@ import com.openfilmly.open_filmly.ui.design.filmlyTextStyle
 fun sourcesTypeIcon(type: ResourceSourceType): ImageVector = when (type) {
     ResourceSourceType.LOCAL -> Icons.Rounded.FolderOpen
     ResourceSourceType.WEBDAV -> Icons.Rounded.CloudQueue
+    ResourceSourceType.OPENLIST -> Icons.Rounded.Storage
     ResourceSourceType.SMB -> Icons.Rounded.Dns
     ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> Icons.Rounded.MovieFilter
     ResourceSourceType.CLOUD -> Icons.Rounded.Lan
@@ -84,6 +87,7 @@ fun sourcesTypeIcon(type: ResourceSourceType): ImageVector = when (type) {
 fun sourcesTypeLabel(type: ResourceSourceType): String = when (type) {
     ResourceSourceType.LOCAL -> "本地目录"
     ResourceSourceType.WEBDAV -> "WebDAV"
+    ResourceSourceType.OPENLIST -> "OpenList"
     ResourceSourceType.SMB -> "SMB / NAS"
     ResourceSourceType.EMBY -> "Emby"
     ResourceSourceType.JELLYFIN -> "Jellyfin"
@@ -93,6 +97,7 @@ fun sourcesTypeLabel(type: ResourceSourceType): String = when (type) {
 fun sourcesSummarySubtitle(source: ResourceSource): String {
     val base = when (source.type) {
         ResourceSourceType.WEBDAV -> source.resolvedWebDavUrl().ifBlank { source.endpoint }
+        ResourceSourceType.OPENLIST -> source.resolvedOpenListUrl().ifBlank { source.endpoint }
         ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> source.resolvedEmbyUrl().ifBlank { source.endpoint }
         ResourceSourceType.SMB -> buildString {
             append(source.endpoint)

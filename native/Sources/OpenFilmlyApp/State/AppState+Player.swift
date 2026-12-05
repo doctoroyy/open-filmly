@@ -62,6 +62,27 @@ extension AppState {
         return nil
     }
 
+    nonisolated static func playerOpenListConfig(in config: AppConfig, targetBaseUrl: String) -> OpenListConfig? {
+        let wanted = OpenListConfig.normalizeBaseUrl(targetBaseUrl).lowercased()
+        let sources = config.resourceSources.filter {
+            $0.type == .openlist && $0.enabled && !$0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if !wanted.isEmpty,
+           let matched = sources.first(where: { src in
+               let cand = OpenListConfig.normalizeBaseUrl(src.endpoint).lowercased()
+               return cand == wanted || cand.contains(wanted.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression).split(separator: "/").first.map(String.init) ?? "")
+           }) {
+            return OpenListConfig(baseUrl: matched.endpoint, username: matched.username, password: matched.password)
+        }
+        if !config.openlistUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return OpenListConfig(baseUrl: config.openlistUrl, username: config.openlistUsername, password: config.openlistPassword)
+        }
+        if let first = sources.first {
+            return OpenListConfig(baseUrl: first.endpoint, username: first.username, password: first.password)
+        }
+        return wanted.isEmpty ? nil : OpenListConfig(baseUrl: targetBaseUrl)
+    }
+
     /// 构造播放器用的片源解析器（对应 Flutter `playbackSourceResolverProvider`）。
     func playerMakeResolver() -> PlaybackSourceResolver {
         let captured = config
@@ -82,7 +103,8 @@ extension AppState {
                     EmbyConfig(baseUrl: captured.embyUrl, username: captured.embyUsername, password: captured.embyPassword)
                 )
             },
-            smbConfigForHost: { host in Self.playerSmbConfig(in: captured, host: host) }
+            smbConfigForHost: { host in Self.playerSmbConfig(in: captured, host: host) },
+            openListConfigForBase: { base in Self.playerOpenListConfig(in: captured, targetBaseUrl: base) }
         )
     }
 

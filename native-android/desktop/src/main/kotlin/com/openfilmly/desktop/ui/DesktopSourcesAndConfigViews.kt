@@ -110,6 +110,10 @@ fun DesktopSourcesView(state: DesktopAppState, ui: DesktopUiState) {
                 state.pushRoute(DesktopRoute.EditSource(ResourceSourceType.WEBDAV))
             }
             Spacer(Modifier.height(10.dp))
+            SourceActionRow(Icons.Outlined.Storage, "OpenList", "挂载阿里云盘、115、夸克等多网盘聚合目录") {
+                state.pushRoute(DesktopRoute.EditSource(ResourceSourceType.OPENLIST))
+            }
+            Spacer(Modifier.height(10.dp))
             SourceActionRow(Icons.Outlined.Storage, "SMB / NAS", "直连局域网共享文件夹与 NAS 存储") {
                 state.pushRoute(DesktopRoute.EditSource(ResourceSourceType.SMB))
             }
@@ -129,6 +133,20 @@ fun DesktopSourcesView(state: DesktopAppState, ui: DesktopUiState) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(src.name, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text("${src.type.label} · ${src.endpoint}", color = c.textMuted, fontSize = 12.sp)
+                        }
+                        if (src.type == ResourceSourceType.OPENLIST ||
+                            src.type == ResourceSourceType.WEBDAV ||
+                            src.type == ResourceSourceType.EMBY ||
+                            src.type == ResourceSourceType.JELLYFIN
+                        ) {
+                            DesktopButton(
+                                text = if (ui.scanningLibrary) "导入中…" else "导入片库",
+                                style = DesktopButtonStyle.PRIMARY,
+                                enabled = !ui.scanningLibrary
+                            ) {
+                                state.importResourceSource(src)
+                            }
+                            Spacer(Modifier.width(8.dp))
                         }
                         DesktopButton("编辑", style = DesktopButtonStyle.SECONDARY) {
                             state.pushRoute(DesktopRoute.EditSource(src.type, src.id))
@@ -172,7 +190,12 @@ fun DesktopEditSourceView(state: DesktopAppState, ui: DesktopUiState, type: Reso
     val existing = ui.config.resourceSources.firstOrNull { it.id == sourceId }
     var name by remember(sourceId) { mutableStateOf(existing?.name ?: type.label) }
     var endpoint by remember(sourceId) { mutableStateOf(existing?.endpoint.orEmpty()) }
-    var port by remember(sourceId) { mutableStateOf(existing?.port ?: if (type == ResourceSourceType.SMB) "445" else "") }
+    val defaultPort = when (type) {
+        ResourceSourceType.SMB -> "445"
+        ResourceSourceType.OPENLIST -> "5244"
+        else -> ""
+    }
+    var port by remember(sourceId) { mutableStateOf(existing?.port ?: defaultPort) }
     var username by remember(sourceId) { mutableStateOf(existing?.username.orEmpty()) }
     var password by remember(sourceId) { mutableStateOf(existing?.password.orEmpty()) }
     var path by remember(sourceId) { mutableStateOf(existing?.path ?: "/") }
@@ -191,19 +214,40 @@ fun DesktopEditSourceView(state: DesktopAppState, ui: DesktopUiState, type: Reso
             DesktopTextField(
                 endpoint,
                 { endpoint = it },
-                if (type == ResourceSourceType.SMB) "192.168.x.x 或主机名" else "http(s)://server:port",
+                when (type) {
+                    ResourceSourceType.SMB -> "192.168.x.x 或主机名"
+                    ResourceSourceType.OPENLIST -> "https://openlist.example.com:5244"
+                    else -> "http(s)://server:port"
+                },
                 label = if (type == ResourceSourceType.SMB) "主机地址" else "服务器 URL"
             )
-            if (type == ResourceSourceType.SMB) {
+            if (type == ResourceSourceType.SMB || type == ResourceSourceType.OPENLIST) {
                 Spacer(Modifier.height(10.dp))
-                DesktopTextField(port, { port = it }, "445", label = "端口")
+                DesktopTextField(port, { port = it }, defaultPort, label = "端口")
+            }
+            if (type == ResourceSourceType.SMB || type == ResourceSourceType.OPENLIST || type == ResourceSourceType.WEBDAV) {
                 Spacer(Modifier.height(10.dp))
-                DesktopTextField(path, { path = it }, "/Movies", label = "共享根路径")
+                DesktopTextField(
+                    path,
+                    { path = it },
+                    if (type == ResourceSourceType.SMB) "/Movies" else "/",
+                    label = if (type == ResourceSourceType.SMB) "共享根路径" else "导入起始路径"
+                )
             }
             Spacer(Modifier.height(10.dp))
-            DesktopTextField(username, { username = it }, "用户名", label = "用户名")
+            DesktopTextField(
+                username,
+                { username = it },
+                if (type == ResourceSourceType.OPENLIST) "选填（使用令牌或匿名请留空）" else "用户名",
+                label = if (type == ResourceSourceType.OPENLIST) "用户名（可选）" else "用户名"
+            )
             Spacer(Modifier.height(10.dp))
-            DesktopTextField(password, { password = it }, "密码", label = "密码")
+            DesktopTextField(
+                password,
+                { password = it },
+                if (type == ResourceSourceType.OPENLIST) "密码或个人令牌（匿名留空）" else "密码",
+                label = if (type == ResourceSourceType.OPENLIST) "密码 / 令牌" else "密码"
+            )
             testResult?.let { msg ->
                 Spacer(Modifier.height(10.dp))
                 Text(msg, color = c.accent, fontSize = 12.5.sp)
@@ -295,6 +339,7 @@ fun DesktopConfigView(state: DesktopAppState, ui: DesktopUiState) {
     val c = LocalDesktopColors.current
     val scope = rememberCoroutineScope()
     var tmdbKey by remember(ui.config.tmdbApiKey) { mutableStateOf(ui.config.tmdbApiKey) }
+    var sentryDsn by remember(ui.config.sentryDsn) { mutableStateOf(ui.config.sentryDsn) }
     var manualFolderText by remember(ui.config.selectedFolders) {
         mutableStateOf(ui.config.selectedFolders.joinToString("\n"))
     }
@@ -428,6 +473,39 @@ fun DesktopConfigView(state: DesktopAppState, ui: DesktopUiState) {
                     }
                     DesktopButton("清除海报缓存", style = DesktopButtonStyle.GHOST) {
                         state.clearImageCache()
+                    }
+                }
+            }
+
+            // 4.5 诊断与错误上报
+            DesktopCard(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                Text("诊断与错误上报", color = c.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("自动上报崩溃与卡顿 (Sentry)", color = c.textPrimary, fontSize = 13.5.sp)
+                        Text("仅上报匿名崩溃堆栈、主线程卡顿与错误摘要，自动脱敏凭据", color = c.textMuted, fontSize = 11.5.sp)
+                    }
+                    Switch(
+                        checked = ui.config.crashReportingEnabled,
+                        onCheckedChange = { checked ->
+                            scope.launch { state.saveConfig(ui.config.copy(crashReportingEnabled = checked)) }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accent)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                DesktopTextField(sentryDsn, { sentryDsn = it }, "留空时回退环境变量或构建默认配置", label = "Sentry DSN（可选）")
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DesktopButton("保存诊断配置", style = DesktopButtonStyle.SECONDARY) {
+                        scope.launch {
+                            state.saveConfig(ui.config.copy(sentryDsn = sentryDsn.trim()))
+                            state.showToast("诊断配置已保存")
+                        }
+                    }
+                    DesktopButton("导出诊断日志", style = DesktopButtonStyle.SECONDARY) {
+                        DesktopWindowChrome.pickDiagnosticsExportFile()?.let { state.exportDiagnostics(it) }
                     }
                 }
             }

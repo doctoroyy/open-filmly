@@ -60,6 +60,7 @@ public struct SourcesView: View {
     private var content: some View {
         let sources = enabledSources
         let webdav = sources.filter { $0.type == .webdav }
+        let openlist = sources.filter { $0.type == .openlist }
         let smb = sources.filter { $0.type == .smb }
         let servers = sources.filter { $0.type == .emby || $0.type == .jellyfin }
         let horizontal: CGFloat = isMobile ? 16 : 36
@@ -97,6 +98,11 @@ public struct SourcesView: View {
                     Spacer().frame(height: 22)
                     SourcesSectionHeader(title: "WebDAV")
                     savedSection(webdav)
+                }
+                if !openlist.isEmpty {
+                    Spacer().frame(height: 22)
+                    SourcesSectionHeader(title: "OpenList")
+                    savedSection(openlist)
                 }
                 if !smb.isEmpty {
                     Spacer().frame(height: 22)
@@ -200,6 +206,8 @@ public struct SourcesView: View {
             appState.shellPush(.localFolders)
         case .webdav:
             appState.shellPush(.webDavBrowser(source))
+        case .openlist:
+            appState.shellPush(.openListBrowser(source))
         case .smb:
             appState.shellPush(.smbBrowser(source))
         case .emby, .jellyfin:
@@ -264,6 +272,7 @@ extension ResourceSourceType {
         switch self {
         case .local: return SourcesIcon.folderCopy
         case .webdav: return "cloud"
+        case .openlist: return "server.rack"
         case .smb: return SourcesIcon.storage
         // `ondemand_video` 是带底座的屏幕 + 播放键；`live_tv` 是不带底座的电视 + 播放键。
         case .emby: return "play.tv"

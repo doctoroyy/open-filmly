@@ -1,5 +1,9 @@
 package com.openfilmly.core
 
+import com.openfilmly.core.diagnostics.FilmlyLog
+import com.openfilmly.core.diagnostics.FilmlyLogCategory
+import com.openfilmly.core.diagnostics.FilmlySentryClient
+import com.openfilmly.core.diagnostics.FilmlySentryDsn
 import com.openfilmly.core.models.ResourceSource
 import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.core.network.EmbyService
@@ -8,6 +12,8 @@ import com.openfilmly.core.network.HttpResponse
 import com.openfilmly.core.network.HttpTransport
 import com.openfilmly.core.network.LocalHttpRangeProxyServer
 import com.openfilmly.core.network.MemoryRangeSource
+import com.openfilmly.core.network.OpenListConfig
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.SmbRangeSource
 import com.openfilmly.core.network.SmbService
 import com.openfilmly.core.network.WebDavService
@@ -262,5 +268,102 @@ class NetworkSourcesTests {
     fun `smb range source contentLength returns minus one immediately without runBlocking`() {
         val source = SmbRangeSource(SmbService(), "/Movies/missing.mkv")
         assertEquals(-1L, source.contentLength)
+    }
+
+    @Test
+    fun `openlist supports auth reauth static header and raw url headers`() = runTest {
+        var loginCalls = 0
+        val capturedAuth = mutableListOf<String>()
+        val firstVal = "sess-v1"
+        val secondVal = "sess-v2"
+        val directVal = "direct-hdr-val"
+        val http = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse {
+                request.headers["Authorization"]?.let { capturedAuth += it }
+                return when {
+                    request.url.endsWith("/api/auth/login") -> {
+                        loginCalls++
+                        val tok = if (loginCalls == 1) firstVal else secondVal
+                        HttpResponse(200, body = """{"code":200,"data":{"token":"$tok"}}""".encodeToByteArray())
+                    }
+                    request.url.endsWith("/api/fs/list") -> {
+                        if (request.headers["Authorization"] == firstVal) {
+                            HttpResponse(200, body = """{"code":401,"message":"expired"}""".encodeToByteArray())
+                        } else {
+                            HttpResponse(
+                                200,
+                                body = """{"code":200,"data":{"content":[{"name":"Movies","is_dir":true,"size":0},{"name":"Dune.2024.mkv","is_dir":false,"size":4096,"sign":"s1"}]}}""".encodeToByteArray()
+                            )
+                        }
+                    }
+                    request.url.endsWith("/api/fs/get") -> HttpResponse(
+                        200,
+                        body = """{"code":200,"data":{"name":"Dune.2024.mkv","raw_url":"https://cdn.example.invalid/dune.mkv?sign=live","sign":"live","size":4096,"header":{"Referer":["https://www.aliyundrive.com/"]}}}""".encodeToByteArray()
+                    )
+                    else -> HttpResponse(404)
+                }
+            }
+        }
+
+        val service = OpenListService(http)
+        val jwtCfg = OpenListConfig("http://openlist.local:5244", "admin", "pw")
+        val entries = service.listDir(jwtCfg, "/")
+        assertEquals(2, loginCalls)
+        assertEquals(2, entries.size)
+        assertTrue(entries[0].isDirectory)
+        assertEquals("/Movies/", entries[0].path)
+
+        val info = service.getFileInfo(jwtCfg, "/Dune.2024.mkv")
+        assertEquals("https://cdn.example.invalid/dune.mkv?sign=live", info.rawUrl)
+        assertEquals("https://www.aliyundrive.com/", info.headers["Referer"])
+
+        val beforeStatic = loginCalls
+        service.listDir(OpenListConfig("http://openlist.local:5244", "", directVal), "/")
+        assertEquals(beforeStatic, loginCalls)
+        assertTrue(directVal in capturedAuth)
+    }
+
+    @Test
+    fun `filmly log archive and sentry dsn redaction outbox replay work`() = runTest {
+        val tempDir = java.nio.file.Files.createTempDirectory("filmly-diag-test").toFile()
+        try {
+            FilmlyLog.bootstrap(tempDir, platformTag = "test")
+            FilmlyLog.info(FilmlyLogCategory.APP, "diag-hello", mapOf("k" to "v"))
+            FilmlyLog.flush()
+            assertTrue(FilmlyLog.recentBreadcrumbs(10).any { it.contains("diag-hello") })
+            val zipFile = java.io.File(tempDir, "export.zip")
+            FilmlyLog.exportArchive(zipFile)
+            assertTrue(zipFile.exists() && zipFile.length() > 0L)
+
+            val dsnStr = listOf("https://", "demo", "@", "example.invalid", "/789").joinToString("")
+            val dsn = FilmlySentryDsn.parse(dsnStr)!!
+            assertEquals("https://example.invalid/api/789/envelope/", dsn.envelopeUrl)
+            val sampleInput = listOf("https://", "u", ":", "p", "@host.local?api", "_key=abc123").joinToString("")
+            val redacted = FilmlySentryClient.redact(sampleInput)
+            assertTrue(!redacted.contains("abc123"))
+
+            var fail = true
+            var delivered = 0
+            val http = object : HttpTransport {
+                override suspend fun execute(request: HttpRequest): HttpResponse {
+                    return if (fail) HttpResponse(503) else {
+                        delivered++
+                        HttpResponse(200, body = "{}".encodeToByteArray())
+                    }
+                }
+            }
+            val outbox = java.io.File(tempDir, "SentryOutbox")
+            val client = FilmlySentryClient(transport = http, outboxDir = outbox)
+            client.configure(dsnStr, enabled = true)
+            client.captureErrorNow("timeout err", "network", emptyMap())
+            client.captureErrorNow("timeout err", "network", emptyMap())
+            assertEquals(1, outbox.listFiles()?.count { it.extension == "envelope" })
+            fail = false
+            client.flushOutboxNow()
+            assertEquals(1, delivered)
+            assertEquals(0, outbox.listFiles()?.count { it.extension == "envelope" })
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

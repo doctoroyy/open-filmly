@@ -12,6 +12,10 @@ import com.openfilmly.core.database.IntelligenceDatabase
 import com.openfilmly.core.database.IntelligenceStore
 import com.openfilmly.core.database.LibraryTimestampNormalizer
 import com.openfilmly.core.database.MediaRepository
+import com.openfilmly.core.diagnostics.FilmlyCrashHandler
+import com.openfilmly.core.diagnostics.FilmlyLog
+import com.openfilmly.core.diagnostics.FilmlyLogCategory
+import com.openfilmly.core.diagnostics.FilmlySentryClient
 import com.openfilmly.core.database.PlaybackProgressRepository
 import com.openfilmly.core.database.SqlDriver
 import com.openfilmly.core.intelligence.AskFilmlyService
@@ -20,12 +24,15 @@ import com.openfilmly.core.intelligence.LibraryQuickSearchService
 import com.openfilmly.core.intelligence.PlayerCompanionAnswer
 import com.openfilmly.core.intelligence.PlayerCompanionService
 import com.openfilmly.core.llm.LlmClientFactory
+import com.openfilmly.core.media.EmbyLibraryImportService
 import com.openfilmly.core.media.LibraryScanResult
 import com.openfilmly.core.media.LibraryScannerService
 import com.openfilmly.core.media.LibrarySnapshot
 import com.openfilmly.core.media.MediaDetailLibrary
 import com.openfilmly.core.media.LibraryMetadataSyncService
+import com.openfilmly.core.media.OpenListLibraryImportService
 import com.openfilmly.core.media.TmdbMetadataService
+import com.openfilmly.core.media.WebDavLibraryImportService
 import com.openfilmly.core.media.fetchResumeShelf
 import com.openfilmly.core.models.AgentConversationMessage
 import com.openfilmly.core.models.AppConfig
@@ -39,9 +46,12 @@ import com.openfilmly.core.models.MediaType
 import com.openfilmly.core.models.PlaybackProgress
 import com.openfilmly.core.models.ResourceSource
 import com.openfilmly.core.models.ResourceSourceType
+import com.openfilmly.core.network.EmbyConfig
 import com.openfilmly.core.network.EmbyService
 import com.openfilmly.core.network.JdkHttpTransport
 import com.openfilmly.core.network.LocalHttpRangeProxyServer
+import com.openfilmly.core.network.OpenListConfig
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.SmbConfig
 import com.openfilmly.core.network.SmbService
 import com.openfilmly.core.network.WebDavConfig
@@ -156,9 +166,10 @@ class DesktopAppState(
     val imageCache = FilmlyImageCache(File(appDataDir, "poster_cache"), http)
     val smbService = SmbService()
     val webDavService = WebDavService(http)
+    val openListService = OpenListService(http)
     val embyService = EmbyService(http)
     val rangeProxy = LocalHttpRangeProxyServer()
-    val sourceResolver = PlaybackSourceResolver(smbService, rangeProxy)
+    val sourceResolver = PlaybackSourceResolver.forConfig(smbService, rangeProxy, http, { _ui.value.config })
     val tmdbService = TmdbMetadataService(http)
     val scannerService = LibraryScannerService(mediaRepository, episodeRepository, tmdbService)
     val metadataSyncService = LibraryMetadataSyncService(mediaRepository, episodeRepository, tmdbService, http)
@@ -174,20 +185,31 @@ class DesktopAppState(
     val ui: StateFlow<DesktopUiState> = _ui.asStateFlow()
 
     init {
+        FilmlyLog.bootstrap(File(appDataDir, "Diagnostics"), platformTag = "windows")
+        FilmlyCrashHandler.install()
+        FilmlySentryClient.shared.configure(dsn = "", enabled = true)
         if (autoInitialize) {
             scope.launch { initialize() }
         }
     }
 
     suspend fun initialize() {
+        val startMs = System.currentTimeMillis()
+        FilmlyLog.info(FilmlyLogCategory.APP, "DesktopAppState.initialize 开始")
         appDatabase.ensureInitialized()
         runCatching { LibraryTimestampNormalizer.normalize(appDatabase) }
         intelDatabase.ensureInitialized()
         runCatching { rangeProxy.start() }
 
         val cfg = configRepository.loadConfig()
+        FilmlySentryClient.shared.configure(cfg.sentryDsn, cfg.crashReportingEnabled)
         val pro = proStore.load()
         refreshLibrarySnapshot(cfg, pro, isReady = true)
+        FilmlyLog.info(
+            FilmlyLogCategory.APP,
+            "DesktopAppState.initialize 完成",
+            mapOf("elapsedMs" to (System.currentTimeMillis() - startMs).toString())
+        )
 
         if (cfg.autoScanOnStartup && cfg.selectedFolders.isNotEmpty()) {
             scope.launch { scanLocalFolders(cfg.selectedFolders, silent = true) }
@@ -244,6 +266,7 @@ class DesktopAppState(
     // ───────────────────────── 导航与浮层控制 ─────────────────────────
 
     fun selectRoot(route: DesktopRoute) {
+        FilmlyLog.info(FilmlyLogCategory.NAVIGATION, "Desktop selectRoot", mapOf("route" to route.toString()))
         _ui.value = _ui.value.copy(
             routeStack = listOf(route),
             showGlobalSearch = false,
@@ -254,6 +277,7 @@ class DesktopAppState(
     fun pushRoute(route: DesktopRoute) {
         val current = _ui.value.routeStack
         if (current.lastOrNull() == route) return
+        FilmlyLog.info(FilmlyLogCategory.NAVIGATION, "Desktop pushRoute", mapOf("route" to route.toString()))
         _ui.value = _ui.value.copy(
             routeStack = current + route,
             showGlobalSearch = false,
@@ -327,6 +351,7 @@ class DesktopAppState(
 
     suspend fun saveConfig(updated: AppConfig) {
         _ui.value = _ui.value.copy(config = updated)
+        FilmlySentryClient.shared.configure(updated.sentryDsn, updated.crashReportingEnabled)
         configRepository.saveConfig(updated)
     }
 
@@ -444,6 +469,11 @@ class DesktopAppState(
                     webDavService.testConnectionOrThrow(cfg)
                     "WebDAV 连接成功"
                 }
+                ResourceSourceType.OPENLIST -> {
+                    val cfg = OpenListConfig.fromResourceSource(source)
+                    openListService.testConnectionOrThrow(cfg)
+                    "OpenList 连接成功"
+                }
                 ResourceSourceType.SMB -> {
                     val host = source.endpoint.trim()
                     val ok = smbService.testTcpReachability(host, source.port.toIntOrNull() ?: 445)
@@ -458,6 +488,68 @@ class DesktopAppState(
         }.getOrElse { "连接失败：${it.message ?: it.toString()}" }
     }
 
+    /** 从已配置的网络源（OpenList / WebDAV / Emby / Jellyfin）一键导入媒体库并补全 TMDB 元数据。 */
+    fun importResourceSource(source: ResourceSource) {
+        if (_ui.value.scanningLibrary) return
+        _ui.value = _ui.value.copy(scanningLibrary = true)
+        scope.launch {
+            try {
+                val startPath = source.path.trim().ifBlank { "/" }
+                val importedIds: List<String>
+                val summary: String
+                when (source.type) {
+                    ResourceSourceType.OPENLIST -> {
+                        val cfg = OpenListConfig.fromResourceSource(source)
+                        val res = withContext(Dispatchers.IO) {
+                            OpenListLibraryImportService(openListService, mediaRepository, episodeRepository)
+                                .importSelectedPaths(cfg, listOf(startPath))
+                        }
+                        importedIds = res.importedMediaIds
+                        summary = "OpenList 导入完成：${res.importedMovies} 部电影，${res.importedEpisodes} 集剧集"
+                    }
+                    ResourceSourceType.WEBDAV -> {
+                        val cfg = WebDavConfig(baseUrl = source.endpoint, username = source.username, password = source.password)
+                        val res = withContext(Dispatchers.IO) {
+                            WebDavLibraryImportService(webDavService, mediaRepository, episodeRepository)
+                                .importSelectedPaths(cfg, listOf(startPath))
+                        }
+                        importedIds = res.importedMediaIds
+                        summary = "WebDAV 导入完成：${res.importedMovies} 部电影，${res.importedEpisodes} 集剧集"
+                    }
+                    ResourceSourceType.EMBY, ResourceSourceType.JELLYFIN -> {
+                        val cfg = EmbyConfig(serverUrl = source.endpoint, username = source.username, password = source.password)
+                        val res = withContext(Dispatchers.IO) {
+                            EmbyLibraryImportService(embyService, mediaRepository, episodeRepository).importLibrary(cfg)
+                        }
+                        importedIds = res.importedMediaIds
+                        summary = "${source.type.label} 同步完成：${res.importedMovies} 部电影，${res.importedShows} 部剧集"
+                    }
+                    else -> {
+                        showToast("该类型暂不支持一键导入")
+                        return@launch
+                    }
+                }
+                val key = _ui.value.config.tmdbApiKey.trim()
+                if (key.isNotEmpty() && importedIds.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        metadataSyncService.enrichByIds(
+                            mediaIds = importedIds,
+                            tmdbApiKey = key,
+                            llmSettings = _ui.value.config.effectiveLlmSettings
+                        )
+                    }
+                }
+                refreshLibrarySnapshot()
+                showToast(summary)
+            } catch (t: Throwable) {
+                FilmlyLog.error(FilmlyLogCategory.MEDIA, "Desktop 导入网络源失败", mapOf("source" to source.name, "error" to (t.message ?: t.toString())))
+                showToast("导入失败：${t.message ?: t.toString()}")
+            } finally {
+                _ui.value = _ui.value.copy(scanningLibrary = false)
+            }
+        }
+    }
+
     fun clearImageCache() {
         scope.launch(Dispatchers.IO) {
             imageCache.clear()
@@ -470,6 +562,20 @@ class DesktopAppState(
             runCatching { transferService.exportDatabase(file.absolutePath) }
                 .onSuccess { showToast("已导出数据库至 ${file.name}") }
                 .onFailure { showToast("导出失败：${it.message}") }
+        }
+    }
+
+    fun exportDiagnostics(targetFile: File) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { FilmlyLog.exportArchive(targetFile) }
+                .onSuccess {
+                    FilmlyLog.info(FilmlyLogCategory.APP, "Desktop 用户已导出诊断日志包", mapOf("file" to targetFile.name))
+                    showToast("诊断日志已导出至 ${targetFile.name}")
+                }
+                .onFailure {
+                    FilmlyLog.warning(FilmlyLogCategory.APP, "Desktop 导出诊断日志失败", mapOf("error" to (it.message ?: it.toString())))
+                    showToast("导出诊断日志失败：${it.message}")
+                }
         }
     }
 
@@ -577,11 +683,23 @@ class DesktopAppState(
             )
             _ui.value = _ui.value.copy(playback = session)
 
+            val playStartMs = System.currentTimeMillis()
+            FilmlyLog.info(FilmlyLogCategory.PLAYBACK, "Desktop 开始打开媒体", mapOf("mediaId" to media.id, "title" to session.displayTitle))
             runCatching {
                 val cfg = _ui.value.config
                 val desc = sourceResolver.resolve(media, targetEp, cfg, resumeMs)
                 player.load(desc)
+                FilmlyLog.info(
+                    FilmlyLogCategory.PLAYBACK,
+                    "Desktop 媒体加载完成",
+                    mapOf("mediaId" to media.id, "elapsedMs" to (System.currentTimeMillis() - playStartMs).toString())
+                )
             }.onFailure { err ->
+                FilmlyLog.error(
+                    FilmlyLogCategory.PLAYBACK,
+                    "Desktop 片源解析失败",
+                    mapOf("mediaId" to media.id, "error" to (err.message ?: err.toString()))
+                )
                 // 若文件无法打开，保持播放器覆层打开以向用户显示准确错误状态与返回按钮
                 val rawPath = targetEp?.fullPath ?: targetEp?.path ?: media.fullPath ?: media.path
                 player.load(PlaybackSourceDescriptor(urlOrPath = rawPath, title = session.displayTitle, startPositionMs = resumeMs))
@@ -592,6 +710,9 @@ class DesktopAppState(
 
     fun closePlayer() {
         val current = _ui.value.playback
+        if (current != null) {
+            FilmlyLog.info(FilmlyLogCategory.PLAYBACK, "Desktop 关闭播放器", mapOf("mediaId" to current.media.id))
+        }
         val snap = player.snapshotFlow.value
         scope.launch {
             if (current != null && snap.positionMs > 0L) {

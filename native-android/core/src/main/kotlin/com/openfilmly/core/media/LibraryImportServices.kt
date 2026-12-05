@@ -16,6 +16,8 @@ import com.openfilmly.core.network.EmbyService
 import com.openfilmly.core.network.HttpTransport
 import com.openfilmly.core.network.SmbConfig
 import com.openfilmly.core.network.SmbService
+import com.openfilmly.core.network.OpenListConfig
+import com.openfilmly.core.network.OpenListService
 import com.openfilmly.core.network.WebDavConfig
 import com.openfilmly.core.network.WebDavService
 import kotlinx.coroutines.CancellationException
@@ -119,6 +121,10 @@ object LibraryConsolidation {
                 val base = source?.get("base")?.jsonPrimitive?.contentOrNull.orEmpty().trimEnd('/').lowercase()
                 "webdav:$base"
             }
+            "openlist" -> {
+                val base = source?.get("base")?.jsonPrimitive?.contentOrNull.orEmpty().trimEnd('/').lowercase()
+                "openlist:$base"
+            }
             "emby" -> {
                 val base = source?.get("base")?.jsonPrimitive?.contentOrNull.orEmpty().trimEnd('/').lowercase()
                 "emby:$base"
@@ -127,8 +133,10 @@ object LibraryConsolidation {
                 when {
                     media.id.startsWith("tv:smb:") -> media.id.split(':').take(3).joinToString(":")
                     media.id.startsWith("tv:webdav:") -> media.id.split(':').take(3).joinToString(":")
+                    media.id.startsWith("tv:openlist:") -> media.id.split(':').take(3).joinToString(":")
                     media.id.startsWith("emby|") -> "emby:${media.id.substringAfter("emby|").substringBefore('|').lowercase()}"
                     media.id.startsWith("webdav|") -> "webdav:${media.id.substringAfter("webdav|").substringBefore('|').lowercase()}"
+                    media.id.startsWith("openlist|") -> "openlist:${media.id.substringAfter("openlist|").substringBefore('|').lowercase()}"
                     media.id.startsWith("smb://") -> "smb:${media.id.substringAfter("smb://").substringBefore('/').lowercase()}"
                     else -> "local"
                 }
@@ -531,6 +539,106 @@ class WebDavLibraryImportService(
                 continue
             }
             val entry = MediaLibraryEntryFactory.fromWebDavFile(
+                baseUrl = baseUrl,
+                filePath = filePath
+            )
+            mediaRepository.upsertScanned(entry.media)
+            if (entry.episodes.isEmpty()) {
+                importedMovies += 1
+                importedIds += entry.media.id
+            } else {
+                if (touchedShows.add(entry.media.id)) importedShows += 1
+                importedEpisodes += entry.episodes.size
+                episodesByShow.getOrPut(entry.media.id) { mutableListOf() } += entry.episodes
+            }
+        }
+
+        if (importedMovies == 0 && importedEpisodes == 0) {
+            throw LibraryImportError.NoVideoFilesFound()
+        }
+
+        for ((showId, episodes) in episodesByShow) {
+            episodeRepository.upsertAll(episodes)
+            val finalId = mediaRepository.consolidateTvShow(showId, episodeRepository)
+            importedIds += finalId
+        }
+
+        return NetworkLibraryImportResult(
+            totalFiles = discoveredFiles.size,
+            importedMovies = importedMovies,
+            importedShows = importedShows,
+            importedEpisodes = importedEpisodes,
+            skippedFiles = skippedFiles,
+            importedMediaIds = importedIds.toList()
+        )
+    }
+}
+
+/**
+ * OpenList 目录递归导入服务。
+ */
+class OpenListLibraryImportService(
+    private val openListService: OpenListService,
+    private val mediaRepository: MediaRepository,
+    private val episodeRepository: EpisodeRepository
+) {
+    suspend fun importSelectedPaths(
+        config: OpenListConfig,
+        selectedPaths: List<String>,
+        onProgress: ((String) -> Unit)? = null
+    ): NetworkLibraryImportResult {
+        val cleanedSelection = selectedPaths.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanedSelection.isEmpty()) throw LibraryImportError.EmptySelection()
+
+        val discoveredFiles = mutableListOf<String>()
+        val visitedDirs = mutableSetOf<String>()
+        val seenFiles = mutableSetOf<String>()
+
+        suspend fun walkDirectory(dirPath: String, depth: Int) {
+            if (depth > 16) return
+            val normDir = OpenListService.normalizeDirPath(dirPath)
+            if (!visitedDirs.add(normDir)) return
+            onProgress?.invoke("正在扫描 OpenList 目录：$normDir")
+            val entries = openListService.listDir(config, normDir)
+            for (entry in entries) {
+                if (entry.isDirectory) {
+                    walkDirectory(entry.path, depth + 1)
+                } else if (MediaLibraryEntryFactory.isVideoPath(entry.name)) {
+                    val normFile = "/" + MediaLibraryEntryFactory.PosixPath.normalize(entry.path).trimStart('/')
+                    if (seenFiles.add(normFile)) {
+                        discoveredFiles += normFile
+                    }
+                }
+            }
+        }
+
+        for (rawSelected in cleanedSelection) {
+            val looksLikeDir = rawSelected.endsWith("/") || !MediaLibraryEntryFactory.isVideoPath(rawSelected)
+            if (looksLikeDir) {
+                walkDirectory(rawSelected, depth = 0)
+            } else {
+                val normFile = "/" + MediaLibraryEntryFactory.PosixPath.normalize(rawSelected).trimStart('/')
+                if (seenFiles.add(normFile)) discoveredFiles += normFile
+            }
+        }
+
+        if (discoveredFiles.isEmpty()) throw LibraryImportError.NoVideoFilesFound()
+
+        var importedMovies = 0
+        var importedShows = 0
+        var importedEpisodes = 0
+        var skippedFiles = 0
+        val importedIds = linkedSetOf<String>()
+        val touchedShows = linkedSetOf<String>()
+        val episodesByShow = linkedMapOf<String, MutableList<Episode>>()
+        val baseUrl = config.normalizedBaseUrl
+
+        for (filePath in discoveredFiles) {
+            if (MediaLibraryEntryFactory.isJunkPath(filePath)) {
+                skippedFiles += 1
+                continue
+            }
+            val entry = MediaLibraryEntryFactory.fromOpenListFile(
                 baseUrl = baseUrl,
                 filePath = filePath
             )
