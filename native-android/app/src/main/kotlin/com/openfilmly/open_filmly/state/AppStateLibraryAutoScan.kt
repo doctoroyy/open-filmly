@@ -166,6 +166,7 @@ private fun AppState.buildAutoScanService(): LibraryAutoScanService =
                     imageBaseUrl = config.tmdbImageBaseUrl,
                 ),
                 http = appHttp,
+                offlineCatalog = offlineCatalog,
             )
         },
         mutationLock = libraryMutationLock,

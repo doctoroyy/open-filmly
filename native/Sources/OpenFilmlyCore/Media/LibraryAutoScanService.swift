@@ -229,19 +229,21 @@ public final class LibraryAutoScanService: Sendable {
         }
     }
 
-    /// 第二阶段的准备：找出缺海报、并且现在该去匹配的条目。不联网；未配置 TMDB Key 时返回 `nil`。
+    /// 第二阶段的准备：找出缺海报、并且现在该去匹配的条目。不联网；未配置 TMDB Key 且无离线/免费源时返回 `nil`。
     public func planEnrichment(
         config: AppConfig,
         retryPolicy: MetadataMatchRetryPolicy = .respectBackoff
     ) async throws -> LibraryEnrichmentPlan? {
         let apiKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { return nil }
+        let syncService = metadataSyncProvider(config)
+        let hasFreeSource = syncService.offlineCatalog != nil || syncService.freeFallbackProvider != nil
+        guard !apiKey.isEmpty || hasFreeSource else { return nil }
         let missing = try await mediaRepository.idsWithoutPoster()
         guard !missing.isEmpty else {
             return LibraryEnrichmentPlan(apiKey: apiKey, dueIds: [], skippedByBackoff: 0)
         }
         // 记忆只是优化：读不出来就当作没有记忆，全部去匹配。
-        let filtered = try? await metadataSyncProvider(config).mediaIdsDueForMatching(
+        let filtered = try? await syncService.mediaIdsDueForMatching(
             missing, apiKey: apiKey, memory: matchMemory, retryPolicy: retryPolicy
         )
         return LibraryEnrichmentPlan(

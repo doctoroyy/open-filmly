@@ -144,8 +144,7 @@ public extension AppState {
         let pending = outcome.pendingEnrichItems
         if parts.isEmpty {
             if pending > 0 { return "已刷新，正在后台匹配 \(pending) 个条目的元数据" }
-            let hasKey = !config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            return hasKey ? "已刷新，暂无需要匹配的条目" : "已刷新（未配置 TMDB Key，无法自动匹配海报）"
+            return "已刷新，暂无需要匹配的条目"
         }
         let summary = "刷新完成：\(parts.joined(separator: " · "))"
         return pending > 0 ? "\(summary)，正在后台匹配 \(pending) 个条目" : summary
@@ -167,8 +166,24 @@ public extension AppState {
     }
 
     func runLibraryAutoScan(origin: LibraryRefreshOrigin) async -> LibraryAutoScanOutcome {
-        guard let appDatabase else { return LibraryAutoScanOutcome() }
-        let service = LibraryAutoScanService(appDatabase: appDatabase, mutationLock: libraryMutationLock)
+        guard let appDatabase, let mediaRepo else { return LibraryAutoScanOutcome() }
+        let epRepo = episodeRepo
+        let service = LibraryAutoScanService(
+            appDatabase: appDatabase,
+            metadataSyncProvider: { syncConfig in
+                LibraryMetadataSyncService(
+                    mediaRepository: mediaRepo,
+                    episodeRepository: epRepo,
+                    tmdb: TmdbMetadataService(
+                        baseUri: TmdbMetadataService.normalizeApiBaseUri(syncConfig.tmdbApiBaseUrl),
+                        imageBaseUrl: syncConfig.tmdbImageBaseUrl
+                    ),
+                    offlineCatalog: AppState.sourcesOpenOfflineCatalog(for: syncConfig),
+                    freeFallbackProvider: FreePublicMetadataProvider()
+                )
+            },
+            mutationLock: libraryMutationLock
+        )
         let cfg = config
 
         let local: LibraryAutoScanResult

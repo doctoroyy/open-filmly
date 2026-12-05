@@ -167,19 +167,20 @@ class LibraryAutoScanService(
         result
     }
 
-    /** 第二阶段的准备：找出缺海报、并且现在该去匹配的条目。不联网；未配置 TMDB Key 时返回 `null`。 */
+    /** 第二阶段的准备：找出缺海报、并且现在该去匹配的条目。不联网；未配置 TMDB Key 且无离线目录时返回 `null`。 */
     suspend fun planEnrichment(
         config: AppConfig,
         retryPolicy: MetadataMatchRetryPolicy = MetadataMatchRetryPolicy.RESPECT_BACKOFF,
     ): LibraryEnrichmentPlan? {
         val apiKey = config.tmdbApiKey.trim()
-        if (apiKey.isEmpty()) return null
+        val syncService = metadataSyncProvider(config)
+        if (apiKey.isEmpty() && syncService.offlineCatalog == null) return null
         val missing = mediaRepository.idsWithoutPoster()
         if (missing.isEmpty()) {
             return LibraryEnrichmentPlan(apiKey = apiKey, dueIds = emptyList(), skippedByBackoff = 0)
         }
         val filtered = runCatching {
-            metadataSyncProvider(config).mediaIdsDueForMatching(
+            syncService.mediaIdsDueForMatching(
                 mediaIds = missing,
                 apiKey = apiKey,
                 memory = matchMemory,

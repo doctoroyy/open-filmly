@@ -86,13 +86,29 @@ public extension AppState {
         config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 为指定条目补全 TMDB 元数据；未配置 TMDB Key 或列表为空时返回 nil。
+    /// 打开本地离线元数据库（优先使用配置路径，否则回落到应用数据目录 `offline_catalog.db`）。
+    nonisolated static func sourcesOpenOfflineCatalog(for cfg: AppConfig) -> OfflineMetadataCatalog? {
+        let customPath = cfg.offlineCatalogPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPath: String
+        if !customPath.isEmpty {
+            targetPath = customPath
+        } else {
+            let fm = FileManager.default
+            let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+            let dir = base.appendingPathComponent("OpenFilmlyNative", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            targetPath = dir.appendingPathComponent("offline_catalog.db").path
+        }
+        return try? OfflineMetadataCatalog(path: targetPath)
+    }
+
+    /// 为指定条目补全元数据（优先本地离线目录 → 免 Key 免费公开源 → TMDB）；列表为空时返回 nil。
     ///
     /// 这里都是用户显式发起的操作（导入 / 重扫目录后补全、「重新匹配元数据」），所以无视之前的
     ///「匹配失败」记忆逐个重试；结果照常写回记忆，供启动扫描与首页刷新按退避间隔跳过。
     func sourcesEnrichMetadata(mediaIds: [String]) async throws -> LibraryMetadataSyncResult? {
         let apiKey = sourcesTmdbApiKey
-        guard !apiKey.isEmpty, !mediaIds.isEmpty, let mediaRepo, let appDatabase else { return nil }
+        guard !mediaIds.isEmpty, let mediaRepo, let appDatabase else { return nil }
         let llmClient = sourcesReadyLlmClient
         let service = LibraryMetadataSyncService(
             mediaRepository: mediaRepo,
@@ -100,7 +116,9 @@ public extension AppState {
             tmdb: TmdbMetadataService(
                 baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
                 imageBaseUrl: config.tmdbImageBaseUrl
-            )
+            ),
+            offlineCatalog: Self.sourcesOpenOfflineCatalog(for: config),
+            freeFallbackProvider: FreePublicMetadataProvider()
         )
         return try await service.enrich(
             mediaIds: mediaIds,
@@ -427,9 +445,8 @@ public extension AppState {
         return true
     }
 
-    /// 「重新匹配元数据」：强制刷新全部条目（或只补缺海报的条目）的 TMDB 元数据。返回 Snackbar 文案。
+    /// 「重新匹配元数据」：强制刷新全部条目（或只补缺海报的条目）的元数据（支持免费离线目录与免 Key 公开源）。返回 Snackbar 文案。
     func sourcesRefreshMetadata(forceAll: Bool) async -> String {
-        guard !sourcesTmdbApiKey.isEmpty else { return "请先在设置中配置 TMDB API Key" }
         guard let mediaRepo else { return "元数据刷新失败：媒体库尚未就绪" }
         do {
             let ids = forceAll ? try await mediaRepo.allIds() : try await mediaRepo.idsWithoutPoster()
@@ -439,7 +456,7 @@ public extension AppState {
             // 后台如果正在自动匹配，让位给这次显式的全量重试，避免同一批条目被请求两遍。
             cancelLibraryEnrichment()
             guard let result = try await sourcesEnrichMetadata(mediaIds: ids) else {
-                return "请先在设置中配置 TMDB API Key"
+                return "元数据刷新失败：媒体库尚未就绪"
             }
             await sourcesInvalidateLibraryViews()
             if let reason = result.abortReason {

@@ -338,7 +338,8 @@ suspend fun AppState.sourcesEnrichMetadata(
             mediaRepository = mediaRepository,
             episodeRepository = episodeRepository,
             tmdbService = service,
-            http = appHttp
+            http = appHttp,
+            offlineCatalog = offlineCatalog
         ).enrichByIds(
             mediaIds = mediaIds,
             tmdbApiKey = cfg.tmdbApiKey,
@@ -638,12 +639,10 @@ suspend fun AppState.sourcesScanAllLocalFolders(): Pair<LibraryScanResult, Int> 
         folders = folders,
         scannedIds = scanResult.importedMediaIds.toSet()
     )
-    if (cfg.tmdbApiKey.isNotBlank()) {
-        val missingIds = sourcesIdsWithoutPoster()
-        if (missingIds.isNotEmpty()) {
-            sourcesEnrichMetadata(missingIds)
-            return scanResult to pruned
-        }
+    val missingIds = sourcesIdsWithoutPoster()
+    if (missingIds.isNotEmpty()) {
+        sourcesEnrichMetadata(missingIds)
+        return scanResult to pruned
     }
     refreshState()
     return scanResult to pruned

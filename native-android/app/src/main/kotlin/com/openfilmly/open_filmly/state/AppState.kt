@@ -29,6 +29,7 @@ import com.openfilmly.core.media.LibraryMutationLock
 import com.openfilmly.core.media.LibraryScannerService
 import com.openfilmly.core.media.LibraryShelfClassifier
 import com.openfilmly.core.media.LibrarySnapshot
+import com.openfilmly.core.media.OfflineMetadataCatalog
 import com.openfilmly.core.media.TmdbMetadataService
 import com.openfilmly.core.models.AgentConversationMessage
 import com.openfilmly.core.models.AppConfig
@@ -142,6 +143,7 @@ class AppState(
     private val dbDir = File(appContext.filesDir, "filmly_db").apply { mkdirs() }
     val appDatabase = AppDatabase(AndroidSqlDriver(appContext, File(dbDir, "open_filmly.db").absolutePath))
     val intelDatabase = IntelligenceDatabase(AndroidSqlDriver(appContext, File(dbDir, "open_filmly_intel.db").absolutePath))
+    val offlineCatalog = OfflineMetadataCatalog(AndroidSqlDriver(appContext, File(dbDir, "offline_catalog.db").absolutePath))
 
     val mediaRepository = MediaRepository(appDatabase)
     val episodeRepository = EpisodeRepository(appDatabase)

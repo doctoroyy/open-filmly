@@ -352,6 +352,51 @@ private suspend fun LibraryMetadataSyncService.matchOutcome(
     }
 
     val year = (searchYear ?: media.year).trim()
+    val cleanKey = apiKey.trim()
+
+    // 0. 优先检索本地离线 SQLite 元数据库（0 费用、毫秒级、断网可用）。
+    val catalog = offlineCatalog
+    if (catalog != null) {
+        for (type in searchTypes) {
+            for (title in searchTitles) {
+                val hit = runCatching {
+                    catalog.searchBestMatch(
+                        query = title,
+                        type = type,
+                        year = year.ifEmpty { null },
+                        imageBaseUrl = service.imageRootUrl,
+                    )
+                }.getOrNull()
+                if (hit != null) {
+                    val detailsObj = JsonObject(
+                        buildMap {
+                            if (hit.tmdbId > 0) put("tmdbId", JsonPrimitive(hit.tmdbId))
+                            put("overview", JsonPrimitive(hit.overview))
+                            put("backdropPath", JsonPrimitive(hit.backdropPath.orEmpty()))
+                            put("releaseDate", JsonPrimitive(hit.releaseDate ?: hit.year))
+                            put("genres", JsonArray(hit.genres.map { JsonPrimitive(it) }))
+                            put("metadataSource", JsonPrimitive("offline_catalog"))
+                        }
+                    )
+                    return MatchOutcome.Matched(
+                        TmdbMetadataPayload(
+                            title = hit.title.ifBlank { media.title },
+                            year = hit.year.ifBlank { media.year },
+                            type = if (hit.type != MediaType.UNKNOWN) hit.type else media.type,
+                            posterPath = hit.posterPath,
+                            rating = hit.rating,
+                            detailsJson = detailsObj.toString(),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    if (cleanKey.isEmpty()) {
+        return MatchOutcome.NoMatch
+    }
+
     var transientMessage: String? = null
 
     for (type in searchTypes) {
