@@ -672,17 +672,23 @@ public final class LibraryMetadataSyncService: Sendable {
     let mediaRepository: MediaRepository
     let episodeRepository: EpisodeRepository?
     let tmdb: TmdbMetadataService
+    let offlineCatalog: OfflineMetadataCatalog?
+    let freeFallbackProvider: FreePublicMetadataProvider?
     let posterPrefetcher: PosterPrefetcher
 
     public init(
         mediaRepository: MediaRepository,
         episodeRepository: EpisodeRepository? = nil,
         tmdb: TmdbMetadataService,
+        offlineCatalog: OfflineMetadataCatalog? = nil,
+        freeFallbackProvider: FreePublicMetadataProvider? = nil,
         posterPrefetcher: PosterPrefetcher? = nil
     ) {
         self.mediaRepository = mediaRepository
         self.episodeRepository = episodeRepository
         self.tmdb = tmdb
+        self.offlineCatalog = offlineCatalog
+        self.freeFallbackProvider = freeFallbackProvider
         self.posterPrefetcher = posterPrefetcher ?? { url in
             await FilmlyImageCache.shared.prefetch(urls: [url])
         }

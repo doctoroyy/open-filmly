@@ -1,5 +1,7 @@
 package com.openfilmly.core.media
 
+import com.openfilmly.core.database.SqlDriver
+import com.openfilmly.core.models.FilmlyDateCoding
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
 import com.openfilmly.core.network.HttpRequest
@@ -7,10 +9,14 @@ import com.openfilmly.core.network.HttpTransport
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.abs
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -199,5 +205,150 @@ class TmdbMetadataService(
             genres = genreNames,
             releaseDate = dateStr?.takeIf { it.isNotBlank() }
         )
+    }
+}
+
+/** 离线 SQLite 元数据库条目（与 `scripts/build_offline_catalog.py` 生成的 `offline_catalog.db` 一致）。 */
+data class OfflineCatalogEntry(
+    val tmdbId: Int,
+    val mediaType: MediaType,
+    val title: String,
+    val originalTitle: String = "",
+    val year: String = "",
+    val overview: String = "",
+    val posterPath: String? = null,
+    val backdropPath: String? = null,
+    val rating: String? = null,
+    val genres: List<String> = emptyList()
+)
+
+/** 可插拔本地 SQLite 离线影视元数据库（0 费用、断网可用、在线命中自动回写缓存）。 */
+class OfflineMetadataCatalog(private val driver: SqlDriver) {
+    private val json = Json { ignoreUnknownKeys = true }
+    @Volatile private var schemaReady = false
+
+    suspend fun ensureInitialized() {
+        if (schemaReady) return
+        driver.execute(
+            """
+            CREATE TABLE IF NOT EXISTS catalog_entries (
+                tmdb_id INTEGER NOT NULL,
+                media_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                original_title TEXT NOT NULL DEFAULT '',
+                normalized_title TEXT NOT NULL DEFAULT '',
+                year TEXT NOT NULL DEFAULT '',
+                overview TEXT NOT NULL DEFAULT '',
+                poster_path TEXT,
+                backdrop_path TEXT,
+                rating TEXT,
+                genres_json TEXT NOT NULL DEFAULT '[]',
+                popularity REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (tmdb_id, media_type)
+            );
+            """.trimIndent()
+        )
+        driver.execute("CREATE INDEX IF NOT EXISTS idx_catalog_norm_title ON catalog_entries(normalized_title);")
+        schemaReady = true
+    }
+
+    suspend fun entryCount(): Int {
+        ensureInitialized()
+        val rows = driver.query("SELECT COUNT(*) AS cnt FROM catalog_entries;")
+        return (rows.firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
+    }
+
+    suspend fun upsert(entry: OfflineCatalogEntry, popularity: Double = 0.0) {
+        ensureInitialized()
+        val genresJson = buildJsonArray { entry.genres.forEach { add(JsonPrimitive(it)) } }.toString()
+        val norm = normalizeTitle(entry.title.ifBlank { entry.originalTitle })
+        val now = FilmlyDateCoding.nowString()
+        driver.execute(
+            """
+            INSERT INTO catalog_entries (
+                tmdb_id, media_type, title, original_title, normalized_title,
+                year, overview, poster_path, backdrop_path, rating, genres_json, popularity, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tmdb_id, media_type) DO UPDATE SET
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE catalog_entries.title END,
+                original_title = CASE WHEN excluded.original_title != '' THEN excluded.original_title ELSE catalog_entries.original_title END,
+                normalized_title = CASE WHEN excluded.normalized_title != '' THEN excluded.normalized_title ELSE catalog_entries.normalized_title END,
+                year = CASE WHEN excluded.year != '' THEN excluded.year ELSE catalog_entries.year END,
+                overview = CASE WHEN excluded.overview != '' THEN excluded.overview ELSE catalog_entries.overview END,
+                poster_path = COALESCE(NULLIF(excluded.poster_path, ''), catalog_entries.poster_path),
+                backdrop_path = COALESCE(NULLIF(excluded.backdrop_path, ''), catalog_entries.backdrop_path),
+                rating = COALESCE(NULLIF(excluded.rating, ''), catalog_entries.rating),
+                genres_json = CASE WHEN excluded.genres_json != '[]' THEN excluded.genres_json ELSE catalog_entries.genres_json END,
+                popularity = MAX(catalog_entries.popularity, excluded.popularity),
+                updated_at = excluded.updated_at;
+            """.trimIndent(),
+            listOf(
+                entry.tmdbId, entry.mediaType.rawValue, entry.title, entry.originalTitle, norm,
+                entry.year, entry.overview, entry.posterPath, entry.backdropPath, entry.rating,
+                genresJson, popularity, now
+            )
+        )
+    }
+
+    suspend fun searchBestMatch(
+        query: String,
+        type: MediaType = MediaType.UNKNOWN,
+        year: String? = null,
+        imageBaseUrl: String = TmdbMetadataService.DEFAULT_IMAGE_BASE_URL
+    ): TmdbSearchMatch? {
+        ensureInitialized()
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return null
+        val norm = normalizeTitle(cleaned)
+        val like = "%$cleaned%"
+        val normLike = "%$norm%"
+        val sql = buildString {
+            append("SELECT tmdb_id, media_type, title, year, overview, poster_path, backdrop_path, rating, genres_json FROM catalog_entries ")
+            append("WHERE (normalized_title = ? OR title LIKE ? OR original_title LIKE ? OR normalized_title LIKE ?)")
+            if (type != MediaType.UNKNOWN) append(" AND media_type = ?")
+            append(" ORDER BY (CASE WHEN normalized_title = ? THEN 0 ELSE 1 END), popularity DESC LIMIT 10;")
+        }
+        val args = mutableListOf<Any?>(norm, like, like, normLike)
+        if (type != MediaType.UNKNOWN) args += type.rawValue
+        args += norm
+        val rows = driver.query(sql, args)
+        val targetYear = year?.take(4)?.toIntOrNull()
+        return rows.mapNotNull { row ->
+            val id = (row["tmdb_id"] as? Number)?.toInt() ?: return@mapNotNull null
+            val rowYear = row["year"]?.toString().orEmpty()
+            val diff = if (targetYear != null) rowYear.take(4).toIntOrNull()?.let { abs(it - targetYear) } ?: 50 else 50
+            val genres = runCatching {
+                json.parseToJsonElement(row["genres_json"]?.toString().orEmpty().ifBlank { "[]" }).jsonArray
+                    .mapNotNull { it.jsonPrimitive.contentOrNull }
+            }.getOrDefault(emptyList())
+            diff to TmdbSearchMatch(
+                tmdbId = id,
+                title = row["title"]?.toString().orEmpty(),
+                year = rowYear,
+                type = MediaType.fromRaw(row["media_type"]?.toString()),
+                overview = row["overview"]?.toString().orEmpty(),
+                posterPath = resolveArtwork(row["poster_path"]?.toString(), "w500", imageBaseUrl),
+                backdropPath = resolveArtwork(row["backdrop_path"]?.toString(), "w780", imageBaseUrl),
+                rating = row["rating"]?.toString()?.takeIf { it.isNotBlank() },
+                genres = genres,
+                releaseDate = rowYear.takeIf { it.isNotBlank() }
+            )
+        }.minByOrNull { it.first }?.second
+    }
+
+    companion object {
+        fun normalizeTitle(raw: String): String {
+            val lower = raw.trim().lowercase()
+            return lower.replace(Regex("""[^\p{L}\p{N}]+"""), "").ifEmpty { lower }
+        }
+
+        private fun resolveArtwork(raw: String?, size: String, imageBaseUrl: String): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+            val clean = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+            return "${imageBaseUrl.trimEnd('/')}/$size$clean"
+        }
     }
 }

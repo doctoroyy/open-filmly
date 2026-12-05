@@ -20,8 +20,8 @@ enum AiPrivacyConsent {
         let llm = appState.config.effectiveLlmSettings
         let activeId = llm.activeProviderId
         guard llm.isProviderConfigured(activeId) else { return false }
-        // 本地 Ollama 服务不上传数据到第三方，免弹窗。
-        if activeId == LlmProviderPresets.ollama.id {
+        // 本地 Ollama / llama.cpp 服务不上传数据到第三方，免弹窗。
+        if LlmProviderPresets.isLocalProvider(activeId) {
             return false
         }
         return !UserDefaults.standard.bool(forKey: storageKey)

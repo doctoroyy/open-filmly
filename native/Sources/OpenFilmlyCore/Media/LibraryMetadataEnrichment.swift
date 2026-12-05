@@ -322,6 +322,46 @@ extension LibraryMetadataSyncService {
         }
 
         let year = searchYear ?? media.year
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 0. 优先检索本地离线 SQLite 元数据库（0 费用、毫秒级、断网可用）。
+        if let offlineCatalog {
+            for type in searchTypes {
+                for title in searchTitles {
+                    if let hits = try? await offlineCatalog.search(
+                        query: title,
+                        type: type,
+                        year: year.isEmpty ? nil : year,
+                        imageBaseUrl: tmdb.imageBaseUrl,
+                        limit: 1
+                    ), let first = hits.first,
+                       let payload = try? await offlineCatalog.fetchDetails(
+                           tmdbId: first.id,
+                           type: first.type,
+                           imageBaseUrl: tmdb.imageBaseUrl
+                       ) {
+                        return .matched(payload)
+                    }
+                }
+            }
+        }
+
+        // 1. 未配置 TMDB Key 时，自动降级到免 Key 免费公开源（电影走 iTunes CN，剧集走 TVMaze）。
+        if trimmedKey.isEmpty, let freeFallbackProvider {
+            for type in searchTypes {
+                for title in searchTitles {
+                    if let payload = await freeFallbackProvider.lookup(
+                        title: title,
+                        type: type,
+                        year: year.isEmpty ? nil : year
+                    ) {
+                        return .matched(payload)
+                    }
+                }
+            }
+            return .noMatch
+        }
+
         var transientMessage: String?
 
         /// 返回 `.invalidKey` 表示应立即终止；否则记录瞬时错误（如果是）并继续下一个候选。
@@ -358,7 +398,7 @@ extension LibraryMetadataSyncService {
                             type: type,
                             year: year.isEmpty ? nil : year,
                             language: language,
-                            apiKey: apiKey
+                            apiKey: trimmedKey
                         )
                         if let first = results.first {
                             hit = first
@@ -370,7 +410,29 @@ extension LibraryMetadataSyncService {
                 }
                 guard let hit else { continue }
                 do {
-                    return .matched(try await tmdb.fetchDetails(tmdbId: hit.id, type: type, apiKey: apiKey))
+                    let payload = try await tmdb.fetchDetails(tmdbId: hit.id, type: type, apiKey: trimmedKey)
+                    // 在线命中后自动回写到本地离线目录，越用越全。
+                    if let offlineCatalog {
+                        let parsedDetails = LibraryConsolidation.jsonObject(payload.detailsJson)
+                        let overview = parsedDetails?["overview"] as? String ?? ""
+                        let backdrop = parsedDetails?["backdropPath"] as? String
+                        let genres = parsedDetails?["genres"] as? [String] ?? []
+                        try? await offlineCatalog.upsert(
+                            OfflineCatalogEntry(
+                                tmdbId: hit.id,
+                                mediaType: payload.type,
+                                title: payload.title,
+                                originalTitle: title,
+                                year: payload.year,
+                                overview: overview,
+                                posterPath: payload.posterPath,
+                                backdropPath: backdrop,
+                                rating: payload.rating,
+                                genres: genres
+                            )
+                        )
+                    }
+                    return .matched(payload)
                 } catch {
                     if let fatal = classify(error, notFoundIsDefinitive: true) { return fatal }
                 }

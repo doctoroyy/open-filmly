@@ -754,7 +754,8 @@ class LibraryMetadataSyncService(
     internal val mediaRepository: MediaRepository,
     internal val episodeRepository: EpisodeRepository,
     internal val tmdbService: TmdbMetadataService?,
-    internal val http: HttpTransport
+    internal val http: HttpTransport,
+    internal val offlineCatalog: OfflineMetadataCatalog? = null
 ) {
     suspend fun enrichByIds(
         mediaIds: List<String>,
@@ -762,10 +763,13 @@ class LibraryMetadataSyncService(
         llmSettings: LlmSettings? = null,
         onProgress: ((Int, Int, String) -> Unit)? = null
     ): LibraryMetadataSyncResult {
-        val service = tmdbService ?: return LibraryMetadataSyncResult(mediaIds.size, 0, mediaIds.size)
         val cleanKey = tmdbApiKey.trim()
-        if (cleanKey.isEmpty() || mediaIds.isEmpty()) {
-            return LibraryMetadataSyncResult(mediaIds.size, 0, if (cleanKey.isEmpty()) mediaIds.size else 0)
+        if (mediaIds.isEmpty()) {
+            return LibraryMetadataSyncResult(0, 0, 0)
+        }
+        val service = tmdbService
+        if (cleanKey.isEmpty() && offlineCatalog == null) {
+            return LibraryMetadataSyncResult(mediaIds.size, 0, mediaIds.size)
         }
 
         var enriched = 0
@@ -776,6 +780,38 @@ class LibraryMetadataSyncService(
             onProgress?.invoke(idx + 1, distinctIds.size, media.title)
             try {
                 var queryTitle = MediaLibraryEntryFactory.cleanTitle(media.title).ifEmpty { media.title }
+
+                // 0. 优先检索本地离线 SQLite 元数据库（0 费用、毫秒级、断网可用）
+                val offlineHit = offlineCatalog?.searchBestMatch(
+                    query = queryTitle,
+                    type = media.type,
+                    year = media.year.ifBlank { null },
+                    imageBaseUrl = service?.imageRootUrl ?: TmdbMetadataService.DEFAULT_IMAGE_BASE_URL
+                )
+                if (offlineHit != null) {
+                    val hydrated = media.copy(
+                        title = offlineHit.title.ifBlank { media.title },
+                        year = offlineHit.year.ifBlank { media.year },
+                        type = if (offlineHit.type != MediaType.UNKNOWN) offlineHit.type else media.type,
+                        overview = offlineHit.overview.ifBlank { media.overview.orEmpty() }.ifBlank { null },
+                        posterPath = offlineHit.posterPath ?: media.posterPath,
+                        backdropPath = offlineHit.backdropPath ?: media.backdropPath,
+                        rating = offlineHit.rating ?: media.rating,
+                        genres = offlineHit.genres.ifEmpty { media.genres },
+                        tmdbId = offlineHit.tmdbId.takeIf { it > 0 } ?: media.tmdbId,
+                        releaseDate = offlineHit.releaseDate ?: media.releaseDate,
+                        lastUpdated = FilmlyDateCoding.nowString()
+                    )
+                    mediaRepository.upsert(hydrated)
+                    enriched += 1
+                    continue
+                }
+
+                if (service == null || cleanKey.isEmpty()) {
+                    failed += 1
+                    continue
+                }
+
                 var searchHits = service.searchAll(queryTitle, cleanKey, media.type)
                 if (searchHits.isEmpty() && llmSettings != null) {
                     val recognized = recognizeTitleWithLlm(media.title, llmSettings)

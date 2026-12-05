@@ -266,6 +266,16 @@ public enum LlmProviderPresets {
         requiresApiKey: false
     )
 
+    public static let llamacpp = LlmProviderPreset(
+        id: "llamacpp",
+        displayName: "llama.cpp 本地",
+        kind: .openaiCompatible,
+        defaultBaseUrl: "http://localhost:8080/v1",
+        defaultModel: "qwen3.5-0.8b-instruct",
+        suggestedModels: ["qwen3.5-0.8b-instruct", "qwen2.5-1.5b-instruct", "gemma-3-1b-it", "qwen2.5-3b-instruct"],
+        requiresApiKey: false
+    )
+
     public static let custom = LlmProviderPreset(
         id: "custom",
         displayName: "自定义 OpenAI 兼容",
@@ -278,7 +288,7 @@ public enum LlmProviderPresets {
 
     public static let all: [LlmProviderPreset] = [
         gemini, openai, anthropic, deepseek, openrouter,
-        qwen, moonshot, zhipu, siliconflow, ollama, custom,
+        qwen, moonshot, zhipu, siliconflow, ollama, llamacpp, custom,
     ]
 
     public static func findById(_ id: String) -> LlmProviderPreset? {
@@ -287,6 +297,19 @@ public enum LlmProviderPresets {
 
     public static func byIdOrCustom(_ id: String) -> LlmProviderPreset {
         findById(id) ?? custom
+    }
+
+    /// 判断服务商是否为纯本地推理引擎（无需上传云端、免隐私同意弹窗）。
+    public static func isLocalProvider(_ id: String) -> Bool {
+        id == ollama.id || id == llamacpp.id
+    }
+
+    /// 判断当前是否为 0.5B–3B 级别轻量本地模型，用于自动启用精简高信噪比 System Prompt。
+    public static func isCompactLocalModel(providerId: String, model: String) -> Bool {
+        guard isLocalProvider(providerId) else { return false }
+        let m = model.lowercased()
+        let tokens = ["0.5b", "0.6b", "0.8b", "1b", "1.5b", "1.7b", "2b", "3b", "mini", "tiny", "nano"]
+        return providerId == llamacpp.id || tokens.contains { m.contains($0) }
     }
 }
 
@@ -420,6 +443,14 @@ public struct AppConfig: Codable, Hashable, Sendable {
     public var crashReportingEnabled: Bool
     /// Sentry DSN 地址（留空时仅回退构建环境变量/Info.plist 默认值）。
     public var sentryDsn: String
+    /// 本地 llama-server 可执行文件路径（留空自动探测）。
+    public var llamaServerPath: String
+    /// 本地 GGUF 小模型文件路径（供桌面端一键拉起 llama-server）。
+    public var llamaModelPath: String
+    /// 可选 LoRA 特异化微调适配器（.gguf）路径。
+    public var llamaLoraPath: String
+    /// 可选离线 SQLite 元数据库路径（offline_catalog.db，留空使用默认应用目录）。
+    public var offlineCatalogPath: String
     /// 外观主题偏好：`"dark"`（默认暗夜影院）、`"light"`（暖纸浅色）或 `"system"`（跟随系统）。
     public var themeMode: String
 
@@ -458,6 +489,10 @@ public struct AppConfig: Codable, Hashable, Sendable {
         resourceSources: [ResourceSource] = [],
         crashReportingEnabled: Bool = true,
         sentryDsn: String = "",
+        llamaServerPath: String = "",
+        llamaModelPath: String = "",
+        llamaLoraPath: String = "",
+        offlineCatalogPath: String = "",
         themeMode: String = "dark"
     ) {
         self.smbHost = smbHost
@@ -494,6 +529,10 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.resourceSources = resourceSources
         self.crashReportingEnabled = crashReportingEnabled
         self.sentryDsn = sentryDsn
+        self.llamaServerPath = llamaServerPath
+        self.llamaModelPath = llamaModelPath
+        self.llamaLoraPath = llamaLoraPath
+        self.offlineCatalogPath = offlineCatalogPath
         self.themeMode = themeMode
     }
 
@@ -533,6 +572,10 @@ public struct AppConfig: Codable, Hashable, Sendable {
         resourceSources = try c.decodeIfPresent([ResourceSource].self, forKey: .resourceSources) ?? []
         crashReportingEnabled = try c.decodeIfPresent(Bool.self, forKey: .crashReportingEnabled) ?? true
         sentryDsn = try c.decodeIfPresent(String.self, forKey: .sentryDsn) ?? ""
+        llamaServerPath = try c.decodeIfPresent(String.self, forKey: .llamaServerPath) ?? ""
+        llamaModelPath = try c.decodeIfPresent(String.self, forKey: .llamaModelPath) ?? ""
+        llamaLoraPath = try c.decodeIfPresent(String.self, forKey: .llamaLoraPath) ?? ""
+        offlineCatalogPath = try c.decodeIfPresent(String.self, forKey: .offlineCatalogPath) ?? ""
         let rawTheme = try c.decodeIfPresent(String.self, forKey: .themeMode)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         themeMode = rawTheme.isEmpty ? "dark" : rawTheme
     }

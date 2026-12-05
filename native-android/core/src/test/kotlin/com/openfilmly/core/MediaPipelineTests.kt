@@ -5,13 +5,17 @@ import com.openfilmly.core.database.EpisodeRepository
 import com.openfilmly.core.database.JdbcSqlDriver
 import com.openfilmly.core.database.MediaRepository
 import com.openfilmly.core.media.DiscoveredVideoEntry
+import com.openfilmly.core.media.LibraryMetadataSyncService
 import com.openfilmly.core.media.LibraryScannerService
 import com.openfilmly.core.media.LibraryShelfClassifier
+import com.openfilmly.core.media.OfflineCatalogEntry
+import com.openfilmly.core.media.OfflineMetadataCatalog
 import com.openfilmly.core.media.SubtitleDiscoveryService
 import com.openfilmly.core.media.SubtitleParser
 import com.openfilmly.core.media.TitleCleanup
 import com.openfilmly.core.media.TmdbMetadataService
 import com.openfilmly.core.models.LibraryShelf
+import com.openfilmly.core.models.LlmProviderPresets
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
 import com.openfilmly.core.network.HttpRequest
@@ -149,5 +153,45 @@ class MediaPipelineTests {
             )
         )
         db.driver.close()
+    }
+
+    @Test
+    fun `offline metadata catalog and llamacpp preset work without api keys`() = runTest {
+        val catalogDriver = JdbcSqlDriver(":memory:")
+        val catalog = OfflineMetadataCatalog(catalogDriver)
+        catalog.upsert(
+            OfflineCatalogEntry(
+                tmdbId = 157336,
+                mediaType = MediaType.MOVIE,
+                title = "星际穿越",
+                originalTitle = "Interstellar",
+                year = "2014",
+                overview = "穿越虫洞寻找人类新家园。",
+                posterPath = "/interstellar.jpg",
+                rating = "8.7",
+                genres = listOf("科幻")
+            ),
+            popularity = 99.0
+        )
+        assertEquals(1, catalog.entryCount())
+
+        val db = AppDatabase(JdbcSqlDriver(":memory:"))
+        val mediaRepo = MediaRepository(db)
+        val epRepo = EpisodeRepository(db)
+        mediaRepo.upsert(Media(id = "m-off", title = "Interstellar", year = "2014", type = MediaType.MOVIE, path = "/Movies/interstellar.mkv"))
+        val noopHttp = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(404)
+        }
+        val sync = LibraryMetadataSyncService(mediaRepo, epRepo, TmdbMetadataService(noopHttp), noopHttp, catalog)
+        val res = sync.enrichByIds(listOf("m-off"), tmdbApiKey = "")
+        assertEquals(1, res.enriched)
+        assertEquals("星际穿越", mediaRepo.findById("m-off")?.title)
+
+        assertFalse(LlmProviderPresets.llamacpp.requiresApiKey)
+        assertTrue(LlmProviderPresets.isLocalProvider(LlmProviderPresets.llamacpp.id))
+        assertTrue(LlmProviderPresets.isCompactLocalModel(LlmProviderPresets.llamacpp.id, "qwen3.5-0.8b-instruct"))
+
+        db.driver.close()
+        catalogDriver.close()
     }
 }

@@ -154,6 +154,15 @@ object LlmProviderPresets {
         suggestedModels = listOf("llama3.2", "qwen2.5:7b", "deepseek-r1:8b"),
         requiresApiKey = false,
     )
+    val llamacpp = LlmProviderPreset(
+        id = "llamacpp",
+        displayName = "llama.cpp 本地",
+        kind = LlmProviderKind.OPENAI_COMPATIBLE,
+        defaultBaseUrl = "http://localhost:8080/v1",
+        defaultModel = "qwen3.5-0.8b-instruct",
+        suggestedModels = listOf("qwen3.5-0.8b-instruct", "qwen2.5-1.5b-instruct", "gemma-3-1b-it", "qwen2.5-3b-instruct"),
+        requiresApiKey = false,
+    )
     val custom = LlmProviderPreset(
         id = "custom",
         displayName = "自定义 OpenAI 兼容",
@@ -166,11 +175,22 @@ object LlmProviderPresets {
 
     val all: List<LlmProviderPreset> = listOf(
         gemini, openai, anthropic, deepseek, openrouter,
-        qwen, moonshot, zhipu, siliconflow, ollama, custom,
+        qwen, moonshot, zhipu, siliconflow, ollama, llamacpp, custom,
     )
 
     fun findById(id: String): LlmProviderPreset? = all.firstOrNull { it.id == id }
     fun byIdOrCustom(id: String): LlmProviderPreset = findById(id) ?: custom
+
+    /** 判断服务商是否为纯本地推理引擎（免云端隐私弹窗）。 */
+    fun isLocalProvider(id: String): Boolean = id == ollama.id || id == llamacpp.id
+
+    /** 判断是否为 0.5B–3B 级别轻量本地模型，用于自动启用精简 System Prompt。 */
+    fun isCompactLocalModel(providerId: String, model: String): Boolean {
+        if (!isLocalProvider(providerId)) return false
+        val m = model.lowercase()
+        val tokens = listOf("0.5b", "0.6b", "0.8b", "1b", "1.5b", "1.7b", "2b", "3b", "mini", "tiny", "nano")
+        return providerId == llamacpp.id || tokens.any { m.contains(it) }
+    }
 }
 
 /** 单个模型服务商接入凭证配置。 */
@@ -302,6 +322,10 @@ data class AppConfig(
     val resourceSources: List<ResourceSource> = emptyList(),
     val crashReportingEnabled: Boolean = true,
     val sentryDsn: String = "",
+    val llamaServerPath: String = "",
+    val llamaModelPath: String = "",
+    val llamaLoraPath: String = "",
+    val offlineCatalogPath: String = "",
     val themeMode: String = "dark",
 ) {
     /** 自动兼容旧版单个 `geminiApiKey` 迁移到多服务商 `LlmSettings`。 */

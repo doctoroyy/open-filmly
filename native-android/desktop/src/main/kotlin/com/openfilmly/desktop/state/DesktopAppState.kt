@@ -60,9 +60,13 @@ import com.openfilmly.core.playback.PlaybackSourceDescriptor
 import com.openfilmly.core.playback.PlaybackSourceResolver
 import com.openfilmly.core.purchase.ProEntitlementState
 import com.openfilmly.core.purchase.ProEntitlementStore
+import com.openfilmly.core.media.OfflineMetadataCatalog
 import com.openfilmly.desktop.platform.DesktopBillingGateway
 import com.openfilmly.desktop.platform.DesktopSecretStore
 import com.openfilmly.desktop.platform.DesktopSqlDriver
+import com.openfilmly.desktop.platform.LocalLlamaServerConfig
+import com.openfilmly.desktop.platform.LocalLlamaServerManager
+import com.openfilmly.desktop.platform.LocalLlamaServerStatus
 import com.openfilmly.desktop.player.LibVlcJnaPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +126,8 @@ data class DesktopUiState(
     val scanningLibrary: Boolean = false,
     val toastMessage: String? = null,
     val playback: DesktopPlaybackSession? = null,
-    val aiConsentGranted: Boolean = false
+    val aiConsentGranted: Boolean = false,
+    val llamaServerStatusText: String = "未启动"
 ) {
     val currentRoute: DesktopRoute get() = routeStack.lastOrNull() ?: DesktopRoute.Home
     val canGoBack: Boolean get() = routeStack.size > 1
@@ -171,8 +176,10 @@ class DesktopAppState(
     val rangeProxy = LocalHttpRangeProxyServer()
     val sourceResolver = PlaybackSourceResolver.forConfig(smbService, rangeProxy, http, { _ui.value.config })
     val tmdbService = TmdbMetadataService(http)
+    val offlineCatalog = OfflineMetadataCatalog(DesktopSqlDriver(File(appDataDir, "offline_catalog.db").absolutePath))
+    val llamaServerManager = LocalLlamaServerManager(http)
     val scannerService = LibraryScannerService(mediaRepository, episodeRepository, tmdbService)
-    val metadataSyncService = LibraryMetadataSyncService(mediaRepository, episodeRepository, tmdbService, http)
+    val metadataSyncService = LibraryMetadataSyncService(mediaRepository, episodeRepository, tmdbService, http, offlineCatalog)
     val quickSearchService = LibraryQuickSearchService(mediaRepository, intelStore)
     val companionService = PlayerCompanionService(intelStore)
     val agentLoop = AgentLoop(mediaRepository, intelStore) { currentLlmClientOrNull() }
@@ -612,9 +619,43 @@ class DesktopAppState(
 
     fun shutdown() {
         scope.launch(Dispatchers.IO) {
+            runCatching { llamaServerManager.stop() }
             runCatching { rangeProxy.stop() }
             runCatching { player.release() }
         }
+    }
+
+    fun startLocalLlamaServer(modelPath: String, loraPath: String = "", serverPath: String = "") {
+        _ui.value = _ui.value.copy(llamaServerStatusText = "正在启动 llama-server…")
+        scope.launch {
+            val nextCfg = _ui.value.config.copy(
+                llamaModelPath = modelPath.trim(),
+                llamaLoraPath = loraPath.trim(),
+                llamaServerPath = serverPath.trim()
+            )
+            saveConfig(nextCfg)
+            val res = llamaServerManager.start(
+                LocalLlamaServerConfig(
+                    serverBinaryPath = serverPath.trim(),
+                    modelPath = modelPath.trim(),
+                    loraPath = loraPath.trim()
+                )
+            )
+            val statusText = when (res) {
+                is LocalLlamaServerStatus.Running -> "运行中 · ${res.baseUrl}"
+                is LocalLlamaServerStatus.Failed -> "启动失败：${res.message}"
+                LocalLlamaServerStatus.Starting -> "启动中…"
+                LocalLlamaServerStatus.Stopped -> "未启动"
+            }
+            _ui.value = _ui.value.copy(llamaServerStatusText = statusText)
+            showToast(statusText)
+        }
+    }
+
+    fun stopLocalLlamaServer() {
+        llamaServerManager.stop()
+        _ui.value = _ui.value.copy(llamaServerStatusText = "已停止")
+        showToast("已停止本地 llama-server")
     }
 
     // ───────────────────────── AI 服务同意流与 Agent ─────────────────────────
@@ -623,7 +664,7 @@ class DesktopAppState(
         val llm = _ui.value.config.effectiveLlmSettings
         val activeId = llm.activeProviderId
         if (!llm.isProviderConfigured(activeId)) return false
-        if (activeId == LlmProviderPresets.ollama.id) return false
+        if (LlmProviderPresets.isLocalProvider(activeId)) return false
         return !_ui.value.aiConsentGranted
     }
 

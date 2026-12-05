@@ -200,4 +200,75 @@ final class MediaPipelineTests: XCTestCase {
         let credits = try await tmdb.fetchCredits(tmdbId: 693134, type: .movie, apiKey: "test-key")
         XCTAssertEqual(credits.first?.name, "Timothée Chalamet")
     }
+
+    func testOfflineMetadataCatalogFreeFallbackAndLocalLlamaConfig() async throws {
+        // 1. 离线 SQLite 元数据库（内存库）：零 Key、离线毫秒级匹配
+        let catalog = try OfflineMetadataCatalog(path: ":memory:")
+        try await catalog.upsert(
+            OfflineCatalogEntry(
+                tmdbId: 157336,
+                mediaType: .movie,
+                title: "星际穿越",
+                originalTitle: "Interstellar",
+                year: "2014",
+                overview: "穿越虫洞寻找人类新家园。",
+                posterPath: "/interstellar.jpg",
+                rating: "8.7",
+                genres: ["科幻", "剧情"]
+            ),
+            popularity: 120.0
+        )
+        let count = try await catalog.entryCount()
+        XCTAssertEqual(count, 1)
+
+        let db = try await AppDatabase.open()
+        let mediaRepo = MediaRepository(appDatabase: db)
+        let raw = Media(id: "m-offline", title: "Interstellar", year: "2014", type: .movie, path: "/Movies/interstellar.mkv")
+        try await mediaRepo.upsertMedia(raw)
+
+        // 2. 免 Key 公开源兜底（Mock TVMaze）
+        let freeTransport = MockHTTPTransport { req in
+            let url = req.url?.absoluteString ?? ""
+            if url.contains("api.tvmaze.com") {
+                return HTTPResponseData(
+                    statusCode: 200,
+                    body: Data("""
+                    [{"show":{"id":77,"name":"人生切割术","premiered":"2022-02-18","summary":"<p>记忆分割</p>","genres":["悬疑"],"rating":{"average":8.9},"image":{"original":"https://img.example.invalid/sev.jpg"}}}]
+                    """.utf8)
+                )
+            }
+            return HTTPResponseData(statusCode: 404)
+        }
+        let freeProvider = FreePublicMetadataProvider(transport: freeTransport)
+        let tvRaw = Media(id: "tv-free", title: "Severance", year: "2022", type: .tv, path: "/TV/severance.mkv")
+        try await mediaRepo.upsertMedia(tvRaw)
+
+        let sync = LibraryMetadataSyncService(
+            mediaRepository: mediaRepo,
+            tmdb: TmdbMetadataService(transport: freeTransport),
+            offlineCatalog: catalog,
+            freeFallbackProvider: freeProvider,
+            posterPrefetcher: { _ in }
+        )
+        let res = try await sync.enrichByIds(mediaIds: ["m-offline", "tv-free"], apiKey: "")
+        XCTAssertEqual(res.updatedItems, 2)
+        let enrichedMovie = try await mediaRepo.findById("m-offline")
+        XCTAssertEqual(enrichedMovie?.title, "星际穿越")
+        XCTAssertEqual(enrichedMovie?.tmdbId, 157336)
+        let enrichedTv = try await mediaRepo.findById("tv-free")
+        XCTAssertEqual(enrichedTv?.title, "人生切割术")
+        await catalog.close()
+        await db.close()
+
+        // 3. llama.cpp 预设与启动参数校验（含 --lora）
+        XCTAssertFalse(LlmProviderPresets.llamacpp.requiresApiKey)
+        XCTAssertTrue(LlmProviderPresets.isLocalProvider(LlmProviderPresets.llamacpp.id))
+        XCTAssertTrue(LlmProviderPresets.isCompactLocalModel(providerId: LlmProviderPresets.llamacpp.id, model: "qwen3.5-0.8b-instruct"))
+        let args = LocalLlamaServerManager.buildArguments(
+            for: LocalLlamaServerConfig(modelPath: "/tmp/qwen.gguf", loraPath: "/tmp/filmly-lora.gguf", port: 8080)
+        )
+        XCTAssertTrue(args.contains("-m"))
+        XCTAssertTrue(args.contains("--lora"))
+        XCTAssertTrue(args.contains("/tmp/filmly-lora.gguf"))
+    }
 }

@@ -609,6 +609,8 @@ fun DesktopAiSettingsView(state: DesktopAppState, ui: DesktopUiState) {
     var apiKey by remember(selectedProviderId) { mutableStateOf(saved?.apiKey.orEmpty()) }
     var baseUrl by remember(selectedProviderId) { mutableStateOf(saved?.baseUrl?.ifBlank { preset.defaultBaseUrl } ?: preset.defaultBaseUrl) }
     var model by remember(selectedProviderId) { mutableStateOf(saved?.model?.ifBlank { preset.defaultModel } ?: preset.defaultModel) }
+    var llamaModelPath by remember(ui.config.llamaModelPath) { mutableStateOf(ui.config.llamaModelPath) }
+    var llamaLoraPath by remember(ui.config.llamaLoraPath) { mutableStateOf(ui.config.llamaLoraPath) }
     var testMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -617,7 +619,13 @@ fun DesktopAiSettingsView(state: DesktopAppState, ui: DesktopUiState) {
     ) {
         Text("AI 服务与模型配置", color = c.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(LlmProviderPresets.gemini, LlmProviderPresets.openai, LlmProviderPresets.anthropic, LlmProviderPresets.deepseek, LlmProviderPresets.ollama).forEach { p ->
+            listOf(
+                LlmProviderPresets.llamacpp,
+                LlmProviderPresets.ollama,
+                LlmProviderPresets.gemini,
+                LlmProviderPresets.openai,
+                LlmProviderPresets.deepseek
+            ).forEach { p ->
                 DesktopButton(
                     text = p.displayName,
                     style = if (selectedProviderId == p.id) DesktopButtonStyle.PRIMARY else DesktopButtonStyle.SECONDARY
@@ -628,6 +636,22 @@ fun DesktopAiSettingsView(state: DesktopAppState, ui: DesktopUiState) {
             if (preset.requiresApiKey) {
                 DesktopTextField(apiKey, { apiKey = it }, "填入 API Key（加密保存于系统 DPAPI / 私有库）", label = "API Key")
                 Spacer(Modifier.height(10.dp))
+            }
+            if (selectedProviderId == LlmProviderPresets.llamacpp.id) {
+                DesktopTextField(llamaModelPath, { llamaModelPath = it }, "例如：~/Models/Qwen3.5-0.8B-Q4_K_M.gguf", label = "本地 GGUF 小模型路径")
+                Spacer(Modifier.height(10.dp))
+                DesktopTextField(llamaLoraPath, { llamaLoraPath = it }, "选填：./filmly-agent-lora.gguf（特异化微调）", label = "LoRA 适配器路径（可选）")
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DesktopButton("启动本地引擎", style = DesktopButtonStyle.PRIMARY) {
+                        state.startLocalLlamaServer(llamaModelPath, llamaLoraPath)
+                    }
+                    DesktopButton("停止引擎", style = DesktopButtonStyle.SECONDARY) {
+                        state.stopLocalLlamaServer()
+                    }
+                    Text(ui.llamaServerStatusText, color = c.textMuted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(14.dp))
             }
             DesktopTextField(baseUrl, { baseUrl = it }, preset.defaultBaseUrl, label = "API Base URL")
             Spacer(Modifier.height(10.dp))
