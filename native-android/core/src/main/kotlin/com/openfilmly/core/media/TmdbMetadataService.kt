@@ -1,6 +1,7 @@
 package com.openfilmly.core.media
 
 import com.openfilmly.core.database.SqlDriver
+import com.openfilmly.core.database.SqlValue
 import com.openfilmly.core.models.FilmlyDateCoding
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
@@ -229,6 +230,7 @@ class OfflineMetadataCatalog(private val driver: SqlDriver) {
 
     suspend fun ensureInitialized() {
         if (schemaReady) return
+        driver.open()
         driver.execute(
             """
             CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -256,7 +258,7 @@ class OfflineMetadataCatalog(private val driver: SqlDriver) {
     suspend fun entryCount(): Int {
         ensureInitialized()
         val rows = driver.query("SELECT COUNT(*) AS cnt FROM catalog_entries;")
-        return (rows.firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
+        return rows.firstOrNull()?.int("cnt") ?: 0
     }
 
     suspend fun upsert(entry: OfflineCatalogEntry, popularity: Double = 0.0) {
@@ -284,9 +286,19 @@ class OfflineMetadataCatalog(private val driver: SqlDriver) {
                 updated_at = excluded.updated_at;
             """.trimIndent(),
             listOf(
-                entry.tmdbId, entry.mediaType.rawValue, entry.title, entry.originalTitle, norm,
-                entry.year, entry.overview, entry.posterPath, entry.backdropPath, entry.rating,
-                genresJson, popularity, now
+                SqlValue.of(entry.tmdbId),
+                SqlValue.of(entry.mediaType.rawValue),
+                SqlValue.of(entry.title),
+                SqlValue.of(entry.originalTitle),
+                SqlValue.of(norm),
+                SqlValue.of(entry.year),
+                SqlValue.of(entry.overview),
+                SqlValue.of(entry.posterPath),
+                SqlValue.of(entry.backdropPath),
+                SqlValue.of(entry.rating),
+                SqlValue.of(genresJson),
+                SqlValue.of(popularity),
+                SqlValue.of(now)
             )
         )
     }
@@ -309,28 +321,33 @@ class OfflineMetadataCatalog(private val driver: SqlDriver) {
             if (type != MediaType.UNKNOWN) append(" AND media_type = ?")
             append(" ORDER BY (CASE WHEN normalized_title = ? THEN 0 ELSE 1 END), popularity DESC LIMIT 10;")
         }
-        val args = mutableListOf<Any?>(norm, like, like, normLike)
-        if (type != MediaType.UNKNOWN) args += type.rawValue
-        args += norm
+        val args = mutableListOf<SqlValue>(
+            SqlValue.of(norm),
+            SqlValue.of(like),
+            SqlValue.of(like),
+            SqlValue.of(normLike)
+        )
+        if (type != MediaType.UNKNOWN) args += SqlValue.of(type.rawValue)
+        args += SqlValue.of(norm)
         val rows = driver.query(sql, args)
         val targetYear = year?.take(4)?.toIntOrNull()
         return rows.mapNotNull { row ->
-            val id = (row["tmdb_id"] as? Number)?.toInt() ?: return@mapNotNull null
-            val rowYear = row["year"]?.toString().orEmpty()
+            val id = row.int("tmdb_id") ?: return@mapNotNull null
+            val rowYear = row.requiredString("year")
             val diff = if (targetYear != null) rowYear.take(4).toIntOrNull()?.let { abs(it - targetYear) } ?: 50 else 50
             val genres = runCatching {
-                json.parseToJsonElement(row["genres_json"]?.toString().orEmpty().ifBlank { "[]" }).jsonArray
+                json.parseToJsonElement(row.requiredString("genres_json", "[]").ifBlank { "[]" }).jsonArray
                     .mapNotNull { it.jsonPrimitive.contentOrNull }
             }.getOrDefault(emptyList())
             diff to TmdbSearchMatch(
                 tmdbId = id,
-                title = row["title"]?.toString().orEmpty(),
+                title = row.requiredString("title"),
                 year = rowYear,
-                type = MediaType.fromRaw(row["media_type"]?.toString()),
-                overview = row["overview"]?.toString().orEmpty(),
-                posterPath = resolveArtwork(row["poster_path"]?.toString(), "w500", imageBaseUrl),
-                backdropPath = resolveArtwork(row["backdrop_path"]?.toString(), "w780", imageBaseUrl),
-                rating = row["rating"]?.toString()?.takeIf { it.isNotBlank() },
+                type = MediaType.fromRaw(row.requiredString("media_type", "movie")),
+                overview = row.requiredString("overview"),
+                posterPath = resolveArtwork(row.string("poster_path"), "w500", imageBaseUrl),
+                backdropPath = resolveArtwork(row.string("backdrop_path"), "w780", imageBaseUrl),
+                rating = row.string("rating")?.takeIf { it.isNotBlank() },
                 genres = genres,
                 releaseDate = rowYear.takeIf { it.isNotBlank() }
             )
