@@ -107,6 +107,10 @@ final class PlayerSessionModel {
     private(set) var verticalHudVisible = false
     private(set) var doubleTapHint = PlayerDoubleTapHint.none
     private(set) var doubleTapAccumSeconds = 0
+    /// 长按画面触发的临时 2.0x 倍速状态（松手立即恢复原倍速）。
+    private(set) var longPressSpeedActive = false
+    /// 双指捏合切换的画面填充模式（false=原始比例，true=铺满屏幕）。
+    private(set) var aspectFill = false
 
     // 剧集
     private(set) var episodes: [Episode] = []
@@ -146,6 +150,11 @@ final class PlayerSessionModel {
     @ObservationIgnored private var autoNextTickAt: Date?
     @ObservationIgnored private var requestedSeasonMeta = Set<Int>()
     @ObservationIgnored private var platformRestored = false
+    @ObservationIgnored private var rateBeforeLongPress: Double = 1.0
+    /// 下一集静默预加载缓存（提前解析播放地址并预热前 4 MB，实现切集秒开）。
+    @ObservationIgnored private var preloadedNextEpisodeId: String?
+    @ObservationIgnored private var preloadedNextSource: PlaybackSource?
+    @ObservationIgnored private var preloadNextTask: Task<Void, Never>?
     #if os(macOS)
     @ObservationIgnored private var sleepActivity: NSObjectProtocol?
     #endif
@@ -404,7 +413,15 @@ final class PlayerSessionModel {
             if baseMedia.type == .tv, currentEpisode == nil {
                 throw PlaybackResolverError.noEpisodes
             }
-            let source = try await appState.playerMakeResolver().resolve(media: baseMedia, episode: currentEpisode)
+            let source: PlaybackSource
+            if let ep = currentEpisode, preloadedNextEpisodeId == ep.id, let cached = preloadedNextSource {
+                source = cached
+                preloadedNextEpisodeId = nil
+                preloadedNextSource = nil
+                FilmlyLog.info(.playback, "命中下一集预加载缓存，跳过远端解析", ["episodeId": ep.id])
+            } else {
+                source = try await appState.playerMakeResolver().resolve(media: baseMedia, episode: currentEpisode)
+            }
             guard generation == openGeneration, !closed else { return }
             currentSource = source
             Task { await loadSmartSkipMarkers(generation: generation) }
@@ -528,6 +545,7 @@ final class PlayerSessionModel {
             if abs(positionMs - lastPersistedMs) >= Self.persistIntervalMs {
                 Task { await persistProgress(force: false) }
             }
+            preloadNextEpisodeIfNeeded()
         }
         if state.durationMs != durationMs {
             durationMs = state.durationMs
@@ -1225,7 +1243,15 @@ final class PlayerSessionModel {
         let deltaRatio = Double(-deltaY / (height * 0.65))
         switch verticalGestureMode {
         case .brightness:
-            screenBrightness = min(1.0, max(0.15, screenBrightness + deltaRatio * 0.85))
+            let next = min(1.0, max(0.05, screenBrightness + deltaRatio))
+            screenBrightness = next
+            #if os(iOS)
+            if let screen = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first?.screen {
+                screen.brightness = CGFloat(next)
+            }
+            #endif
             verticalHudVisible = true
         case .volume:
             let next = min(100, max(0, volume + deltaRatio * 100))
@@ -1246,6 +1272,63 @@ final class PlayerSessionModel {
         scheduleHideControls()
     }
 
+    /// 长按画面：临时开启 2.0x 倍速播放，松手后立即恢复原倍速。
+    func longPressSpeedBegan() {
+        guard !gesturesBlocked, !longPressSpeedActive else { return }
+        PlayerPlatform.lightImpactHaptic()
+        rateBeforeLongPress = rate
+        longPressSpeedActive = true
+        let boostRate = max(2.0, rate)
+        rate = boostRate
+        Task { await engine.setRate(boostRate) }
+    }
+
+    func longPressSpeedEnded() {
+        guard longPressSpeedActive else { return }
+        longPressSpeedActive = false
+        let restored = rateBeforeLongPress
+        rate = restored
+        Task { await engine.setRate(restored) }
+    }
+
+    /// 双指捏合切换画面比例（原始比例 / 铺满屏幕）。
+    func setAspectFill(_ fill: Bool) {
+        guard aspectFill != fill else { return }
+        PlayerPlatform.selectionHaptic()
+        aspectFill = fill
+        showToast(fill ? "铺满屏幕" : "原始比例")
+    }
+
+    /// 剧集播放至 70% 或距片尾 ≤ 90 秒时，后台静默解析下一集并预热首段缓存（4 MB）。
+    private func preloadNextEpisodeIfNeeded() {
+        guard !closed, hasNextEpisode, let next = nextEpisode, durationMs > 0 else { return }
+        let remainingMs = durationMs - positionMs
+        guard positionMs * 10 >= durationMs * 7 || remainingMs <= 90_000 else { return }
+        if preloadedNextEpisodeId == next.id || preloadNextTask != nil { return }
+        let media = baseMedia
+        let resolver = appState.playerMakeResolver()
+        preloadNextTask = Task { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in self?.preloadNextTask = nil }
+            }
+            guard let resolved = try? await resolver.resolve(media: media, episode: next) else { return }
+            // 对 HTTP / 本地代理直链静默预取前 4 MB 首帧缓冲，实现切集秒开。
+            if let url = URL(string: resolved.uri), url.scheme?.lowercased().hasPrefix("http") == true {
+                var req = URLRequest(url: url)
+                req.setValue("bytes=0-4194303", forHTTPHeaderField: "Range")
+                for (k, v) in resolved.httpHeaders { req.setValue(v, forHTTPHeaderField: k) }
+                req.timeoutInterval = 15
+                _ = try? await URLSession.shared.data(for: req)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, !self.closed else { return }
+                self.preloadedNextEpisodeId = next.id
+                self.preloadedNextSource = resolved
+                FilmlyLog.info(.playback, "下一集后台预加载与首段缓存完成", ["episodeId": next.id])
+            }
+        }
+    }
+
     // MARK: - 平台配置
 
     private func updateWindowTitle() {
@@ -1257,6 +1340,11 @@ final class PlayerSessionModel {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         UIApplication.shared.isIdleTimerDisabled = true
+        if let currentBrightness = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first?.screen.brightness {
+            screenBrightness = Double(currentBrightness)
+        }
         PlayerPlatform.requestLandscapeOnPhone()
         #elseif os(macOS)
         sleepActivity = ProcessInfo.processInfo.beginActivity(

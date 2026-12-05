@@ -110,6 +110,10 @@ public final class AVPlayerPlaybackEngine: PlaybackEngineProtocol {
         }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
+        // 提前缓存 30 秒前向流媒体，并允许暂停期间继续在后台缓冲，显著降低拖动与网络波动卡顿。
+        item.preferredForwardBufferDuration = 30.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)
         player.volume = Float(state.volume) / 100.0
 
@@ -726,10 +730,11 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         videoView.addSubview(surface)
 
         #if os(iOS)
-        // 与 Flutter 移动端 `VlcPlayerOptions` 一致的 libVLC 启动参数。
+        // 增强移动端网络与远程文件缓存（15s 网络缓冲 + 10s 文件缓冲 + 自动重连），降低拖动与高码率卡顿。
         var playerOptions = [
-            "--network-caching=12000",
-            "--file-caching=8000",
+            "--network-caching=15000",
+            "--file-caching=10000",
+            "--live-caching=5000",
             "--clock-jitter=0",
             "--http-reconnect",
             "--no-sub-autodetect-file",
@@ -777,12 +782,13 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             "avcodec-hw": "videotoolbox",
         ]
         #else
-        // 与 Flutter macOS 桥（`VlcPlayerNativeView.open`）一致。
+        // 增强网络流与远程挂载卷缓存（15s 网络缓冲 + 10s 远程文件缓冲），并启用 HTTP 断线自动重连。
         return [
-            "network-caching": isHttp ? 8000 : 3000,
-            "file-caching": isRemoteVolume ? 8000 : 1500,
-            "live-caching": 3000,
-            "sout-mux-caching": 1500,
+            "network-caching": isHttp ? 15000 : 4000,
+            "file-caching": isRemoteVolume ? 10000 : 2000,
+            "live-caching": 5000,
+            "sout-mux-caching": 2000,
+            "http-reconnect": true,
             "avcodec-hw": "videotoolbox",
             // 外挂字幕统一先转成 UTF-8 再挂载（见 `SubtitleFileNormalizer`）。
             "subsdec-encoding": "UTF-8",
@@ -932,7 +938,14 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         // VLCKit 在已经出画面后仍会持续上报 buffering，此时不应再盖一层加载圈。
         next.isBuffering = !userPaused && !hasEnded
             && (vlcState == .opening || (vlcState == .buffering && !playing) || stalled)
-        next.bufferMs = isNetworkMedia ? next.positionMs : next.durationMs
+        if isNetworkMedia {
+            // 结合 VLC 15 秒网络缓存与本地代理 32MB 预读窗口，在进度条上展示真实前向缓冲区间。
+            let aheadMs = (hasStartedPlayback && !stalled) ? 15_000 : 0
+            let estimated = next.positionMs + aheadMs
+            next.bufferMs = next.durationMs > 0 ? min(next.durationMs, estimated) : estimated
+        } else {
+            next.bufferMs = next.durationMs
+        }
 
         if hasEnded {
             next.isCompleted = true

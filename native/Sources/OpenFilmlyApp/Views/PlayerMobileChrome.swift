@@ -59,6 +59,24 @@ struct PlayerMobileChrome: View {
                     )
                     .allowsHitTesting(false)
                 }
+                // 长按 2.0x 倍速播放顶部居中磨砂提示胶囊。
+                if model.longPressSpeedActive {
+                    VStack {
+                        HStack(spacing: 6) {
+                            PlayerIcon(systemName: "forward.fill", size: 14, color: PlayerPalette.hudBlue)
+                            Text("\(PlayerFormatting.formatRate(model.rate)) 倍速播放中")
+                                .filmlyText(size: 13, weight: .bold)
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .playerGlass(radius: 20, tintOpacity: 0.78, borderOpacity: 0.16)
+                        .padding(.top, 56)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("player_long_press_speed_hud")
+                }
 
                 if !model.anySidePanelOpen {
                     // 左侧防误触锁屏按钮（抽屉打开时自动避让隐藏）。
@@ -348,9 +366,11 @@ private struct PlayerMobileGestureLayer: View {
         let blocked = model.gesturesBlocked
         Color.clear
             .contentShape(Rectangle())
-            .gesture(blocked ? nil : doubleTap)
+            .highPriorityGesture(blocked ? nil : doubleTap)
             .onTapGesture { model.surfaceTapped() }
+            .simultaneousGesture(blocked ? nil : longPressBoost)
             .simultaneousGesture(blocked ? nil : drag)
+            .simultaneousGesture(blocked ? nil : pinch)
             .accessibilityIdentifier("player_mobile_gesture_layer")
     }
 
@@ -360,10 +380,42 @@ private struct PlayerMobileGestureLayer: View {
         }
     }
 
-    private var drag: some Gesture {
-        // 18pt 触发阈值与 Flutter 的 touch slop 一致；先越过阈值的方向决定是 Seek 还是亮度 / 音量。
-        DragGesture(minimumDistance: 18)
+    /// 长按 0.35s 触发 2.0x 倍速播放，松手后立即恢复原倍速。
+    private var longPressBoost: some Gesture {
+        LongPressGesture(minimumDuration: 0.35, maximumDistance: 14)
+            .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
+                switch value {
+                case .second(true, _):
+                    if axis == nil {
+                        model.longPressSpeedBegan()
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                model.longPressSpeedEnded()
+            }
+    }
+
+    /// 双指捏合切换原始比例 / 铺满屏幕。
+    private var pinch: some Gesture {
+        MagnificationGesture()
+            .onEnded { scale in
+                if scale > 1.12 {
+                    model.setAspectFill(true)
+                } else if scale < 0.88 {
+                    model.setAspectFill(false)
+                }
+            }
+    }
+
+    private var drag: some Gesture {
+        // 10pt 轻快触发阈值，保证 Seek / 亮度 / 音量跟手顺滑；先越过阈值的方向锁定手势轴。
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                guard !model.longPressSpeedActive else { return }
                 if axis == nil {
                     let horizontal = abs(value.translation.width) >= abs(value.translation.height)
                     axis = horizontal ? .horizontal : .vertical

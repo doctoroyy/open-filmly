@@ -433,7 +433,9 @@ public struct AiProviderSettingsView: View {
                         .tint(t.accent)
                     let doneMB = Double(progress.downloadedBytes) / 1_048_576.0
                     let totalMB = Double(progress.totalBytes) / 1_048_576.0
-                    AiSetLine(String(format: "正在下载：%.1f MB / %.1f MB (%.0f%%)", doneMB, totalMB, progress.fraction * 100), 11.5, color: t.textSecondary)
+                    let speedMB = progress.bytesPerSecond / 1_048_576.0
+                    let speedText = speedMB >= 0.05 ? String(format: " · %.1f MB/s", speedMB) : ""
+                    AiSetLine(String(format: "正在下载：%.1f MB / %.1f MB (%.0f%%)%@", doneMB, totalMB, progress.fraction * 100, speedText), 11.5, color: t.textSecondary)
                 }
             }
 
@@ -628,6 +630,12 @@ public struct AiProviderSettingsView: View {
     // MARK: - 校验 / 测试 / 保存 / 清除
 
     private func validateForm(_ preset: LlmProviderPreset, _ cred: LlmProviderConfig) -> String? {
+        if preset.id == LlmProviderPresets.llamacpp.id {
+            if cred.model.isEmpty {
+                return "请先填写或选择一个模型名称"
+            }
+            return nil
+        }
         if preset.requiresApiKey && cred.apiKey.isEmpty {
             return "请先填写 \(preset.displayName) 的 API Key"
         }

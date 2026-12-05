@@ -7,9 +7,19 @@ import Network
 /// `http://127.0.0.1:<port>/stream/<token>/...`，完整支持 `HEAD`、`200 OK`、
 /// `206 Partial Content` 字节范围定位，并以固定 512 KB 块流式推送，内存占用恒定极低。
 public actor LocalHttpRangeProxyServer {
-    public static let streamChunkSize: Int64 = 524_288
+    /// 升级为 1 MB 块大小，显著减少 SMB / WebDAV 往返次数并配合后台预读提升起播与拖动流畅度。
+    public static let streamChunkSize: Int64 = 1_048_576
+    /// 32 MB 内存分块 LRU 缓存上限，兼顾移动端内存安全与回看/快进零卡顿。
+    private static let maxCacheBytes: Int = 32 * 1024 * 1024
+    /// 每次读取后自动在后台预读后续 4 个 1 MB 块（4 MB 滑动预读窗口）。
+    private static let readAheadChunkCount: Int = 4
     private static let readHeadTimeoutSeconds: TimeInterval = 15
     private static let sendTimeoutSeconds: TimeInterval = 20
+
+    private struct ChunkKey: Hashable, Sendable {
+        let sourceId: String
+        let chunkIndex: Int64
+    }
 
     private let source: RangeSource
     private var listener: NWListener?
@@ -24,6 +34,12 @@ public actor LocalHttpRangeProxyServer {
     private var memoryByToken: [String: (data: Data, contentType: String)] = [:]
     private var activeConnections: [UUID: NWConnection] = [:]
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private var chunkCache: [ChunkKey: Data] = [:]
+    private var chunkAccessOrder: [ChunkKey] = []
+    private var cachedBytesTotal: Int = 0
+    private var inFlightChunkReads: [ChunkKey: Task<Data, Error>] = [:]
+    private var prefetchTasks: [Task<Void, Never>] = []
+    private var cachedLengths: [String: Int64] = [:]
 
     private let networkQueue = DispatchQueue(label: "com.openfilmly.rangeproxy", attributes: .concurrent)
 
@@ -132,10 +148,128 @@ public actor LocalHttpRangeProxyServer {
             task.cancel()
         }
         activeTasks.removeAll()
+        for task in prefetchTasks {
+            task.cancel()
+        }
+        prefetchTasks.removeAll()
+        for task in inFlightChunkReads.values {
+            task.cancel()
+        }
+        inFlightChunkReads.removeAll()
+        chunkCache.removeAll()
+        chunkAccessOrder.removeAll()
+        cachedBytesTotal = 0
+        cachedLengths.removeAll()
         for connection in activeConnections.values {
             connection.cancel()
         }
         activeConnections.removeAll()
+    }
+
+    /// 预热指定片源的前 N 字节（默认 4 MB）进内存缓存，供下一集预加载秒开使用。
+    public func warmCache(sourceId: String, bytes: Int64 = 4 * 1_048_576) async {
+        guard bytes > 0 else { return }
+        guard let total = try? await cachedLength(of: sourceId), total > 0 else { return }
+        let maxChunks = Int((min(bytes, total) + Self.streamChunkSize - 1) / Self.streamChunkSize)
+        for idx in 0..<Int64(max(1, maxChunks)) {
+            if Task.isCancelled { break }
+            _ = try? await readCachedAlignedChunk(sourceId: sourceId, chunkIndex: idx, total: total)
+        }
+    }
+
+    private func cachedLength(of sourceId: String) async throws -> Int64 {
+        if let known = cachedLengths[sourceId] { return known }
+        let len = try await source.length(of: sourceId)
+        cachedLengths[sourceId] = len
+        return len
+    }
+
+    /// 从 32 MB LRU 分块缓存读取对齐的 1 MB 块，未命中时合并并发请求并落入缓存。
+    private func readCachedAlignedChunk(sourceId: String, chunkIndex: Int64, total: Int64) async throws -> Data {
+        let key = ChunkKey(sourceId: sourceId, chunkIndex: chunkIndex)
+        if let hit = chunkCache[key] {
+            touchChunkKey(key)
+            return hit
+        }
+        if let existing = inFlightChunkReads[key] {
+            return try await existing.value
+        }
+        let chunkStart = chunkIndex * Self.streamChunkSize
+        guard chunkStart < total else { return Data() }
+        let chunkEnd = min(total - 1, chunkStart + Self.streamChunkSize - 1)
+        let src = source
+        let task = Task<Data, Error> {
+            try await src.read(sourceId: sourceId, start: chunkStart, end: chunkEnd)
+        }
+        inFlightChunkReads[key] = task
+        do {
+            let data = try await task.value
+            inFlightChunkReads.removeValue(forKey: key)
+            if !data.isEmpty {
+                storeChunk(data, for: key)
+            }
+            return data
+        } catch {
+            inFlightChunkReads.removeValue(forKey: key)
+            throw error
+        }
+    }
+
+    private func readRangeWithCache(sourceId: String, start: Int64, end: Int64, total: Int64) async throws -> Data {
+        let chunkIndex = start / Self.streamChunkSize
+        let chunkStart = chunkIndex * Self.streamChunkSize
+        let block = try await readCachedAlignedChunk(sourceId: sourceId, chunkIndex: chunkIndex, total: total)
+        guard !block.isEmpty else { return Data() }
+        let localStart = Int(start - chunkStart)
+        guard localStart < block.count else { return Data() }
+        let maxAvailableEnd = chunkStart + Int64(block.count) - 1
+        let clampedEnd = min(end, maxAvailableEnd)
+        let localEnd = Int(clampedEnd - chunkStart)
+        scheduleReadAhead(sourceId: sourceId, nextChunkIndex: chunkIndex + 1, total: total)
+        if localStart == 0, localEnd == block.count - 1 {
+            return block
+        }
+        return Data(block[localStart...localEnd])
+    }
+
+    private func scheduleReadAhead(sourceId: String, nextChunkIndex: Int64, total: Int64) {
+        prefetchTasks.removeAll { $0.isCancelled }
+        let totalChunks = (total + Self.streamChunkSize - 1) / Self.streamChunkSize
+        for offset in 0..<Int64(Self.readAheadChunkCount) {
+            let idx = nextChunkIndex + offset
+            guard idx < totalChunks else { break }
+            let key = ChunkKey(sourceId: sourceId, chunkIndex: idx)
+            if chunkCache[key] != nil || inFlightChunkReads[key] != nil { continue }
+            let task = Task {
+                _ = try? await self.readCachedAlignedChunk(sourceId: sourceId, chunkIndex: idx, total: total)
+            }
+            prefetchTasks.append(task)
+            if prefetchTasks.count > 16 {
+                prefetchTasks.removeFirst()
+            }
+        }
+    }
+
+    private func storeChunk(_ data: Data, for key: ChunkKey) {
+        if let old = chunkCache[key] {
+            cachedBytesTotal -= old.count
+        }
+        chunkCache[key] = data
+        cachedBytesTotal += data.count
+        touchChunkKey(key)
+        while cachedBytesTotal > Self.maxCacheBytes, let oldest = chunkAccessOrder.first {
+            chunkAccessOrder.removeFirst()
+            if let removed = chunkCache.removeValue(forKey: oldest) {
+                cachedBytesTotal -= removed.count
+            }
+        }
+    }
+
+    private func touchChunkKey(_ key: ChunkKey) {
+        if let idx = chunkAccessOrder.firstIndex(of: key) {
+            chunkAccessOrder.remove(at: idx)
+        }
+        chunkAccessOrder.append(key)
     }
 
     /// 为指定存储路径分配稳定访问地址。
@@ -301,7 +435,7 @@ public actor LocalHttpRangeProxyServer {
 
         let total: Int64
         do {
-            total = try await source.length(of: sourceId)
+            total = try await cachedLength(of: sourceId)
         } catch {
             let body = Data("Stream error: \(error.localizedDescription)".utf8)
             try? await sendSmallResponse(
@@ -347,12 +481,12 @@ public actor LocalHttpRangeProxyServer {
                     return
                 }
 
-                // 先写出响应头，再以 512 KB 分块向播放器流式输送，避免大文件内存堆积
+                // 先写出响应头，再经 32 MB LRU 缓存 + 后台 4 MB 顺序预读分块输送，拖动与播放零卡顿
                 try await sendPacket(on: connection, data: headData, isComplete: false)
                 var cursor = start
                 while cursor <= end {
                     let chunkEnd = min(end, cursor + Self.streamChunkSize - 1)
-                    let chunk = try await source.read(sourceId: sourceId, start: cursor, end: chunkEnd)
+                    let chunk = try await readRangeWithCache(sourceId: sourceId, start: cursor, end: chunkEnd, total: total)
                     if chunk.isEmpty { break }
                     let nextCursor = cursor + Int64(chunk.count)
                     let finished = nextCursor > end
