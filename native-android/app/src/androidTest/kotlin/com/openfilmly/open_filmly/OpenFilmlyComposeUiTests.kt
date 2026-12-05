@@ -137,6 +137,56 @@ class OpenFilmlyComposeUiTests {
         }
     }
 
+    @Test
+    fun verifyOpenListSourceFlowAndDiagnosticsSettings() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("ui_testing", true)
+        }
+
+        ActivityScenario.launch<MainActivity>(launchIntent).use {
+            waitForTag("media_card_first")
+
+            // 1. 验证文件源页与添加文件源页展示 OpenList 入口并可打开编辑页
+            tapTag("dock_sources")
+            waitForTag("sources_add_btn")
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("OpenList", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            tapTag("sources_add_btn")
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("OpenList", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.onAllNodesWithText("OpenList", substring = true)[0].performClick()
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("5244", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+
+            // 2. 验证设置页展示 Sentry 崩溃上报开关与导出诊断日志入口
+            tapTag("dock_me")
+            waitForTag("me_brand_settings_button")
+            tapTag("me_brand_settings_button")
+            waitForTag("config_open_ai_settings")
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("诊断与错误上报", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.waitUntil(8_000L) {
+                composeRule.onAllNodesWithText("导出诊断日志", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        }
+    }
+
     private fun waitForTag(tag: String, timeoutMs: Long = 10_000L) {
         composeRule.waitUntil(timeoutMs) {
             composeRule.onAllNodesWithTag(tag, useUnmergedTree = true)

@@ -253,6 +253,35 @@ final class SettingsUITests: FilmlyUITestCase {
         XCTAssertFalse(el("config_import_confirm_button").exists)
     }
 
+    func testDiagnosticsSentryConfigAndExportButton() throws {
+        launch(route: "tab:me,,push:config", store: "diagnostics", resetStore: true)
+        require("theme_segment_dark")
+
+        // 验证 Sentry 开关默认开启，关闭并填写自定义 DSN 后可持久化。
+        let crashSwitch = app.switches["config_crash_reporting_switch"]
+        scrollIntoView(crashSwitch)
+        XCTAssertEqual(crashSwitch.value as? String, "1")
+        crashSwitch.tap()
+        waitUntil("崩溃上报开关应关闭") { (crashSwitch.value as? String) == "0" }
+
+        let dsnSample = ["https://", "demo", "@", "example.invalid", "/789"].joined()
+        type(dsnSample, into: "config_sentry_dsn", clear: true)
+        scrollIntoView(el("config_export_diagnostics_button"))
+        XCTAssertTrue(el("config_export_diagnostics_button").exists, "应展示导出诊断日志入口")
+
+        tap("config_save_button")
+        requireText("设置已保存")
+
+        // 重启后诊断配置应保持。
+        relaunch(route: "tab:me,,push:config", store: "diagnostics")
+        require("theme_segment_dark")
+        let crashSwitchAfter = app.switches["config_crash_reporting_switch"]
+        scrollIntoView(crashSwitchAfter)
+        XCTAssertEqual(crashSwitchAfter.value as? String, "0", "重启后崩溃上报开关应保持关闭")
+        scrollIntoView(el("config_sentry_dsn"))
+        XCTAssertEqual(fieldValue("config_sentry_dsn"), dsnSample)
+    }
+
     // MARK: AI 设置
 
     func testAiProviderSwitchValidationTestFailureAndSave() throws {

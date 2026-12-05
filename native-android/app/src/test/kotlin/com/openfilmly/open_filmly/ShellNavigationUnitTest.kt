@@ -92,6 +92,7 @@ class ShellNavigationUnitTest {
         assertEquals(FilmlyDockTab.HOME, ShellController.mobileTabIndex("/movies"))
         assertEquals(FilmlyDockTab.HOME, ShellController.mobileTabIndex("/media?id=x"))
         assertEquals(FilmlyDockTab.SOURCES, ShellController.mobileTabIndex("/smb?sourceId=1"))
+        assertEquals(FilmlyDockTab.SOURCES, ShellController.mobileTabIndex("/openlist?sourceId=1"))
         assertEquals(FilmlyDockTab.SOURCES, ShellController.mobileTabIndex("/sources/add"))
         assertEquals(FilmlyDockTab.SEARCH, ShellController.mobileTabIndex("/search"))
         assertEquals(FilmlyDockTab.ME, ShellController.mobileTabIndex("/config/ai"))
@@ -169,9 +170,11 @@ class ShellNavigationUnitTest {
             AppDestination.ShelfGrid(LibraryShelf.DOCUMENTARY),
             AppDestination.SmbBrowser("source 1"),
             AppDestination.WebDavBrowser(null),
+            AppDestination.OpenListBrowser("ol-1"),
             AppDestination.EmbyBrowser("e"),
             AppDestination.LocalFolders,
             AppDestination.AddResourceSource,
+            AppDestination.EditResourceSource(ResourceSourceType.OPENLIST, null),
             AppDestination.EditResourceSource(ResourceSourceType.SMB, "id/1"),
             AppDestination.EditResourceSource(ResourceSourceType.EMBY, null),
         )

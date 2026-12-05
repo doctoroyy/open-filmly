@@ -7,6 +7,8 @@ import com.openfilmly.core.models.LlmProviderPresets
 import com.openfilmly.core.models.LlmSettings
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
+import com.openfilmly.core.models.ResourceSource
+import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.core.playback.PlaybackEngineKind
 import com.openfilmly.core.playback.PlaybackSourceDescriptor
 import com.openfilmly.core.playback.PlaybackStatus
@@ -359,5 +361,61 @@ class DesktopAppStateEndToEndTests {
 
         player.release()
         player.release()
+    }
+
+    @Test
+    fun `openlist source and sentry diagnostics config persist and export archive`() = runBlocking {
+        val sharedDir = Files.createTempDirectory("filmly_desktop_openlist_diag_").toFile()
+        val sharedPrefs = Preferences.userNodeForPackage(DesktopAppStateEndToEndTests::class.java)
+            .node("ol-diag-${UUID.randomUUID()}")
+        val first = createFixture(existingDir = sharedDir, existingPrefs = sharedPrefs)
+        var second: TestFixture? = null
+        try {
+            first.state.initialize()
+            val dsnSample = listOf("https://", "demo", "@", "example.invalid", "/789").joinToString("")
+            first.state.saveConfig(
+                first.state.ui.value.config.copy(
+                    crashReportingEnabled = false,
+                    sentryDsn = dsnSample
+                )
+            )
+            val openListSource = ResourceSource(
+                id = "ol-desktop-1",
+                name = "家庭 OpenList",
+                type = ResourceSourceType.OPENLIST,
+                endpoint = "http://openlist.example.invalid:5244",
+                protocolScheme = "http",
+                port = "5244",
+                username = "",
+                password = "demo-pass",
+                path = "/Movies"
+            )
+            first.state.saveResourceSource(openListSource)
+            awaitCondition {
+                first.state.ui.value.config.resourceSources.any { it.id == openListSource.id }
+            }
+
+            val exportZip = File(sharedDir, "diagnostics-export.zip")
+            first.state.exportDiagnostics(exportZip)
+            awaitCondition { exportZip.exists() && exportZip.length() > 0L }
+            assertTrue(exportZip.length() > 0L)
+
+            runCatching { first.state.player.release() }
+            runCatching { first.state.rangeProxy.stop() }
+            first.mainDriver.close()
+            first.intelDriver.close()
+
+            second = createFixture(existingDir = sharedDir, existingPrefs = sharedPrefs)
+            second.state.initialize()
+            val reloaded = second.state.ui.value.config
+            assertFalse(reloaded.crashReportingEnabled)
+            assertEquals(dsnSample, reloaded.sentryDsn)
+            assertTrue(reloaded.resourceSources.any { it.id == openListSource.id && it.type == ResourceSourceType.OPENLIST })
+        } finally {
+            second?.close() ?: run {
+                runCatching { sharedPrefs.removeNode() }
+                sharedDir.deleteRecursively()
+            }
+        }
     }
 }

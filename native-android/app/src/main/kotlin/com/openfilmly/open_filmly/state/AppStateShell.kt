@@ -489,7 +489,7 @@ class ShellController internal constructor(
         fun mobileTabIndex(location: String): FilmlyDockTab {
             val path = location.substringBefore('?')
             if (path.startsWith("/sources") || path.startsWith("/smb") ||
-                path.startsWith("/webdav") || path.startsWith("/emby")
+                path.startsWith("/webdav") || path.startsWith("/openlist") || path.startsWith("/emby")
             ) {
                 return FilmlyDockTab.SOURCES
             }

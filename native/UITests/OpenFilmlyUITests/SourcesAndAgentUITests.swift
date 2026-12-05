@@ -19,6 +19,7 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         tap("sources_add_button")
         require("source_card_local_folder")
         require("source_card_webdav")
+        require("source_card_openlist")
         require("source_card_smb")
         require("source_card_emby")
         require("source_card_jellyfin")
@@ -111,6 +112,40 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         el("resource_page_back_button").tap()
         require("source_card_jellyfin")
         el("resource_page_back_button").tap()
+        require("sources_add_button")
+    }
+
+    func testOpenListEditorSaveAndBrowserValidation() throws {
+        launch(route: "tab:sources,,push:addSource")
+
+        // OpenList 编辑页：默认端口 5244、HTTP 协议、保存后出现在资源库。
+        tap("source_card_openlist")
+        require("resource_source_save_button")
+        XCTAssertEqual(fieldValue("resource_source_name_input"), "我的 OpenList")
+        XCTAssertEqual(fieldValue("openlist_port_input"), "5244")
+        type("家庭 OpenList", into: "resource_source_name_input", clear: true)
+        type("openlist.example.invalid", into: "openlist_address_input", clear: true)
+        type("/aliyun", into: "resource_source_path_input", clear: true)
+        tap("resource_source_save_button")
+        dismissSavePasswordPromptIfNeeded()
+        require("sources_add_button")
+
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "家庭 OpenList")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 6), "保存后资源库应出现 OpenList 条目")
+        card.tap()
+
+        // OpenList 浏览器：空地址校验 + 不可达地址失败态。
+        require("openlist_connect_button")
+        type("", into: "openlist_url_input", clear: true)
+        tap("openlist_connect_button")
+        XCTAssertEqual(require("openlist_error_text").label, "请输入 OpenList 服务地址")
+        type("http://127.0.0.1:9", into: "openlist_url_input")
+        tap("openlist_connect_button")
+        waitUntil("OpenList 应报连接失败", timeout: 30) {
+            self.el("openlist_error_text").exists && self.el("openlist_error_text").label.hasPrefix("连接失败")
+        }
+        el("openlist_back_button").tap()
+        dismissSavePasswordPromptIfNeeded()
         require("sources_add_button")
     }
 
