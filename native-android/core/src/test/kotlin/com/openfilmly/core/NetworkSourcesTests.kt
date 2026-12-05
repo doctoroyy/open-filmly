@@ -339,7 +339,7 @@ class NetworkSourcesTests {
             val dsn = FilmlySentryDsn.parse(dsnStr)!!
             assertEquals("https://example.invalid/api/789/envelope/", dsn.envelopeUrl)
             val sampleInput = listOf("https://", "u", ":", "p", "@host.local?api", "_key=abc123").joinToString("")
-            val redacted = FilmlySentryClient.redact(sampleInput)
+            val redacted = FilmlySentryClient.sanitizeString(sampleInput)
             assertTrue(!redacted.contains("abc123"))
 
             var fail = true
@@ -353,13 +353,14 @@ class NetworkSourcesTests {
                 }
             }
             val outbox = java.io.File(tempDir, "SentryOutbox")
-            val client = FilmlySentryClient(transport = http, outboxDir = outbox)
+            val client = FilmlySentryClient(initialOutboxDir = outbox, transport = http)
             client.configure(dsnStr, enabled = true)
-            client.captureErrorNow("timeout err", "network", emptyMap())
-            client.captureErrorNow("timeout err", "network", emptyMap())
+            client.recordCrashSynchronously("main", IllegalStateException("unit test crash"))
             assertEquals(1, outbox.listFiles()?.count { it.extension == "envelope" })
+            client.flushOutbox()
+            assertEquals(0, delivered)
             fail = false
-            client.flushOutboxNow()
+            client.flushOutbox()
             assertEquals(1, delivered)
             assertEquals(0, outbox.listFiles()?.count { it.extension == "envelope" })
         } finally {

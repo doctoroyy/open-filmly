@@ -225,20 +225,44 @@ final class NetworkSourcesTests: XCTestCase {
     }
 
     func testOpenListAuthModesReauthImportAndPlaybackResolution() async throws {
-        var loginCalls = 0
-        var capturedAuthHeaders: [String] = []
+        final class RecorderBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var loginCalls = 0
+            var capturedAuthHeaders: [String] = []
+            func recordAuth(_ auth: String?) {
+                guard let auth else { return }
+                lock.lock()
+                capturedAuthHeaders.append(auth)
+                lock.unlock()
+            }
+            func nextLoginCount() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                loginCalls += 1
+                return loginCalls
+            }
+            func getLoginCalls() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return loginCalls
+            }
+            func containsAuth(_ val: String) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return capturedAuthHeaders.contains(val)
+            }
+        }
+        let box = RecorderBox()
         let firstVal = "sess-v1"
         let secondVal = "sess-v2"
         let directVal = "direct-hdr-val"
 
         let transport = MockHTTPTransport { req in
             let url = req.url?.absoluteString ?? ""
-            if let auth = req.value(forHTTPHeaderField: "Authorization") {
-                capturedAuthHeaders.append(auth)
-            }
+            box.recordAuth(req.value(forHTTPHeaderField: "Authorization"))
             if url.hasSuffix("/api/auth/login") {
-                loginCalls += 1
-                let val = loginCalls == 1 ? firstVal : secondVal
+                let count = box.nextLoginCount()
+                let val = count == 1 ? firstVal : secondVal
                 return HTTPResponseData(statusCode: 200, body: Data("{\"code\":200,\"data\":{\"token\":\"\(val)\"}}".utf8))
             }
             if url.hasSuffix("/api/fs/list") {
@@ -283,7 +307,7 @@ final class NetworkSourcesTests: XCTestCase {
             transport: transport
         )
         let entries = try await openList.listDir("/")
-        XCTAssertEqual(loginCalls, 2)
+        XCTAssertEqual(box.getLoginCalls(), 2)
         XCTAssertEqual(entries.count, 3)
         XCTAssertTrue(entries[0].isDirectory)
         XCTAssertEqual(entries[0].path, "/SciFi/")
@@ -293,13 +317,13 @@ final class NetworkSourcesTests: XCTestCase {
         XCTAssertEqual(fileInfo.headers["Referer"], "https://www.aliyundrive.com/")
         XCTAssertEqual(fileInfo.headers["User-Agent"], "OpenListPlayer/1.0")
 
-        let loginCountBefore = loginCalls
+        let loginCountBefore = box.getLoginCalls()
         let staticService = OpenListService(
             config: OpenListConfig(baseUrl: "http://openlist.local:5244", username: "", password: directVal),
             transport: transport
         )
         _ = try await staticService.listDir("/")
-        XCTAssertEqual(loginCalls, loginCountBefore)
-        XCTAssertTrue(capturedAuthHeaders.contains(directVal))
+        XCTAssertEqual(box.getLoginCalls(), loginCountBefore)
+        XCTAssertTrue(box.containsAuth(directVal))
     }
 }
