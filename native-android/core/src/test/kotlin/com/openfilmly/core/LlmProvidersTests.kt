@@ -42,8 +42,8 @@ import java.net.InetSocketAddress
 class LlmProvidersTests {
 
     @Test
-    fun `all 11 presets route to correct protocol endpoints and auth headers`() = runTest {
-        assertEquals(11, LlmProviderPresets.all.size)
+    fun `all 12 presets route to correct protocol endpoints and auth headers`() = runTest {
+        assertEquals(12, LlmProviderPresets.all.size)
 
         val requests = mutableListOf<HttpRequest>()
         val http = object : HttpTransport {
@@ -80,13 +80,14 @@ class LlmProvidersTests {
         assertEquals("ant-key", requests.last().headers["x-api-key"])
         assertEquals(AnthropicLlmClient.API_VERSION, requests.last().headers["anthropic-version"])
 
-        // 测试 OpenAI 兼容协议全家族（含免 Key 的 Ollama 与国产大模型）
+        // 测试 OpenAI 兼容协议全家族（含免 Key 的 Ollama / llama.cpp 与国产大模型）
         val openAiIds = listOf(
             "openai", "deepseek", "openrouter", "qwen",
-            "moonshot", "zhipu", "siliconflow", "ollama", "custom"
+            "moonshot", "zhipu", "siliconflow", "ollama", "llamacpp", "custom"
         )
         for (id in openAiIds) {
-            val cfg = if (id == "ollama") LlmProviderConfig() else LlmProviderConfig(
+            val isLocalNoKey = id == "ollama" || id == "llamacpp"
+            val cfg = if (isLocalNoKey) LlmProviderConfig() else LlmProviderConfig(
                 apiKey = "sk-$id",
                 baseUrl = if (id == "custom") "http://localhost:1234/v1" else "",
                 model = if (id == "custom") "custom-model" else ""
@@ -96,7 +97,7 @@ class LlmProvidersTests {
             val resp = client.chat(LlmChatRequest(listOf(LlmMessage("user", "ping"))))
             assertEquals("OpenAI Ready", resp.text)
             assertEquals(id, resp.providerId)
-            if (id == "ollama") {
+            if (isLocalNoKey) {
                 assertNull(requests.last().headers["Authorization"])
             } else {
                 assertEquals("Bearer sk-$id", requests.last().headers["Authorization"])
