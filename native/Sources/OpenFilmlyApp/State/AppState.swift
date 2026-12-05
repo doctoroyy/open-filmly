@@ -324,6 +324,13 @@ public final class AppState {
             ])
             statusBanner = "初始化失败：\(error.localizedDescription)"
             isReady = true
+            // 若当前激活内置端侧模型且已下载，启动后后台静默预热以消除首次提问冷启动耗时
+            if config.effectiveLlmSettings.activeProviderId == LlmProviderPresets.llamacpp.id,
+               EmbeddedModelManager.isDownloaded(.qwen35_0_8b) {
+                Task.detached(priority: .utility) {
+                    await EmbeddedLlamaRuntime.shared.preloadIfReady()
+                }
+            }
         }
     }
 

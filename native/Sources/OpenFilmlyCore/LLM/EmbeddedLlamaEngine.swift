@@ -60,9 +60,6 @@ public struct EmbeddedModelDownloadProgress: Equatable, Sendable {
 }
 
 /// 端侧模型文件存储与一键高速下载管理器。
-///
-/// 采用 `URLSessionDownloadTask` 原生 C 级流式直写磁盘，跑满 Wi-Fi 带宽且几乎零 CPU 占用；
-/// 优先国内镜像 `hf-mirror.com`，失败自动回退 Hugging Face 官方源。
 public enum EmbeddedModelManager {
     /// 应用内模型存储目录：`<Application Support>/OpenFilmlyNative/models`。
     public static func modelsDirectory() -> URL {
@@ -265,9 +262,9 @@ private final class NativeFileDownloadDelegate: NSObject, URLSessionDownloadDele
     }
 }
 
-// MARK: - 进程内 llama.cpp 高性能推理引擎（Metal 全层卸载 + Flash Attention + Q8_0 KV 量化 + mmap）
+// MARK: - 进程内 llama.cpp 高性能推理引擎（Metal 全层卸载 + Flash Attention + Q8_0 KV 量化 + 后台预热）
 
-/// 进程内 `llama.cpp` 运行时单例：按需加载 GGUF 到本机内存与 Metal GPU，零外部进程、完全离线运行。
+/// 进程内 `llama.cpp` 运行时单例：支持 App 启动与下载完成后后台静默预热，大幅消除首次提问冷启动延迟。
 public actor EmbeddedLlamaRuntime {
     public static let shared = EmbeddedLlamaRuntime()
 
@@ -289,6 +286,15 @@ public actor EmbeddedLlamaRuntime {
 
     private init() {}
 
+    /// 后台静默预热默认端侧模型与 Metal 管线，使首次「测试连接」和首次对话秒回。
+    public func preloadIfReady(spec: EmbeddedModelSpec = .qwen35_0_8b) {
+        #if canImport(llama)
+        guard EmbeddedModelManager.isDownloaded(spec) else { return }
+        let path = EmbeddedModelManager.modelFileURL(for: spec).path
+        try? ensureLoaded(modelPath: path)
+        #endif
+    }
+
     /// 卸载当前已加载的模型并释放内存 / GPU 显存。
     public func unload() {
         #if canImport(llama)
@@ -304,7 +310,7 @@ public actor EmbeddedLlamaRuntime {
         #endif
     }
 
-    /// 执行一次进程内推理，支持逐 Token 流式回调。
+    /// 执行一次进程内推理，支持逐 Token 流式回调（自动保障 4 字节 Emoji / 多字节中文 UTF-8 完整不乱码）。
     public func generate(
         modelPath: String,
         prompt: String,
@@ -322,7 +328,6 @@ public actor EmbeddedLlamaRuntime {
             throw LlmException(kind: .unknown, message: "内置模型上下文初始化失败")
         }
 
-        // 清空上轮 KV Cache，保证每次请求独立且无残留
         if let memory = llama_get_memory(context) {
             llama_memory_clear(memory, true)
         }
@@ -338,12 +343,11 @@ public actor EmbeddedLlamaRuntime {
             throw LlmException(kind: .unknown, message: "内置模型分词失败")
         }
         let nCtx = Int(llama_n_ctx(context))
-        // 超长 Prompt 自动截断尾部保留空间，防止移动端上下文溢出
         let maxAllowedPrompt = max(64, nCtx - 64)
         let tokens = Array(promptTokens.prefix(min(Int(nPromptTokens), maxAllowedPrompt)))
 
-        // 2. 构造 Prompt Batch 并解码（n_batch=512 一次送入 GPU，极大缩短首字延迟 TTFT）
-        let safeMaxGen = max(16, min(maxTokens, max(64, nCtx - tokens.count - 8)))
+        // 2. 构造 Prompt Batch 并解码
+        let safeMaxGen = max(8, min(maxTokens, max(64, nCtx - tokens.count - 8)))
         var batch = llama_batch_init(Int32(max(tokens.count, 512)), 0, 1)
         defer { llama_batch_free(batch) }
 
@@ -362,7 +366,7 @@ public actor EmbeddedLlamaRuntime {
             throw LlmException(kind: .unknown, message: "内置模型 Prompt 解码失败")
         }
 
-        // 3. 初始化采样链（top-k + top-p + temperature + dist）
+        // 3. 初始化采样链
         var sparams = llama_sampler_chain_default_params()
         sparams.no_perf = true
         guard let sampler = llama_sampler_chain_init(sparams) else {
@@ -378,7 +382,7 @@ public actor EmbeddedLlamaRuntime {
 
         // 4. 自回归逐 Token 生成
         var output = ""
-        var utf8Pending: [CChar] = []
+        var utf8Pending: [UInt8] = []
         var curPos = Int32(tokens.count)
         let stopMarkers = ["<|im_end|>", "<|endoftext|>"]
 
@@ -389,7 +393,7 @@ public actor EmbeddedLlamaRuntime {
 
             let pieceBytes = tokenToBytes(vocab: vocab, token: nextToken)
             utf8Pending.append(contentsOf: pieceBytes)
-            if let decoded = decodeValidUtf8(&utf8Pending), !decoded.isEmpty {
+            if let decoded = Self.drainValidUtf8Prefix(&utf8Pending), !decoded.isEmpty {
                 output += decoded
                 if stopMarkers.contains(where: { output.hasSuffix($0) }) {
                     for marker in stopMarkers where output.hasSuffix(marker) {
@@ -415,6 +419,12 @@ public actor EmbeddedLlamaRuntime {
             }
         }
 
+        if !utf8Pending.isEmpty {
+            let tail = String(decoding: utf8Pending, as: UTF8.self)
+            output += tail
+            onDelta?(tail)
+        }
+
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
         #else
         throw LlmException(
@@ -422,6 +432,42 @@ public actor EmbeddedLlamaRuntime {
             message: "当前编译产物未链接 llama.xcframework，请先拉取 Vendor/Llama/llama.xcframework 并用 Xcode 编译。"
         )
         #endif
+    }
+
+    /// 严格按 UTF-8 字节边界提取所有完整字符，仅保留尾部 1~3 字节未拼齐的多字节前缀（彻底杜绝 4 字节 Emoji 变 ``）。
+    public nonisolated static func drainValidUtf8Prefix(_ pending: inout [UInt8]) -> String? {
+        guard !pending.isEmpty else { return nil }
+        var validEnd = 0
+        var i = 0
+        let count = pending.count
+        while i < count {
+            let b0 = pending[i]
+            let seqLen: Int
+            if b0 & 0x80 == 0 {
+                seqLen = 1
+            } else if b0 & 0xE0 == 0xC0 {
+                seqLen = 2
+            } else if b0 & 0xF0 == 0xE0 {
+                seqLen = 3
+            } else if b0 & 0xF8 == 0xF0 {
+                seqLen = 4
+            } else {
+                // 非法续字节：跳过防止死锁
+                i += 1
+                validEnd = i
+                continue
+            }
+            if i + seqLen > count {
+                // 尾部尚未凑齐完整字符，留待下一个 Token
+                break
+            }
+            i += seqLen
+            validEnd = i
+        }
+        guard validEnd > 0 else { return nil }
+        let slice = Array(pending[0..<validEnd])
+        pending.removeFirst(validEnd)
+        return String(decoding: slice, as: UTF8.self)
     }
 
     #if canImport(llama)
@@ -439,7 +485,6 @@ public actor EmbeddedLlamaRuntime {
         #if targetEnvironment(simulator)
         modelParams.n_gpu_layers = 0
         #else
-        // Metal 全层卸载到 Apple Silicon GPU（iPhone / iPad / Mac 通用）
         modelParams.n_gpu_layers = 99
         #endif
 
@@ -449,7 +494,6 @@ public actor EmbeddedLlamaRuntime {
 
         let threads = max(2, min(6, ProcessInfo.processInfo.processorCount - 2))
         var ctxParams = llama_context_default_params()
-        // 移动端使用 2048 上下文 + Q8_0 KV 量化 + Flash Attention：显存占用减半且吐字提速 2x+
         #if os(iOS)
         ctxParams.n_ctx = 2048
         #else
@@ -474,38 +518,23 @@ public actor EmbeddedLlamaRuntime {
         self.loadedPath = modelPath
     }
 
-    private func tokenToBytes(vocab: OpaquePointer, token: llama_token) -> [CChar] {
+    private func tokenToBytes(vocab: OpaquePointer, token: llama_token) -> [UInt8] {
         var buf = [CChar](repeating: 0, count: 16)
         let n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
         if n < 0 {
             let needed = Int(-n)
             var bigger = [CChar](repeating: 0, count: needed)
             let n2 = llama_token_to_piece(vocab, token, &bigger, Int32(bigger.count), 0, false)
-            return n2 > 0 ? Array(bigger.prefix(Int(n2))) : []
+            return n2 > 0 ? bigger.prefix(Int(n2)).map { UInt8(bitPattern: $0) } : []
         }
-        return n > 0 ? Array(buf.prefix(Int(n))) : []
-    }
-
-    private func decodeValidUtf8(_ pending: inout [CChar]) -> String? {
-        guard !pending.isEmpty else { return nil }
-        let bytes = pending.map { UInt8(bitPattern: $0) }
-        if let str = String(bytes: bytes, encoding: .utf8) {
-            pending.removeAll(keepingCapacity: true)
-            return str
-        }
-        if pending.count >= 4 {
-            let lossy = String(decoding: bytes, as: UTF8.self)
-            pending.removeAll(keepingCapacity: true)
-            return lossy
-        }
-        return nil
+        return n > 0 ? buf.prefix(Int(n)).map { UInt8(bitPattern: $0) } : []
     }
     #endif
 }
 
-// MARK: - 端侧 LlmClient 适配器（直接接入 Filmly Agent / 伴看 / 刮削）
+// MARK: - 端侧 LlmClient 适配器（支持 Qwen3.5 原生工具调用 + 隐藏 <think> + 流式输出）
 
-/// 进程内端侧 AI 客户端：直接调用本机 `EmbeddedLlamaRuntime`，无需外部 `llama-server` 或网络。
+/// 进程内端侧 AI 客户端：支持 Qwen3.5 `<tools>` / `<tool_call>` 协议，让 Filmly Agent 真实查询本地片库。
 public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     public let providerId: String
     public let modelName: String
@@ -533,14 +562,20 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, jsonMode: request.jsonMode)
-        let text = try await EmbeddedLlamaRuntime.shared.generate(
+        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
+        let raw = try await EmbeddedLlamaRuntime.shared.generate(
             modelPath: path,
             prompt: prompt,
             maxTokens: min(request.maxOutputTokens, 1024),
             temperature: request.temperature
         )
-        return LlmResponse(text: text, toolCalls: [], model: modelName, finishReason: "stop")
+        let parsed = Self.parseQwenOutput(raw)
+        return LlmResponse(
+            text: parsed.visibleText,
+            toolCalls: parsed.toolCalls,
+            model: modelName,
+            finishReason: parsed.toolCalls.isEmpty ? "stop" : "tool_calls"
+        )
     }
 
     public func streamComplete(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamDelta, Error> {
@@ -548,9 +583,10 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, jsonMode: request.jsonMode)
+        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
         return AsyncThrowingStream { continuation in
             let task = Task {
+                let filter = QwenStreamTagFilter()
                 do {
                     _ = try await EmbeddedLlamaRuntime.shared.generate(
                         modelPath: path,
@@ -558,9 +594,16 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
                         maxTokens: min(request.maxOutputTokens, 1024),
                         temperature: request.temperature,
                         onDelta: { piece in
-                            continuation.yield(LlmStreamDelta(textDelta: piece, finished: false))
+                            let visible = filter.push(piece)
+                            if !visible.isEmpty {
+                                continuation.yield(LlmStreamDelta(textDelta: visible, finished: false))
+                            }
                         }
                     )
+                    let tail = filter.flush()
+                    if !tail.isEmpty {
+                        continuation.yield(LlmStreamDelta(textDelta: tail, finished: false))
+                    }
                     continuation.yield(LlmStreamDelta(textDelta: "", finished: true))
                     continuation.finish()
                 } catch {
@@ -576,21 +619,42 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
         guard FileManager.default.fileExists(atPath: path) else {
             throw LlmException(kind: .notConfigured, message: "内置端侧模型尚未下载，请先在「AI 服务 → 本地 llama.cpp」点击一键下载。")
         }
-        let prompt = Self.formatChatML(messages: request.messages, jsonMode: request.jsonMode)
+        let prompt = Self.formatChatML(messages: request.messages, tools: request.tools, jsonMode: request.jsonMode)
         let model = modelName
         return AsyncThrowingStream { continuation in
             let task = Task {
+                let filter = QwenStreamTagFilter()
                 do {
-                    let full = try await EmbeddedLlamaRuntime.shared.generate(
+                    let raw = try await EmbeddedLlamaRuntime.shared.generate(
                         modelPath: path,
                         prompt: prompt,
                         maxTokens: min(request.maxOutputTokens, 1024),
                         temperature: request.temperature,
                         onDelta: { piece in
-                            continuation.yield(.textDelta(piece))
+                            let visible = filter.push(piece)
+                            if !visible.isEmpty {
+                                continuation.yield(.textDelta(visible))
+                            }
                         }
                     )
-                    continuation.yield(.done(LlmResponse(text: full, toolCalls: [], model: model, finishReason: "stop")))
+                    let tail = filter.flush()
+                    if !tail.isEmpty {
+                        continuation.yield(.textDelta(tail))
+                    }
+                    let parsed = Self.parseQwenOutput(raw)
+                    for call in parsed.toolCalls {
+                        continuation.yield(.toolCall(call))
+                    }
+                    continuation.yield(
+                        .done(
+                            LlmResponse(
+                                text: parsed.visibleText,
+                                toolCalls: parsed.toolCalls,
+                                model: model,
+                                finishReason: parsed.toolCalls.isEmpty ? "stop" : "tool_calls"
+                            )
+                        )
+                    )
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -603,41 +667,199 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
     public func testConnection() async throws -> LlmResponse {
         try await complete(
             LlmRequest(
-                messages: [LlmMessage(role: .user, text: "用两个字回复：正常")],
+                messages: [LlmMessage(role: .user, text: "hi")],
                 temperature: 0.1,
-                maxOutputTokens: 16
+                maxOutputTokens: 4
             )
         )
     }
 
     public static let compactSystemPrompt =
-        "你是 Open Filmly 内置端侧私人影库助手。回答简洁准确、使用简体中文，优先依据本地媒体库信息作答。"
+        "你是 Open Filmly 内置端侧私人影库助手。回答简洁准确、使用简体中文；需要查片库数据时必须调用工具，严禁编造影片信息。"
 
-    /// 将多轮对话格式化为 Qwen ChatML 提示词（自动注入精简系统指令，适配 0.8B 端侧小模型）。
-    public static func formatChatML(messages: [LlmMessage], jsonMode: Bool = false) -> String {
+    /// 将多轮对话与工具定义格式化为 Qwen3.5 原生 ChatML + `<tools>` 提示词，并预填 `<think>\n\n</think>\n` 关闭无效思考输出。
+    public static func formatChatML(
+        messages: [LlmMessage],
+        tools: [LlmToolDeclaration] = [],
+        jsonMode: Bool = false
+    ) -> String {
+        let toolBlock = formatToolsBlock(tools)
         var out = ""
-        let hasSystem = messages.contains { $0.role == .system }
-        if !hasSystem {
-            let sys = jsonMode
-                ? "你是 Open Filmly 内置端侧影库助手。只输出合法 JSON，不要输出多余解释。"
-                : Self.compactSystemPrompt
-            out += "<|im_start|>system\n\(sys)<|im_end|>\n"
-        }
-        for msg in messages {
-            let roleTag: String
+        let existingSystem = messages.first { $0.role == .system }?.text
+        let baseSystem = existingSystem ?? (jsonMode
+            ? "你是 Open Filmly 内置端侧影库助手。只输出合法 JSON，不要输出多余解释。"
+            : Self.compactSystemPrompt)
+        let fullSystem = toolBlock.isEmpty ? baseSystem : "\(baseSystem)\n\n\(toolBlock)"
+        out += "<|im_start|>system\n\(fullSystem)<|im_end|>\n"
+
+        for msg in messages where msg.role != .system {
             switch msg.role {
-            case .system: roleTag = "system"
-            case .user: roleTag = "user"
-            case .assistant: roleTag = "assistant"
-            case .tool: roleTag = "user"
+            case .system:
+                break
+            case .user:
+                out += "<|im_start|>user\n\(msg.text)<|im_end|>\n"
+            case .assistant:
+                var body = msg.text
+                for call in msg.toolCalls {
+                    let callLine = "<tool_call>\n{\"name\": \"\(call.name)\", \"arguments\": \(call.argumentsJson)}\n</tool_call>"
+                    body = body.isEmpty ? callLine : "\(body)\n\(callLine)"
+                }
+                out += "<|im_start|>assistant\n\(body)<|im_end|>\n"
+            case .tool:
+                let toolHeader = msg.toolName.map { "name: \($0)\n" } ?? ""
+                out += "<|im_start|>user\n<tool_response>\n\(toolHeader)\(msg.text)\n</tool_response><|im_end|>\n"
             }
-            var body = msg.text
-            if msg.role == .tool, let toolName = msg.toolName {
-                body = "[工具 \(toolName) 返回]\n\(msg.text)"
-            }
-            out += "<|im_start|>\(roleTag)\n\(body)<|im_end|>\n"
         }
-        out += "<|im_start|>assistant\n"
+        // 官方 Qwen3/3.5 非思考模式预填：跳过 <think> 吐字，提速且不向界面泄漏标签。
+        out += "<|im_start|>assistant\n<think>\n\n</think>\n"
         return out
+    }
+
+    private static func formatToolsBlock(_ tools: [LlmToolDeclaration]) -> String {
+        guard !tools.isEmpty else { return "" }
+        var lines: [String] = [
+            "# 可用工具",
+            "当需要查询或操作本地媒体库时，请严格使用 <tool_call> 标签输出单个 JSON 调用，不要编造数据：",
+            "<tool_call>",
+            "{\"name\": \"工具名\", \"arguments\": {\"参数名\": \"参数值\"}}",
+            "</tool_call>",
+            "<tools>",
+        ]
+        for tool in tools {
+            let schemaObj: [String: Any] = [
+                "type": "function",
+                "function": [
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parametersJsonSchema.mapValues(\.rawFoundationValue),
+                ],
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: schemaObj, options: [.sortedKeys]),
+               let json = String(data: data, encoding: .utf8) {
+                lines.append(json)
+            }
+        }
+        lines.append("</tools>")
+        return lines.joined(separator: "\n")
+    }
+
+    /// 从 Qwen3.5 原始输出中剥离 `<think>...</think>` 与 `<tool_call>...</tool_call>` 并解析出真实工具调用列表。
+    public static func parseQwenOutput(_ raw: String) -> (visibleText: String, toolCalls: [LlmToolCall]) {
+        var text = raw
+        // 1. 剥离任意残留的 <think>...</think>
+        if let thinkRegex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive]) {
+            text = thinkRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: ""
+            )
+        }
+        text = text.replacingOccurrences(of: "<think>", with: "").replacingOccurrences(of: "</think>", with: "")
+
+        // 2. 提取所有 <tool_call>...</tool_call>
+        var calls: [LlmToolCall] = []
+        if let toolRegex = try? NSRegularExpression(pattern: #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#, options: [.caseInsensitive]) {
+            let matches = toolRegex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            for match in matches {
+                guard match.numberOfRanges >= 2,
+                      let innerRange = Range(match.range(at: 1), in: text) else { continue }
+                let payload = String(text[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parsed = decodeToolCallJson(payload) {
+                    calls.append(parsed)
+                }
+            }
+            text = toolRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: ""
+            )
+        }
+
+        return (text.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    private static func decodeToolCallJson(_ rawJson: String) -> LlmToolCall? {
+        guard let data = rawJson.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let name = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else {
+            return nil
+        }
+        let argsAny = obj["arguments"] ?? [:]
+        let argsJson: String
+        if let str = argsAny as? String {
+            argsJson = str
+        } else if let argsData = try? JSONSerialization.data(withJSONObject: argsAny, options: [.sortedKeys]),
+                  let encoded = String(data: argsData, encoding: .utf8) {
+            argsJson = encoded
+        } else {
+            argsJson = "{}"
+        }
+        return LlmToolCall(id: "local_\(UUID().uuidString.prefix(8))", name: name, argumentsJson: argsJson)
+    }
+}
+
+/// 流式标签过滤器：在实时输出阶段屏蔽 `<think>...</think>` 与 `<tool_call>...</tool_call>` 原始 XML 标签。
+private final class QwenStreamTagFilter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = ""
+    private var insideHiddenTag: String?
+
+    func push(_ chunk: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        buffer += chunk
+        return drain(isFinal: false)
+    }
+
+    func flush() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return drain(isFinal: true)
+    }
+
+    private func drain(isFinal: Bool) -> String {
+        var emitted = ""
+        while !buffer.isEmpty {
+            if let hidden = insideHiddenTag {
+                let closeTag = "</\(hidden)>"
+                if let range = buffer.range(of: closeTag) {
+                    buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                    insideHiddenTag = nil
+                } else {
+                    if isFinal { buffer.removeAll() }
+                    break
+                }
+            } else {
+                guard let lt = buffer.firstIndex(of: "<") else {
+                    emitted += buffer
+                    buffer.removeAll()
+                    break
+                }
+                if lt > buffer.startIndex {
+                    emitted += String(buffer[..<lt])
+                    buffer.removeSubrange(buffer.startIndex..<lt)
+                }
+                if buffer.hasPrefix("<think>") {
+                    buffer.removeFirst("<think>".count)
+                    insideHiddenTag = "think"
+                } else if buffer.hasPrefix("</think>") {
+                    buffer.removeFirst("</think>".count)
+                } else if buffer.hasPrefix("<tool_call>") {
+                    buffer.removeFirst("<tool_call>".count)
+                    insideHiddenTag = "tool_call"
+                } else if !isFinal && isPotentialTagPrefix(buffer) {
+                    break
+                } else {
+                    emitted.append(buffer.removeFirst())
+                }
+            }
+        }
+        return emitted
+    }
+
+    private func isPotentialTagPrefix(_ text: String) -> Bool {
+        let candidates = ["<think>", "</think>", "<tool_call>"]
+        return candidates.contains { $0.hasPrefix(text) }
     }
 }
