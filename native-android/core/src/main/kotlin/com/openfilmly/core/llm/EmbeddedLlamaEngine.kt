@@ -214,7 +214,7 @@ class EmbeddedLlamaLlmClient(
             modelPath = path,
             prompt = prompt,
             maxTokens = request.maxOutputTokens.coerceAtMost(1024),
-            temperature = request.temperature,
+            temperature = request.temperature ?: 0.7,
         ).trim()
         return LlmResponse(text = text, toolCalls = emptyList(), model = modelName, finishReason = "stop")
     }
@@ -227,7 +227,7 @@ class EmbeddedLlamaLlmClient(
             modelPath = path,
             prompt = prompt,
             maxTokens = request.maxOutputTokens.coerceAtMost(1024),
-            temperature = request.temperature,
+            temperature = request.temperature ?: 0.7,
         ).collect { delta ->
             if (delta.isNotEmpty()) {
                 full.append(delta)

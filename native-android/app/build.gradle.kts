@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.openfilmly.open_filmly"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.openfilmly.open_filmly"
