@@ -16,6 +16,7 @@ public struct PlayerView: View {
     public let context: ActivePlaybackContext
 
     @State private var model: PlayerSessionModel?
+    @State private var isPhonePortrait = true
 
     public init(context: ActivePlaybackContext) {
         self.context = context
@@ -25,15 +26,15 @@ public struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let model {
-                PlayerScene(model: model)
+                PlayerScene(model: model, isPhonePortrait: $isPhonePortrait)
                     .id(model.context.id)
             }
         }
         .environment(\.colorScheme, .dark)
         #if os(iOS)
         .preferredColorScheme(.dark)
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
+        .statusBarHidden(!isPhonePortrait)
+        .persistentSystemOverlays(isPhonePortrait ? .automatic : .hidden)
         #endif
         .task(id: context.id) {
             // 播放器还开着时又发起了一次新的播放（例如从命令面板）：先收掉旧会话。
@@ -71,6 +72,7 @@ struct PlayerRateButtonFrameKey: PreferenceKey {
 
 private struct PlayerScene: View {
     @Bindable var model: PlayerSessionModel
+    @Binding var isPhonePortrait: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var rateButtonFrame: CGRect = .zero
@@ -85,54 +87,94 @@ private struct PlayerScene: View {
     }()
 
     var body: some View {
-        ZStack {
-            // 1. 视频画面
-            videoSurface.ignoresSafeArea()
+        GeometryReader { geo in
+            let portrait = Self.resolveIsPhonePortrait(geo)
+            let viewportHeight: CGFloat = portrait
+                ? floor(geo.size.width * 9.0 / 16.0)
+                : geo.size.height
 
-            // 后台切回前台刷出关键帧前短暂铺黑，遮住 VideoToolbox 重建时的残帧撕裂
-            if model.vlcEngine?.isRecoveringFromBackground == true {
-                Color.black
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+            VStack(spacing: 0) {
+                ZStack {
+                    // 1. 单一持续视频宿主（竖屏 16:9 与横屏全屏间无缝切换，绝不重创解码器）
+                    videoSurface
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
+                        .ignoresSafeArea(edges: portrait ? [] : .all)
 
-            // 2. 移动端画面亮度遮罩（只压暗视频画面，不遮挡控制栏与 HUD）
-            if !PlayerPlatform.isDesktop, model.screenBrightness < 0.999 {
-                Color.black
-                    .opacity(min(0.78, max(0, (1 - model.screenBrightness) * 0.78)))
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("player_brightness_dim_overlay")
-            }
+                    // 后台切回前台重建硬解期间显示离场截帧，避免生硬黑屏或花屏撕裂
+                    #if canImport(UIKit)
+                    if let snapshot = model.vlcEngine?.backgroundSnapshotImage,
+                       model.vlcEngine?.isRecoveringFromBackground == true {
+                        Image(uiImage: snapshot)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .ignoresSafeArea(edges: portrait ? [] : .all)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    } else if model.vlcEngine?.isRecoveringFromBackground == true {
+                        Color.black
+                            .ignoresSafeArea(edges: portrait ? [] : .all)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+                    #else
+                    if model.vlcEngine?.isRecoveringFromBackground == true {
+                        Color.black
+                            .ignoresSafeArea(edges: portrait ? [] : .all)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+                    #endif
 
-            // 3. 手势层 + 控制层
-            if PlayerPlatform.isDesktop {
-                PlayerDesktopChrome(model: model)
-            } else {
-                PlayerMobileChrome(model: model)
-            }
+                    // 2. 移动端画面亮度遮罩（只压暗视频画面，不遮挡控制栏与 HUD）
+                    if !PlayerPlatform.isDesktop, model.screenBrightness < 0.999 {
+                        Color.black
+                            .opacity(min(0.78, max(0, (1 - model.screenBrightness) * 0.78)))
+                            .ignoresSafeArea(edges: portrait ? [] : .all)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("player_brightness_dim_overlay")
+                    }
 
-            // 4. 桌面端倍速浮层
-            if model.speedPopoverVisible {
-                PlayerSpeedPopover(model: model, anchor: rateButtonFrame)
-            }
+                    // 3. 手势层 + 控制层
+                    if PlayerPlatform.isDesktop {
+                        PlayerDesktopChrome(model: model)
+                    } else {
+                        PlayerMobileChrome(model: model, isPortraitInline: portrait)
+                    }
 
-            if PlayerPlatform.probeEnabled {
-                GeometryReader { geo in
-                    VStack { HStack { PlayerDebugProbe(model: model); Spacer() }; Spacer() }
-                        .onChange(of: geo.size.width > geo.size.height, initial: true) { _, landscape in
-                            model.debugIsLandscape = landscape
-                        }
+                    // 4. 桌面端倍速浮层
+                    if model.speedPopoverVisible {
+                        PlayerSpeedPopover(model: model, anchor: rateButtonFrame)
+                    }
+
+                    if PlayerPlatform.probeEnabled {
+                        VStack { HStack { PlayerDebugProbe(model: model); Spacer() }; Spacer() }
+                            .onChange(of: geo.size.width > geo.size.height, initial: true) { _, landscape in
+                                model.debugIsLandscape = landscape
+                            }
+                            .allowsHitTesting(false)
+                    }
                 }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
+                .frame(width: geo.size.width, height: viewportHeight)
+                .clipped()
 
-            // 5. AI 伴看面板
-            if let request = model.companionRequest {
-                PlayerCompanionOverlay(model: model, request: request)
-                    .transition(.opacity)
+                if portrait {
+                    PlayerPortraitInfoPanel(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .onChange(of: portrait, initial: true) { _, newValue in
+                if isPhonePortrait != newValue {
+                    isPhonePortrait = newValue
+                }
+            }
+            // 5. AI 伴看面板覆盖整个播放器容器
+            .overlay {
+                if let request = model.companionRequest {
+                    PlayerCompanionOverlay(model: model, request: request)
+                        .transition(.opacity)
+                }
             }
         }
         .coordinateSpace(name: "playerRoot")
@@ -151,9 +193,11 @@ private struct PlayerScene: View {
                 model.scheduleHideControls()
             }
         }
-        .animation(.easeOut(duration: 0.18), value: model.vlcEngine?.isRecoveringFromBackground == true)
+        .animation(.easeOut(duration: 0.16), value: model.vlcEngine?.isRecoveringFromBackground == true)
         .onChange(of: scenePhase) { _, phase in
             switch phase {
+            case .inactive:
+                model.appWillResignActive()
             case .background:
                 model.appDidEnterBackground()
             case .active:
@@ -170,6 +214,19 @@ private struct PlayerScene: View {
         }
         .onAppear { keyMonitor.install(model: model) }
         .onDisappear { keyMonitor.uninstall() }
+        #endif
+    }
+
+    private static func resolveIsPhonePortrait(_ geo: GeometryProxy) -> Bool {
+        #if os(iOS)
+        guard !PlayerPlatform.isDesktop, UIDevice.current.userInterfaceIdiom == .phone else {
+            return false
+        }
+        let fullW = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
+        let fullH = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+        return fullH > fullW
+        #else
+        return false
         #endif
     }
 
@@ -358,6 +415,7 @@ struct PlayerSmartSkipButton: View {
 /// 右下角的可交互浮层：自动连播倒计时 + 智能跳过。
 struct PlayerCornerActions: View {
     let model: PlayerSessionModel
+    var bottomInset: CGFloat? = nil
 
     var body: some View {
         VStack {
@@ -375,7 +433,7 @@ struct PlayerCornerActions: View {
             }
         }
         .padding(.trailing, 20)
-        .padding(.bottom, PlayerPlatform.isDesktop ? 110 : 96)
+        .padding(.bottom, bottomInset ?? (PlayerPlatform.isDesktop ? 110 : 96))
     }
 }
 

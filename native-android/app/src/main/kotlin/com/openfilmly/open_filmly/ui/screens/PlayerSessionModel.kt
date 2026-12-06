@@ -110,6 +110,7 @@ class PlayerSessionModel(
         audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
 
     // 当前条目状态
+    val media: Media get() = baseMedia
     var currentEpisode by mutableStateOf<Episode?>(null)
         private set
     var title by mutableStateOf(baseMedia.title)
@@ -429,13 +430,10 @@ class PlayerSessionModel(
 
     fun onAppResumed() {
         if (closed) return
-        val resumePos = backgroundPositionMs
         if (wasPlayingBeforeBackground && error == null) {
             wasPlayingBeforeBackground = false
             scope.launch {
-                if (resumePos > 0L) {
-                    activeEngine?.seekTo((resumePos - 500L).coerceAtLeast(0L))
-                }
+                // 直接从已有缓冲区续播，避免无条件回退 Seek 冲洗网络预读与音频队列造成卡顿
                 activeEngine?.play()
             }
         }

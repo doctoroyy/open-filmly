@@ -368,8 +368,12 @@ enum PlaybackUrlBuilder {
 @Observable
 public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     public private(set) var state = PlaybackState()
-    /// 后台回到前台刷新关键帧与硬件解码会话期间为 true，界面层可短暂铺黑避免花屏闪烁。
+    /// 后台回到前台刷新硬解会话期间为 true，配合静态截帧实现无黑屏平滑衔接。
     public private(set) var isRecoveringFromBackground = false
+    #if canImport(UIKit)
+    /// 退后台前截取的最后一帧静态画面，用于在后台切回前台解码器重建期间无缝定格。
+    public private(set) var backgroundSnapshotImage: UIImage?
+    #endif
 
     /// 内核自持的视频宿主视图（稳定不变；每个播放器实例在其中有自己的子视图）。
     @ObservationIgnored public let videoView = PlayerVideoHostView(frame: .zero)
@@ -413,6 +417,7 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     @ObservationIgnored private var wasPlayingBeforeBackground = false
     @ObservationIgnored private var backgroundResumeMs = 0
     @ObservationIgnored private var didSuspendForBackground = false
+    @ObservationIgnored private var savedVideoTrackIndexBeforeBackground: Int32?
     @ObservationIgnored private var recoveryVeilTask: Task<Void, Never>?
 
     /// 外挂字幕地址 → VLC 分配的字幕轨 id。
@@ -622,7 +627,11 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         recoveryVeilTask?.cancel()
         recoveryVeilTask = nil
         didSuspendForBackground = false
+        savedVideoTrackIndexBeforeBackground = nil
         isRecoveringFromBackground = false
+        #if canImport(UIKit)
+        backgroundSnapshotImage = nil
+        #endif
         statusTimer?.invalidate()
         statusTimer = nil
         #if canImport(MobileVLCKit) || canImport(VLCKit)
@@ -641,10 +650,36 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         subtitleNormalizer.cleanup()
     }
 
-    /// App 退入后台：立即暂停解码并拉起遮罩，避免 VideoToolbox 上下文被系统回收后产生残帧撕裂与超时误判。
+    /// App 即将失去焦点（`.inactive` 阶段 GPU 上下文仍有效）：抓取当前视频画面作为冻结过渡帧。
+    public func captureBackgroundSnapshot() {
+        #if canImport(UIKit)
+        guard hasStartedPlayback, !hasEnded, backgroundSnapshotImage == nil else { return }
+        #if canImport(MobileVLCKit)
+        let targetView: UIView = playerView ?? videoView
+        #else
+        let targetView: UIView = videoView
+        #endif
+        guard targetView.bounds.width > 1, targetView.bounds.height > 1 else { return }
+        let renderer = UIGraphicsImageRenderer(bounds: targetView.bounds)
+        backgroundSnapshotImage = renderer.image { _ in
+            targetView.drawHierarchy(in: targetView.bounds, afterScreenUpdates: false)
+        }
+        #endif
+    }
+
+    /// 若从 `.inactive` 直接回到 `.active`（未真正进入后台，例如关闭控制中心），立即清理多余截帧。
+    public func clearBackgroundSnapshotIfNotSuspended() {
+        guard !didSuspendForBackground else { return }
+        #if canImport(UIKit)
+        backgroundSnapshotImage = nil
+        #endif
+    }
+
+    /// App 退入后台：先保留当前冻结帧，再解绑视频渲染轨并暂停，保住网络预读与音频缓冲而不损坏硬件解码器。
     public func prepareForBackground() {
         #if canImport(MobileVLCKit) || canImport(VLCKit)
         guard let player, player.media != nil, !hasEnded else { return }
+        captureBackgroundSnapshot()
         recoveryVeilTask?.cancel()
         recoveryVeilTask = nil
         statusTimer?.invalidate()
@@ -653,6 +688,11 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         backgroundResumeMs = max(0, max(Int(player.time.intValue), state.positionMs))
         didSuspendForBackground = true
         isRecoveringFromBackground = true
+        let currentVideoIdx = player.currentVideoTrackIndex
+        if currentVideoIdx >= 0 {
+            savedVideoTrackIndexBeforeBackground = currentVideoIdx
+            player.currentVideoTrackIndex = -1
+        }
         if player.isPlaying || player.state == .buffering || player.state == .opening {
             player.pause()
         }
@@ -661,56 +701,80 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         #endif
     }
 
-    /// App 回到前台：重设时间进度，轻量回退 Seek 以强制清空失效硬解缓冲并对齐到最近 IDR 关键帧，再平稳揭开画面。
+    /// App 回到前台：先激活音频会话与视频输出绑定，保留现有网络缓冲平滑续播，首帧推进后立即淡出冻结帧。
     public func resumeFromBackground() {
         #if canImport(MobileVLCKit) || canImport(VLCKit)
-        guard didSuspendForBackground else { return }
+        guard didSuspendForBackground else {
+            clearBackgroundSnapshotIfNotSuspended()
+            return
+        }
         didSuspendForBackground = false
         noteProgress(position: backgroundResumeMs)
         startStatusTimer()
 
         guard let player, player.media != nil, !hasEnded else {
             isRecoveringFromBackground = false
+            #if canImport(UIKit)
+            backgroundSnapshotImage = nil
+            #endif
+            savedVideoTrackIndexBeforeBackground = nil
             return
         }
 
-        let flushTarget = max(0, backgroundResumeMs - 500)
-        didApplyStartPosition = true
-        if player.isSeekable {
-            player.time = VLCTime(int: Int32(clamping: flushTarget))
-            state.positionMs = flushTarget
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+
+        if let pv = playerView {
+            player.drawable = pv
         }
+        if let savedVideoIdx = savedVideoTrackIndexBeforeBackground {
+            player.currentVideoTrackIndex = savedVideoIdx
+            savedVideoTrackIndexBeforeBackground = nil
+        }
+
         let shouldPlay = wasPlayingBeforeBackground && !userPaused
         wasPlayingBeforeBackground = false
         if shouldPlay {
             player.play()
             player.rate = Float(state.rate)
             state.isCompleted = false
-            noteProgress(position: flushTarget)
+            noteProgress(position: backgroundResumeMs)
         } else {
             player.pause()
             state.isPlaying = false
         }
 
         let expectedToken = openToken
+        let resumeTargetMs = backgroundResumeMs
         recoveryVeilTask?.cancel()
         recoveryVeilTask = Task { @MainActor [weak self] in
-            // 至少遮蔽 220ms 等 VideoToolbox 吐出新帧，最多等待 650ms 防黑屏过久
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard let self, self.openToken == expectedToken else { return }
-            if shouldPlay {
-                for _ in 0..<9 {
-                    if Task.isCancelled || self.openToken != expectedToken { return }
-                    let current = Int(self.player?.time.intValue ?? 0)
-                    if self.player?.isPlaying == true && abs(current - flushTarget) > 80 {
-                        break
+            var nudgedSync = false
+            // 快速轮询最多 720ms：一旦时间推进或首帧出图立即揭开冻结帧，绝不强等固定黑屏
+            for step in 0..<18 {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                guard !Task.isCancelled, let self, self.openToken == expectedToken else { return }
+                let current = Int(self.player?.time.intValue ?? 0)
+                if !shouldPlay && step >= 2 {
+                    break
+                }
+                if self.player?.isPlaying == true && abs(current - resumeTargetMs) > 40 {
+                    break
+                }
+                // 超过 ~440ms 仍未前进时才原位校准一次时钟，避免无意义清空网络缓冲
+                if shouldPlay && !nudgedSync && step >= 11 {
+                    nudgedSync = true
+                    if let p = self.player, p.isSeekable {
+                        p.time = VLCTime(int: Int32(clamping: resumeTargetMs))
                     }
-                    try? await Task.sleep(nanoseconds: 50_000_000)
                 }
             }
-            if !Task.isCancelled && self.openToken == expectedToken {
-                self.isRecoveringFromBackground = false
-            }
+            guard !Task.isCancelled, let self, self.openToken == expectedToken else { return }
+            self.isRecoveringFromBackground = false
+            #if canImport(UIKit)
+            self.backgroundSnapshotImage = nil
+            #endif
         }
         #endif
     }
@@ -722,7 +786,11 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         recoveryVeilTask = nil
         didSuspendForBackground = false
         wasPlayingBeforeBackground = false
+        savedVideoTrackIndexBeforeBackground = nil
         isRecoveringFromBackground = false
+        #if canImport(UIKit)
+        backgroundSnapshotImage = nil
+        #endif
         pendingStartMs = max(0, startPositionMs)
         didApplyStartPosition = startPositionMs <= 0
         hasStartedPlayback = false

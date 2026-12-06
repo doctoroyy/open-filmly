@@ -44,6 +44,9 @@ enum PlayerPalette {
     static let white30 = Color.white.opacity(0.30)
     static let white24 = Color.white.opacity(0.24)
     static let white10 = Color.white.opacity(0.10)
+    /// 进度条三层高对比着色：未缓冲底轨 / 已缓冲缓存轨 / 已播放轨使用 accent
+    static let trackBg = Color.white.opacity(0.20)
+    static let bufferTrack = Color.white.opacity(0.58)
 }
 
 /// Flutter `Curves.easeOutCubic`。
@@ -298,28 +301,33 @@ struct PlayerHairlineBorder: View {
 
 // MARK: - 滑块
 
-/// 按 Flutter `SliderTheme` 参数自绘的滑块（轨道高度、滑块半径、已缓冲的二级轨道）。
+/// 按主流播放器（YouTube / B站 / Infuse）手感自绘的高响应进度滑块：
+/// - 52pt 级大垂直触控热区 + `.highPriorityGesture` 独占捕获；
+/// - 按住/拖动瞬间轨道与圆点平滑放大、触发轻触感、悬浮预览气泡；
+/// - 支持高对比三级轨道（未缓冲底轨 / 已缓冲缓存轨 / 已播放轨）。
 struct PlayerSlider: View {
     let value: Double
     var secondaryValue: Double?
     var range: ClosedRange<Double> = 0...1
-    var trackHeight: CGFloat = 2.5
-    var thumbRadius: CGFloat = 5
+    var trackHeight: CGFloat = 3.5
+    var thumbRadius: CGFloat = 6.0
     /// 轨道两端的留白（等于 Material 滑块的 overlay 半径）。
-    var overlayRadius: CGFloat = 12
-    var height: CGFloat = 36
+    var overlayRadius: CGFloat = 14
+    var height: CGFloat = 44
     var activeColor: Color = .white
-    var secondaryColor: Color = PlayerPalette.white38
-    var inactiveColor: Color = PlayerPalette.white24
+    var secondaryColor: Color = PlayerPalette.bufferTrack
+    var inactiveColor: Color = PlayerPalette.trackBg
     var thumbColor: Color = .white
     var accessibilityName = "滑块"
     var accessibilityText: String?
+    var previewLabel: ((Double) -> String)? = nil
     var onEditingBegan: () -> Void = {}
     let onChanged: (Double) -> Void
     var onEditingEnded: (Double) -> Void = { _ in }
 
     @State private var isDragging = false
     @State private var hovering = false
+    @State private var dragValue: Double?
 
     private func fraction(_ raw: Double) -> CGFloat {
         let span = range.upperBound - range.lowerBound
@@ -335,50 +343,76 @@ struct PlayerSlider: View {
 
     var body: some View {
         GeometryReader { geo in
+            let currentDisplayValue = isDragging ? (dragValue ?? value) : value
             let usable = max(1, geo.size.width - overlayRadius * 2)
-            let activeWidth = usable * fraction(value)
+            let activeWidth = usable * fraction(currentDisplayValue)
             let midY = geo.size.height / 2
+            let currentTrackHeight: CGFloat = isDragging ? max(trackHeight * 2.0, 8.0) : trackHeight
+            let currentThumbRadius: CGFloat = isDragging ? max(thumbRadius * 1.5, 10.0) : thumbRadius
+            let thumbX = overlayRadius + activeWidth
+
             ZStack(alignment: .topLeading) {
                 Capsule()
                     .fill(inactiveColor)
-                    .frame(width: usable, height: trackHeight)
-                    .offset(x: overlayRadius, y: midY - trackHeight / 2)
+                    .frame(width: usable, height: currentTrackHeight)
+                    .offset(x: overlayRadius, y: midY - currentTrackHeight / 2)
                 if let secondaryValue {
                     Capsule()
                         .fill(secondaryColor)
-                        .frame(width: usable * fraction(secondaryValue), height: trackHeight)
-                        .offset(x: overlayRadius, y: midY - trackHeight / 2)
+                        .frame(width: usable * fraction(secondaryValue), height: currentTrackHeight)
+                        .offset(x: overlayRadius, y: midY - currentTrackHeight / 2)
                 }
                 Capsule()
                     .fill(activeColor)
-                    .frame(width: activeWidth, height: trackHeight)
-                    .offset(x: overlayRadius, y: midY - trackHeight / 2)
+                    .frame(width: activeWidth, height: currentTrackHeight)
+                    .offset(x: overlayRadius, y: midY - currentTrackHeight / 2)
                 if isDragging || hovering {
                     Circle()
-                        .fill(activeColor.opacity(isDragging ? 0.24 : 0.12))
-                        .frame(width: overlayRadius * 2, height: overlayRadius * 2)
-                        .offset(x: overlayRadius + activeWidth - overlayRadius, y: midY - overlayRadius)
+                        .fill(activeColor.opacity(isDragging ? 0.26 : 0.14))
+                        .frame(width: (overlayRadius + 3) * 2, height: (overlayRadius + 3) * 2)
+                        .offset(x: thumbX - (overlayRadius + 3), y: midY - (overlayRadius + 3))
                 }
                 Circle()
                     .fill(thumbColor)
-                    .frame(width: thumbRadius * 2, height: thumbRadius * 2)
-                    .shadow(color: .black.opacity(0.3), radius: 1, y: 0.5)
-                    .offset(x: overlayRadius + activeWidth - thumbRadius, y: midY - thumbRadius)
+                    .frame(width: currentThumbRadius * 2, height: currentThumbRadius * 2)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 0.8)
+                    .offset(x: thumbX - currentThumbRadius, y: midY - currentThumbRadius)
+
+                if isDragging, let previewLabel {
+                    let clampedX = min(max(44, thumbX), max(44, geo.size.width - 44))
+                    Text(previewLabel(currentDisplayValue))
+                        .filmlyText(size: 12, weight: .bold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .playerGlass(radius: 10, tintOpacity: 0.9, borderOpacity: 0.22)
+                        .position(x: clampedX, y: midY - 34)
+                        .allowsHitTesting(false)
+                }
             }
+            .animation(.easeOut(duration: 0.14), value: isDragging)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        let nextVal = value(at: drag.location.x, width: geo.size.width)
                         if !isDragging {
                             isDragging = true
+                            PlayerPlatform.lightImpactHaptic()
                             onEditingBegan()
                         }
-                        onChanged(value(at: drag.location.x, width: geo.size.width))
+                        dragValue = nextVal
+                        onChanged(nextVal)
                     }
                     .onEnded { drag in
+                        let finalVal = value(at: drag.location.x, width: geo.size.width)
                         isDragging = false
-                        onEditingEnded(value(at: drag.location.x, width: geo.size.width))
+                        dragValue = nil
+                        onEditingEnded(finalVal)
                     }
             )
             .onHover { hovering = $0 }

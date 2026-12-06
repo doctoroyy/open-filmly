@@ -473,11 +473,18 @@ final class ShellKeyMonitor {
 enum ShellOrientationLock {
     static weak var appState: AppState?
     static var isClosingPlayer = false
+    /// 仅在播放器锁屏时钉死当前方向；日常播放保持自由竖/横屏切换。
+    static var lockedOrientationMask: UIInterfaceOrientationMask?
 
     static var supportedOrientations: UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
         let isPlaying = appState?.activePlayback != nil
-        let mask: UIInterfaceOrientationMask = (isClosingPlayer || !isPlaying) ? .portrait : .landscape
+        let mask: UIInterfaceOrientationMask
+        if isClosingPlayer || !isPlaying {
+            mask = .portrait
+        } else {
+            mask = lockedOrientationMask ?? .allButUpsideDown
+        }
         FilmlyLog.debug(.orientation, "查询支持方向", [
             "current": currentSceneOrientationLabel(),
             "isPlaying": "\(isPlaying)",
@@ -485,6 +492,24 @@ enum ShellOrientationLock {
             "mask": describeMask(mask),
         ])
         return mask
+    }
+
+    /// 主动在手机端切换竖屏播放与横屏全屏（仅变更窗口几何方向，不销毁播放器实例）。
+    static func requestPhoneOrientation(landscape: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        lockedOrientationMask = nil
+        refreshSupportedOrientationsChain()
+        let target: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
+                FilmlyLog.warning(.orientation, "requestPhoneOrientation 失败", [
+                    "landscape": "\(landscape)",
+                    "error": error.localizedDescription,
+                    "current": Self.currentSceneOrientationLabel(),
+                ])
+            }
+        }
     }
 
     /// 递归沿每个窗口的 `rootViewController` 与 `presentedViewController` 链通知系统重读支持方向。
@@ -650,6 +675,7 @@ enum ShellOrientationLock {
 
     static func describeMask(_ mask: UIInterfaceOrientationMask) -> String {
         if mask == .all { return "all" }
+        if mask == .allButUpsideDown { return "allButUpsideDown" }
         if mask == .landscape { return "landscape" }
         if mask == .portrait { return "portrait" }
         return "mask(\(mask.rawValue))"

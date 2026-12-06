@@ -15,6 +15,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -65,7 +66,13 @@ class Media3ExoPlayerEngine(
     override val snapshotFlow: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
     override val events: Flow<PlaybackSnapshot> = snapshotFlow
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext).build()
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 90_000, 1_500, 3_000)
+                .build()
+        )
+        .build()
     private val subtitleNormalizer = SubtitleFileNormalizer(File(appContext.cacheDir, "exo_subtitles"))
     private var tickerJob: Job? = null
     private var currentHeaders: Map<String, String> = emptyMap()
@@ -1004,7 +1011,13 @@ class LibVlcPlaybackEngine(
 
         val buffering = !userPaused && !hasEnded &&
             (isOpening || vlcState == IMedia.State.Opening || (isVlcBuffering && !playing) || stalled)
-        val bufferMs = if (isNetworkMedia) nextPosition else nextDuration
+        val bufferMs = if (isNetworkMedia) {
+            val ahead = if (hasStartedPlayback && !stalled) 20_000L else 0L
+            val estimated = nextPosition + ahead
+            if (nextDuration > 0L) minOf(nextDuration, estimated) else estimated
+        } else {
+            nextDuration
+        }
 
         if (hasEnded) {
             nextPlaying = false

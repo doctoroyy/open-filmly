@@ -290,14 +290,23 @@ def audit_swift_file(path: pathlib.Path) -> list[Issue]:
         if shud:
             block = shud.group(0)
             block_line = line_number(text, shud.start())
-            min_w = re.search(r"minWidth:\s*(\d+(?:\.\d+)?)", block)
-            if not min_w or float(min_w.group(1)) < 216:
+            if re.search(r"\.frame\([^)]*\bminWidth:\s*\d+(?:\.\d+)?\s*\)", block) and "maxWidth:" not in block:
                 issues.append(
                     Issue(
                         path,
                         block_line,
                         "swift-shud-width",
-                        "PlayerSeekHud minWidth 必须 >= 216pt",
+                        "PlayerSeekHud 内部含 fill 进度条，禁止使用无 maxWidth 上界的 .frame(minWidth: ...)",
+                    )
+                )
+            fixed_w = re.search(r"\.frame\(\s*width:\s*(\d+(?:\.\d+)?)\s*\)", block)
+            if not fixed_w or not (216 <= float(fixed_w.group(1)) <= 260):
+                issues.append(
+                    Issue(
+                        path,
+                        block_line,
+                        "swift-shud-width",
+                        "PlayerSeekHud 必须使用 216..260pt 紧凑定宽（如 .frame(width: 224)），防止进度条撑满全屏",
                     )
                 )
             if ".lineLimit(1)" not in block or ".fixedSize(" not in block:
@@ -412,14 +421,23 @@ def audit_kotlin_file(path: pathlib.Path) -> list[Issue]:
         if shud:
             block = shud.group(0)
             block_line = line_number(text, shud.start())
-            min_w = re.search(r"widthIn\(\s*min\s*=\s*(\d+)\.dp", block)
-            if not min_w or int(min_w.group(1)) < 216:
+            if re.search(r"widthIn\(\s*min\s*=\s*\d+\.dp\s*\)", block):
                 issues.append(
                     Issue(
                         path,
                         block_line,
                         "kt-shud-width",
-                        "PlayerSeekHud widthIn(min = ...) 必须 >= 216.dp",
+                        "PlayerSeekHud 内部含 fillMaxWidth 进度条，禁止使用无 max 上界的 widthIn(min = ...)",
+                    )
+                )
+            fixed_w = re.search(r"\.width\(\s*(\d+)\.dp\s*\)", block)
+            if not fixed_w or not (216 <= int(fixed_w.group(1)) <= 260):
+                issues.append(
+                    Issue(
+                        path,
+                        block_line,
+                        "kt-shud-width",
+                        "PlayerSeekHud 必须使用 216..260dp 紧凑定宽（如 .width(224.dp)）",
                     )
                 )
             if "maxLines = 1" not in block or "softWrap = false" not in block:

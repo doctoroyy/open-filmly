@@ -215,6 +215,7 @@ struct PlayerDesktopChrome: View {
     private var bottomBar: some View {
         let total = Double(model.durationMs)
         let current = total <= 0 ? 0 : min(Double(model.positionMs), total)
+        let buffered = total <= 0 ? 0 : min(Double(model.bufferMs), total)
         return VStack(spacing: 4) {
             // 进度行：时间 — 滑块 — 时间
             HStack(spacing: 0) {
@@ -227,12 +228,14 @@ struct PlayerDesktopChrome: View {
                     .frame(minWidth: 64, alignment: .leading)
                 PlayerSlider(
                     value: current,
+                    secondaryValue: buffered,
                     range: 0...(total <= 0 ? 1 : total),
-                    trackHeight: 3,
+                    trackHeight: 3.5,
                     thumbRadius: 5.5,
                     overlayRadius: 12,
                     activeColor: PlayerPalette.accent,
-                    inactiveColor: PlayerPalette.white24,
+                    secondaryColor: PlayerPalette.bufferTrack,
+                    inactiveColor: PlayerPalette.trackBg,
                     accessibilityName: "播放进度",
                     accessibilityText: "\(PlayerFormatting.formatDuration(milliseconds: model.positionMs)) / \(PlayerFormatting.formatDuration(milliseconds: model.durationMs))",
                     onEditingBegan: { model.sliderDragBegan() },

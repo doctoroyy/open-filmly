@@ -4,13 +4,21 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,22 +55,21 @@ fun PlayerScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
-    val isPhone = LocalConfiguration.current.smallestScreenWidthDp < 600
+    val configuration = LocalConfiguration.current
+    val isPhone = configuration.smallestScreenWidthDp < 600
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isPortraitInline = isPhone && !isLandscape
     val target = ui.playerTarget
     val sessionKey = target?.sessionId ?: 0L
 
-    // 平台行为：沉浸式隐藏系统栏 + 屏幕常亮 + 手机端横屏（退出即刻恢复）。
+    // 平台行为：默认保持竖屏并允许自由横竖旋转；横屏时隐藏系统栏全屏沉浸，退出即刻恢复竖屏与系统栏。
     DisposableEffect(activity, isPhone) {
         val window = activity?.window
         if (window != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            WindowCompat.getInsetsController(window, view).apply {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.systemBars())
-            }
         }
         if (activity != null && isPhone) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
             if (window != null) {
@@ -81,6 +88,17 @@ fun PlayerScreen(
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
             }
+        }
+    }
+
+    LaunchedEffect(activity, isPortraitInline) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (isPortraitInline) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -118,11 +136,22 @@ fun PlayerScreen(
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        // 系统返回键优先收起伴看弹层 / 右侧抽屉，再退出播放器。
+        val toggleFullscreen: () -> Unit = {
+            if (activity != null && isPhone) {
+                activity.requestedOrientation = if (isLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            }
+        }
+
+        // 系统返回键优先收起伴看弹层 / 面板，横屏先退回竖屏，再退出播放器。
         BackHandler {
             when {
                 model.companionRequest != null -> model.dismissCompanion()
                 model.anySidePanelOpen -> model.closeAllSidePanels()
+                isPhone && isLandscape -> toggleFullscreen()
                 else -> model.handleBack()
             }
         }
@@ -143,19 +172,54 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            // 1. 双引擎原生视频渲染层
-            FilmlyVideoSurface(
-                engine = model.activeEngine,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // 2. 移动端手势层、HUD、顶底栏、锁屏与右侧毛玻璃抽屉
-            PlayerMobileChrome(
-                model = model,
-                onRequestSubtitleImport = {
-                    subtitlePicker.launch(arrayOf("*/*"))
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isPortraitInline) {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                    )
                 }
-            )
+
+                // 1. 单一持续视频宿主（竖屏 16:9 与横屏全屏无缝切换，绝不重建播放引擎）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isPortraitInline) Modifier.aspectRatio(16f / 9f)
+                            else Modifier.fillMaxSize()
+                        )
+                        .background(Color.Black)
+                ) {
+                    FilmlyVideoSurface(
+                        engine = model.activeEngine,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // 2. 移动端手势层、HUD、顶底栏、锁屏与右侧毛玻璃抽屉
+                    PlayerMobileChrome(
+                        model = model,
+                        isPhone = isPhone,
+                        isPortraitInline = isPortraitInline,
+                        onToggleFullscreen = toggleFullscreen,
+                        onRequestSubtitleImport = {
+                            subtitlePicker.launch(arrayOf("*/*"))
+                        }
+                    )
+                }
+
+                if (isPortraitInline) {
+                    PlayerPortraitInfoPanel(
+                        model = model,
+                        onRequestSubtitleImport = {
+                            subtitlePicker.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
+            }
 
             // 3. 防剧透 AI 伴看底部弹层
             PlayerCompanionOverlay(

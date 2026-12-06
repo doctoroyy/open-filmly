@@ -9,12 +9,24 @@ import Network
 public actor LocalHttpRangeProxyServer {
     /// 升级为 1 MB 块大小，显著减少 SMB / WebDAV 往返次数并配合后台预读提升起播与拖动流畅度。
     public static let streamChunkSize: Int64 = 1_048_576
-    /// 32 MB 内存分块 LRU 缓存上限，兼顾移动端内存安全与回看/快进零卡顿。
-    private static let maxCacheBytes: Int = 32 * 1024 * 1024
-    /// 每次读取后自动在后台预读后续 4 个 1 MB 块（4 MB 滑动预读窗口）。
-    private static let readAheadChunkCount: Int = 4
+    /// 48 MB 内存分块 LRU 缓存上限，兼顾移动端内存安全与连续预读进度条可视化。
+    private static let maxCacheBytes: Int = 48 * 1024 * 1024
+    /// 每次读取后自动在后台预读后续 16 个 1 MB 块（16 MB 连续滑动预读窗口）。
+    private static let readAheadChunkCount: Int = 16
     private static let readHeadTimeoutSeconds: TimeInterval = 15
     private static let sendTimeoutSeconds: TimeInterval = 20
+
+    public struct ProxyBufferTelemetry: Sendable, Equatable {
+        public let totalBytes: Int64
+        public let currentReadOffset: Int64
+        public let contiguousCachedEndOffset: Int64
+
+        public init(totalBytes: Int64, currentReadOffset: Int64, contiguousCachedEndOffset: Int64) {
+            self.totalBytes = totalBytes
+            self.currentReadOffset = currentReadOffset
+            self.contiguousCachedEndOffset = contiguousCachedEndOffset
+        }
+    }
 
     private struct ChunkKey: Hashable, Sendable {
         let sourceId: String
@@ -40,6 +52,7 @@ public actor LocalHttpRangeProxyServer {
     private var inFlightChunkReads: [ChunkKey: Task<Data, Error>] = [:]
     private var prefetchTasks: [Task<Void, Never>] = []
     private var cachedLengths: [String: Int64] = [:]
+    private var lastRequestedOffsetBySource: [String: Int64] = [:]
 
     private let networkQueue = DispatchQueue(label: "com.openfilmly.rangeproxy", attributes: .concurrent)
 
@@ -160,6 +173,7 @@ public actor LocalHttpRangeProxyServer {
         chunkAccessOrder.removeAll()
         cachedBytesTotal = 0
         cachedLengths.removeAll()
+        lastRequestedOffsetBySource.removeAll()
         for connection in activeConnections.values {
             connection.cancel()
         }
@@ -216,6 +230,7 @@ public actor LocalHttpRangeProxyServer {
     }
 
     private func readRangeWithCache(sourceId: String, start: Int64, end: Int64, total: Int64) async throws -> Data {
+        lastRequestedOffsetBySource[sourceId] = max(0, start)
         let chunkIndex = start / Self.streamChunkSize
         let chunkStart = chunkIndex * Self.streamChunkSize
         let block = try await readCachedAlignedChunk(sourceId: sourceId, chunkIndex: chunkIndex, total: total)
@@ -270,6 +285,36 @@ public actor LocalHttpRangeProxyServer {
             chunkAccessOrder.remove(at: idx)
         }
         chunkAccessOrder.append(key)
+    }
+
+    /// 查询当前代理流地址对应的连续前向已缓存字节窗口，供播放器进度条展示真实缓存进度。
+    public func bufferTelemetry(forStreamUrl urlString: String) -> ProxyBufferTelemetry? {
+        let rawPath = URL(string: urlString)?.path ?? urlString
+        let cleanPath = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
+        let segments = cleanPath.split(separator: "/").map(String.init)
+        guard segments.count >= 2, segments.first == "stream",
+              let sourceId = pathByToken[segments[1]],
+              let total = cachedLengths[sourceId], total > 0 else {
+            return nil
+        }
+        let cursor = min(total, max(0, lastRequestedOffsetBySource[sourceId] ?? 0))
+        var idx = cursor / Self.streamChunkSize
+        var lastCachedIdx: Int64?
+        while chunkCache[ChunkKey(sourceId: sourceId, chunkIndex: idx)] != nil {
+            lastCachedIdx = idx
+            idx += 1
+        }
+        let endOffset: Int64
+        if let lastCachedIdx {
+            endOffset = min(total, (lastCachedIdx + 1) * Self.streamChunkSize)
+        } else {
+            endOffset = cursor
+        }
+        return ProxyBufferTelemetry(
+            totalBytes: total,
+            currentReadOffset: cursor,
+            contiguousCachedEndOffset: max(cursor, endOffset)
+        )
     }
 
     /// 为指定存储路径分配稳定访问地址。

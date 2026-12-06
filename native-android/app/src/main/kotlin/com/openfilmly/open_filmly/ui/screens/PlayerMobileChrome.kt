@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -42,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -53,6 +57,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -60,6 +66,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeDown
@@ -112,6 +119,9 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PlayerMobileChrome(
     model: PlayerSessionModel,
+    isPhone: Boolean = false,
+    isPortraitInline: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
     onRequestSubtitleImport: () -> Unit
 ) {
     val view = LocalView.current
@@ -200,8 +210,8 @@ internal fun PlayerMobileChrome(
             )
         }
 
-        // 7. 左侧锁屏按钮（抽屉打开时避让隐藏）
-        if (!model.anySidePanelOpen && lockAlpha > 0.01f) {
+        // 7. 左侧锁屏按钮（横屏或平板显示；竖屏 16:9 保持干净不遮挡画面）
+        if (!isPortraitInline && !model.anySidePanelOpen && lockAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -223,20 +233,32 @@ internal fun PlayerMobileChrome(
         }
 
         // 8. 顶底控制栏
-        if (!model.screenLocked && !model.anySidePanelOpen && chromeAlpha > 0.01f) {
+        if (!model.screenLocked && (isPortraitInline || !model.anySidePanelOpen) && chromeAlpha > 0.01f) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(chromeAlpha)
-                    .windowInsetsPadding(
-                        WindowInsets.displayCutout
-                            .union(WindowInsets.statusBars)
-                            .union(WindowInsets.navigationBars)
+                    .then(
+                        if (isPortraitInline) Modifier
+                        else Modifier.windowInsetsPadding(
+                            WindowInsets.displayCutout
+                                .union(WindowInsets.statusBars)
+                                .union(WindowInsets.navigationBars)
+                        )
                     )
             ) {
-                PlayerMobileTopBar(model)
+                PlayerMobileTopBar(
+                    model = model,
+                    isPhoneLandscapeFullscreen = isPhone && !isPortraitInline,
+                    onExitFullscreen = onToggleFullscreen
+                )
                 Spacer(Modifier.weight(1f))
-                PlayerMobileBottomBar(model)
+                PlayerMobileBottomBar(
+                    model = model,
+                    isPhone = isPhone,
+                    isPortraitInline = isPortraitInline,
+                    onToggleFullscreen = onToggleFullscreen
+                )
             }
         }
 
@@ -245,7 +267,7 @@ internal fun PlayerMobileChrome(
 
         // 10. 右下角交互浮层（跳过片头片尾 / 自动连播）
         if (!model.screenLocked) {
-            PlayerCornerActions(model)
+            PlayerCornerActions(model, bottomInset = if (isPortraitInline) 64.dp else 96.dp)
         }
 
         // 11. 错误提示卡片
@@ -253,8 +275,8 @@ internal fun PlayerMobileChrome(
             PlayerErrorOverlay(model)
         }
 
-        // 12. 右侧抽屉暗色蒙层
-        if (model.anySidePanelOpen) {
+        // 12. 横屏时右侧抽屉暗色蒙层与毛玻璃抽屉（竖屏下改用下方信息区面板）
+        if (!isPortraitInline && model.anySidePanelOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -267,8 +289,9 @@ internal fun PlayerMobileChrome(
             )
         }
 
-        // 13. 右侧毛玻璃抽屉：选集 / 倍速 / 音轨 / 字幕
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        // 13. 右侧毛玻璃抽屉：选集 / 倍速 / 音轨 / 字幕（仅横屏或平板）
+        if (!isPortraitInline) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             PlayerRightDrawerSlide(
                 visible = model.sidePanel == PlayerSidePanel.EPISODES && model.episodes.isNotEmpty(),
                 width = drawerWidth,
@@ -296,6 +319,7 @@ internal fun PlayerMobileChrome(
                 tag = "player_mobile_subtitle_drawer"
             ) {
                 PlayerMobileSubtitleDrawerContent(model, onRequestSubtitleImport)
+            }
             }
         }
     }
@@ -419,7 +443,7 @@ private fun PlayerSeekHud(targetMs: Long, originMs: Long, durationMs: Long) {
         Column(
             modifier = Modifier
                 .semantics { testTag = "player_seek_hud" }
-                .widthIn(min = 216.dp)
+                .width(224.dp)
                 .playerGlassBox(radius = 16.dp, alpha = 0.80f, borderAlpha = 0.14f)
                 .padding(start = 18.dp, top = 13.dp, end = 18.dp, bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -544,22 +568,34 @@ private fun PlayerLockButton(locked: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayerMobileTopBar(model: PlayerSessionModel) {
+private fun PlayerMobileTopBar(
+    model: PlayerSessionModel,
+    isPhoneLandscapeFullscreen: Boolean = false,
+    onExitFullscreen: () -> Unit = {}
+) {
     val rateLabel = if (model.isNetworkSource) model.transferRateLabel else ""
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { model.showControls() }
+            )
             .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         PlayerBarIconButton(
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "返回",
+            contentDescription = if (isPhoneLandscapeFullscreen) "退出全屏" else "返回",
             iconSize = 18.dp,
             touchSize = 44.dp,
             pillSize = 38.dp,
             tag = "player_close_btn",
-            onClick = { model.handleBack() }
+            onClick = {
+                if (isPhoneLandscapeFullscreen) onExitFullscreen()
+                else model.handleBack()
+            }
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -608,12 +644,26 @@ private fun PlayerMobileTopBar(model: PlayerSessionModel) {
 }
 
 @Composable
-private fun PlayerMobileBottomBar(model: PlayerSessionModel) {
+private fun PlayerMobileBottomBar(
+    model: PlayerSessionModel,
+    isPhone: Boolean = false,
+    isPortraitInline: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
+) {
     val view = LocalView.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { model.showControls() }
+            )
+            .padding(
+                start = if (isPortraitInline) 12.dp else 16.dp,
+                end = if (isPortraitInline) 12.dp else 16.dp,
+                bottom = if (isPortraitInline) 6.dp else 8.dp
+            )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -676,73 +726,90 @@ private fun PlayerMobileBottomBar(model: PlayerSessionModel) {
                 onClick = { model.openCompanion() }
             )
             Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (!isPortraitInline) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    if (model.episodes.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (model.episodes.isNotEmpty()) {
+                            PlayerMobilePill(
+                                label = "选集",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                active = model.sidePanel == PlayerSidePanel.EPISODES,
+                                tag = "player_mobile_episodes_button",
+                                onClick = {
+                                    FilmlyHaptics.selectionClick(view)
+                                    model.openEpisodePanel()
+                                }
+                            )
+                        }
                         PlayerMobilePill(
-                            label = "选集",
-                            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                            active = model.sidePanel == PlayerSidePanel.EPISODES,
-                            tag = "player_mobile_episodes_button",
+                            label = PlayerFormatting.formatRate(model.rate),
+                            active = model.sidePanel == PlayerSidePanel.SPEED || abs(model.rate - 1.0) > 0.01,
+                            tag = "player_mobile_speed_button",
                             onClick = {
                                 FilmlyHaptics.selectionClick(view)
-                                model.openEpisodePanel()
+                                model.openMobileSpeedPanel()
+                            }
+                        )
+                        PlayerMobilePill(
+                            label = "音轨",
+                            icon = Icons.Rounded.GraphicEq,
+                            active = model.sidePanel == PlayerSidePanel.AUDIO,
+                            tag = "player_mobile_audio_button",
+                            onClick = {
+                                FilmlyHaptics.selectionClick(view)
+                                model.openAudioPanel()
+                            }
+                        )
+                        PlayerMobilePill(
+                            label = "字幕",
+                            icon = Icons.Rounded.Subtitles,
+                            active = model.sidePanel == PlayerSidePanel.SUBTITLE,
+                            tag = "player_mobile_subtitle_button",
+                            onClick = {
+                                FilmlyHaptics.selectionClick(view)
+                                model.openSubtitlePanel()
+                            }
+                        )
+                        // 双内核热切（Android 独有：ExoPlayer 硬解 <-> LibVLC 全格式）
+                        val nextKind = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) {
+                            PlaybackEngineKind.LIBVLC
+                        } else {
+                            PlaybackEngineKind.EXOPLAYER
+                        }
+                        PlayerMobilePill(
+                            label = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) "Exo" else "VLC",
+                            icon = Icons.Rounded.Tune,
+                            active = model.currentEngineKind == PlaybackEngineKind.LIBVLC,
+                            tag = "player_engine_switch_button",
+                            onClick = {
+                                FilmlyHaptics.selectionClick(view)
+                                model.switchEngine(nextKind)
                             }
                         )
                     }
-                    PlayerMobilePill(
-                        label = PlayerFormatting.formatRate(model.rate),
-                        active = model.sidePanel == PlayerSidePanel.SPEED || abs(model.rate - 1.0) > 0.01,
-                        tag = "player_mobile_speed_button",
-                        onClick = {
-                            FilmlyHaptics.selectionClick(view)
-                            model.openMobileSpeedPanel()
-                        }
-                    )
-                    PlayerMobilePill(
-                        label = "音轨",
-                        icon = Icons.Rounded.GraphicEq,
-                        active = model.sidePanel == PlayerSidePanel.AUDIO,
-                        tag = "player_mobile_audio_button",
-                        onClick = {
-                            FilmlyHaptics.selectionClick(view)
-                            model.openAudioPanel()
-                        }
-                    )
-                    PlayerMobilePill(
-                        label = "字幕",
-                        icon = Icons.Rounded.Subtitles,
-                        active = model.sidePanel == PlayerSidePanel.SUBTITLE,
-                        tag = "player_mobile_subtitle_button",
-                        onClick = {
-                            FilmlyHaptics.selectionClick(view)
-                            model.openSubtitlePanel()
-                        }
-                    )
-                    // 双内核热切（Android 独有：ExoPlayer 硬解 <-> LibVLC 全格式）
-                    val nextKind = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) {
-                        PlaybackEngineKind.LIBVLC
-                    } else {
-                        PlaybackEngineKind.EXOPLAYER
-                    }
-                    PlayerMobilePill(
-                        label = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) "Exo" else "VLC",
-                        icon = Icons.Rounded.Tune,
-                        active = model.currentEngineKind == PlaybackEngineKind.LIBVLC,
-                        tag = "player_engine_switch_button",
-                        onClick = {
-                            FilmlyHaptics.selectionClick(view)
-                            model.switchEngine(nextKind)
-                        }
-                    )
                 }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (isPhone) {
+                PlayerBarIconButton(
+                    icon = if (isPortraitInline) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit,
+                    contentDescription = if (isPortraitInline) "全屏播放" else "退出全屏",
+                    iconSize = 22.dp,
+                    tint = Color.White,
+                    tag = "player_fullscreen_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        onToggleFullscreen()
+                    }
+                )
             }
         }
     }
@@ -1243,5 +1310,280 @@ private fun PlayerMobileEpisodeRow(
                 modifier = Modifier.size(16.dp)
             )
         }
+    }
+}
+
+/** 竖屏 16:9 下方影片详情、单手操控条与内联选集面板（对齐网易爆米花 / B站）。 */
+@Composable
+internal fun PlayerPortraitInfoPanel(
+    model: PlayerSessionModel,
+    onRequestSubtitleImport: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    val media = model.media
+    val currentEp = model.currentEpisode
+    val overview = media.overview?.trim().orEmpty()
+    val pathText = media.fullPath ?: media.path
+
+    Box(
+        modifier = modifier
+            .background(Color(0xFF0D0E12))
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = media.title.ifEmpty { model.title },
+                    color = Color.White,
+                    style = filmlyTextStyle(19, FontWeight.Bold, letterSpacing = -0.2),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (currentEp != null) {
+                    Text(
+                        text = "正在播放：${PlayerFormatting.episodeLabel(currentEp)}",
+                        color = PlayerPalette.activeBlue,
+                        style = filmlyTextStyle(13, FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (media.year.isNotEmpty()) PortraitMetaChip(media.year)
+                    val rating = media.rating?.trim().orEmpty()
+                    if (rating.isNotEmpty()) PortraitMetaChip("★ $rating")
+                    media.genres.take(3).forEach { PortraitMetaChip(it) }
+                    if (model.isNetworkSource && model.transferRateLabel.isNotEmpty()) {
+                        PortraitMetaChip(model.transferRateLabel)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PlayerMobilePill(
+                    label = "倍速 ${PlayerFormatting.formatRate(model.rate)}",
+                    icon = Icons.Rounded.Speed,
+                    active = model.sidePanel == PlayerSidePanel.SPEED || abs(model.rate - 1.0) > 0.01,
+                    tag = "player_portrait_speed_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        model.openMobileSpeedPanel()
+                    }
+                )
+                PlayerMobilePill(
+                    label = "音轨",
+                    icon = Icons.Rounded.GraphicEq,
+                    active = model.sidePanel == PlayerSidePanel.AUDIO,
+                    tag = "player_portrait_audio_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        model.openAudioPanel()
+                    }
+                )
+                PlayerMobilePill(
+                    label = "字幕",
+                    icon = Icons.Rounded.Subtitles,
+                    active = model.sidePanel == PlayerSidePanel.SUBTITLE,
+                    tag = "player_portrait_subtitle_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        model.openSubtitlePanel()
+                    }
+                )
+                PlayerMobilePill(
+                    label = "AI 伴看",
+                    icon = Icons.Rounded.AutoAwesome,
+                    tag = "player_portrait_companion_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        model.openCompanion()
+                    }
+                )
+                val nextKind = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) {
+                    PlaybackEngineKind.LIBVLC
+                } else {
+                    PlaybackEngineKind.EXOPLAYER
+                }
+                PlayerMobilePill(
+                    label = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) "内核: Exo" else "内核: VLC",
+                    icon = Icons.Rounded.Tune,
+                    active = model.currentEngineKind == PlaybackEngineKind.LIBVLC,
+                    tag = "player_portrait_engine_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        model.switchEngine(nextKind)
+                    }
+                )
+            }
+
+            if (model.episodes.isNotEmpty()) {
+                val layout = model.episodePanelLayout
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "选集（共 ${layout.seasonEpisodes.size} 集）",
+                        color = Color.White,
+                        style = filmlyTextStyle(14.5, FontWeight.Bold),
+                        maxLines = 1
+                    )
+                    if (layout.seasonNumbers.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(layout.seasonNumbers) { season ->
+                                val selected = season == layout.panelSeason
+                                Box(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) PlayerPalette.accent else PlayerPalette.white10)
+                                        .clickable { model.selectPanelSeason(season, keepPlayingPage = false) }
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "第 $season 季",
+                                        color = if (selected) Color.White else PlayerPalette.white70,
+                                        style = filmlyTextStyle(12, FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(layout.seasonEpisodes, key = { it.id }) { ep ->
+                            val idx = model.globalIndex(ep)
+                            val isCurrent = idx == model.episodeIndex
+                            val epTag = String.format(java.util.Locale.ROOT, "E%02d", ep.episodeNumber)
+                            val epTitle = model.displayEpisodeTitle(ep)
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(min = 96.dp, max = 168.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isCurrent) PlayerPalette.accent.copy(alpha = 0.24f) else PlayerPalette.white08)
+                                    .border(
+                                        1.dp,
+                                        if (isCurrent) PlayerPalette.accent else PlayerPalette.white10,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        if (idx >= 0 && idx != model.episodeIndex) {
+                                            model.playEpisodeAt(idx)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = epTag,
+                                        color = if (isCurrent) PlayerPalette.activeBlue else Color.White,
+                                        style = filmlyTextStyle(13, FontWeight.Bold, tabularFigures = true),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    if (isCurrent) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = "正在播放",
+                                            tint = PlayerPalette.activeBlue,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = epTitle,
+                                    color = if (isCurrent) Color.White else PlayerPalette.white60,
+                                    style = filmlyTextStyle(11.5),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (overview.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "剧情简介",
+                        color = Color.White,
+                        style = filmlyTextStyle(14, FontWeight.Bold),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = overview,
+                        color = PlayerPalette.white70,
+                        style = filmlyTextStyle(13, lineHeight = 1.5)
+                    )
+                }
+            }
+            if (pathText.isNotEmpty()) {
+                Text(
+                    text = "片源路径：$pathText",
+                    color = PlayerPalette.white54,
+                    style = filmlyTextStyle(11.5),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        val activePanel = model.sidePanel
+        AnimatedVisibility(
+            visible = activePanel != null && activePanel != PlayerSidePanel.EPISODES,
+            enter = slideInVertically { it } + fadeIn(tween(160)),
+            exit = slideOutVertically { it } + fadeOut(tween(140))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF121318))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { }
+            ) {
+                when (activePanel) {
+                    PlayerSidePanel.SPEED -> PlayerMobileSpeedDrawerContent(model)
+                    PlayerSidePanel.AUDIO -> PlayerMobileAudioDrawerContent(model)
+                    PlayerSidePanel.SUBTITLE -> PlayerMobileSubtitleDrawerContent(model, onRequestSubtitleImport)
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortraitMetaChip(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(PlayerPalette.white08)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = text,
+            color = PlayerPalette.white70,
+            style = filmlyTextStyle(11.5, FontWeight.Medium),
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }

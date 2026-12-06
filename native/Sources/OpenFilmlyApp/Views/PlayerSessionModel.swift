@@ -144,6 +144,8 @@ final class PlayerSessionModel {
     @ObservationIgnored private var smartSkipMarkers: [PlayerSmartSkipMarker] = []
     @ObservationIgnored private var rateEstimator = TransferRateEstimator()
     @ObservationIgnored private var lastRateSampleAt = Date.distantPast
+    @ObservationIgnored private var lastProxyBufferPollAt = Date.distantPast
+    @ObservationIgnored private var proxyBufferAheadMs = 0
     @ObservationIgnored private var hideDeadline: Date?
     @ObservationIgnored private var toastDeadline: Date?
     @ObservationIgnored private var verticalHudDeadline: Date?
@@ -188,6 +190,7 @@ final class PlayerSessionModel {
 
     // MARK: - 派生状态
 
+    var media: Media { baseMedia }
     var isShowPlayback: Bool { currentEpisode != nil || baseMedia.type == .tv }
     var anySidePanelOpen: Bool { sidePanel != nil }
     var hasNextEpisode: Bool { episodeIndex >= 0 && episodeIndex < episodes.count - 1 }
@@ -344,6 +347,12 @@ final class PlayerSessionModel {
         }
     }
 
+    /// App 即将离开焦点（如手势上滑悬停）：趁渲染管线尚活跃提前截取静态冻结帧。
+    func appWillResignActive() {
+        guard !closed else { return }
+        vlcEngine?.captureBackgroundSnapshot()
+    }
+
     /// App 进入后台：暂停解码防止花屏并把进度落盘。
     func appDidEnterBackground() {
         guard !closed else { return }
@@ -362,11 +371,11 @@ final class PlayerSessionModel {
         Task { await persistProgress(force: true) }
     }
 
-    /// App 回到前台：强制刷新关键帧与解码会话后恢复播放。
+    /// App 回到前台：保缓冲平滑恢复播放，并在首帧渲染后揭开冻结帧。
     func appDidBecomeActive() {
         guard !closed else { return }
         if let vlcEngine {
-            FilmlyLog.info(.playback, "播放器回到前台刷新关键帧", [
+            FilmlyLog.info(.playback, "播放器回到前台平滑续播", [
                 "mediaId": baseMedia.id,
             ])
             vlcEngine.resumeFromBackground()
@@ -427,6 +436,8 @@ final class PlayerSessionModel {
         activeSkipMarker = nil
         rateEstimator.reset()
         transferBytesPerSecond = 0
+        proxyBufferAheadMs = 0
+        lastProxyBufferPollAt = .distantPast
         cancelAutoNext()
         isSwitching = true
         defer {
@@ -564,6 +575,29 @@ final class PlayerSessionModel {
                 transferBytesPerSecond = rateEstimator.bytesPerSecond
             }
         }
+        if (playing || buffering), isNetworkSource, durationMs > 0,
+           let uri = currentSource?.uri, uri.hasPrefix("http://127.0.0.1:"),
+           now.timeIntervalSince(lastProxyBufferPollAt) >= 0.5 {
+            lastProxyBufferPollAt = now
+            pollProxyBufferTelemetry(uri: uri)
+        }
+    }
+
+    private func pollProxyBufferTelemetry(uri: String) {
+        let generation = openGeneration
+        let expectedDuration = durationMs
+        let proxy = appState.proxyServer
+        Task { [weak self] in
+            guard let telemetry = await proxy?.bufferTelemetry(forStreamUrl: uri), telemetry.totalBytes > 0 else {
+                return
+            }
+            let aheadBytes = max(0, telemetry.contiguousCachedEndOffset - telemetry.currentReadOffset)
+            let aheadMs = Int((Double(aheadBytes) / Double(telemetry.totalBytes)) * Double(expectedDuration))
+            await MainActor.run {
+                guard let self, !self.closed, self.openGeneration == generation else { return }
+                self.proxyBufferAheadMs = max(0, aheadMs)
+            }
+        }
     }
 
     private func syncEngineState() {
@@ -581,8 +615,14 @@ final class PlayerSessionModel {
         if state.durationMs != durationMs {
             durationMs = state.durationMs
         }
-        if state.bufferMs != bufferMs {
-            bufferMs = state.bufferMs
+        let mergedBufferMs: Int
+        if durationMs > 0 {
+            mergedBufferMs = min(durationMs, max(state.bufferMs, positionMs + proxyBufferAheadMs))
+        } else {
+            mergedBufferMs = max(state.bufferMs, positionMs + proxyBufferAheadMs)
+        }
+        if mergedBufferMs != bufferMs {
+            bufferMs = mergedBufferMs
         }
         if state.isPlaying != playing {
             let previous = lastMemoryPlaying
@@ -1182,8 +1222,31 @@ final class PlayerSessionModel {
         PlayerPlatform.selectionHaptic()
         screenLocked.toggle()
         if screenLocked { sidePanel = nil }
+        #if os(iOS)
+        if screenLocked {
+            let orientation = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.interfaceOrientation
+            ShellOrientationLock.lockedOrientationMask = (orientation?.isLandscape == true) ? .landscape : .portrait
+        } else {
+            ShellOrientationLock.lockedOrientationMask = nil
+        }
+        ShellOrientationLock.refreshSupportedOrientationsChain()
+        #endif
         showToast(screenLocked ? "屏幕已锁定" : "屏幕已解锁")
         scheduleHideControls()
+    }
+
+    /// 切换手机端竖屏半屏 / 横屏全屏，不断流、不重建引擎。
+    func toggleFullscreen(currentlyLandscape: Bool) {
+        #if os(iOS)
+        PlayerPlatform.selectionHaptic()
+        if screenLocked {
+            screenLocked = false
+        }
+        ShellOrientationLock.requestPhoneOrientation(landscape: !currentlyLandscape)
+        scheduleHideControls()
+        #endif
     }
 
     var gesturesBlocked: Bool { screenLocked || anySidePanelOpen }
@@ -1376,7 +1439,9 @@ final class PlayerSessionModel {
             .first?.screen.brightness {
             screenBrightness = Double(currentBrightness)
         }
-        PlayerPlatform.requestLandscapeOnPhone()
+        // 点开视频默认保持竖屏，由用户点击全屏按钮或旋转手机自然进入横屏全屏
+        ShellOrientationLock.lockedOrientationMask = nil
+        ShellOrientationLock.refreshSupportedOrientationsChain()
         #elseif os(macOS)
         sleepActivity = ProcessInfo.processInfo.beginActivity(
             options: [.idleDisplaySleepDisabled, .userInitiated],
@@ -1389,6 +1454,7 @@ final class PlayerSessionModel {
         guard !platformRestored else { return }
         platformRestored = true
         #if os(iOS)
+        ShellOrientationLock.lockedOrientationMask = nil
         UIApplication.shared.isIdleTimerDisabled = false
         #elseif os(macOS)
         if let sleepActivity {

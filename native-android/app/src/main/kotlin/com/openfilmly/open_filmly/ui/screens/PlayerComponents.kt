@@ -1,15 +1,18 @@
 package com.openfilmly.open_filmly.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +50,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -53,7 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.openfilmly.core.models.Episode
 import com.openfilmly.core.playback.PlayerFormatting
 import com.openfilmly.core.playback.PlayerSmartSkipMarker
@@ -82,6 +90,8 @@ internal object PlayerPalette {
     val white54 = Color.White.copy(alpha = 0.54f)
     val white38 = Color.White.copy(alpha = 0.38f)
     val white24 = Color.White.copy(alpha = 0.24f)
+    val trackBg = Color.White.copy(alpha = 0.20f)
+    val bufferTrack = Color.White.copy(alpha = 0.58f)
     val white14 = Color.White.copy(alpha = 0.14f)
     val white12 = Color.White.copy(alpha = 0.12f)
     val white10 = Color.White.copy(alpha = 0.10f)
@@ -102,7 +112,7 @@ internal fun Modifier.playerGlassBox(
 }
 
 /**
- * 播放器自定义进度条（1:1 对齐 Flutter `SliderTheme`：3.2dp 轨道、二级已缓冲轨、6.5dp 白色滑块、拖动光晕）。
+ * 播放器自定义进度条：52dp 级大热区、按下即扩大滑块与轨道、高对比三层缓冲轨与悬浮瞄准时间气泡。
  */
 @Composable
 internal fun PlayerProgressSlider(
@@ -114,106 +124,134 @@ internal fun PlayerProgressSlider(
     onDragEnded: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
+    val density = LocalDensity.current
     val maxMs = if (durationMs > 0L) durationMs.toFloat() else 1f
     val currentRatio = if (durationMs > 0L) (valueMs.toFloat() / maxMs).coerceIn(0f, 1f) else 0f
     val bufferRatio = if (durationMs > 0L) (bufferedMs.toFloat() / maxMs).coerceIn(0f, 1f) else 0f
     var isDragging by remember { mutableStateOf(false) }
     var dragRatio by remember { mutableFloatStateOf(0f) }
     val displayRatio = if (isDragging) dragRatio else currentRatio
+    val trackHeightDp by animateDpAsState(targetValue = if (isDragging) 8.dp else 4.dp, animationSpec = tween(140), label = "trackH")
+    val thumbRadiusDp by animateDpAsState(targetValue = if (isDragging) 10.dp else 6.5.dp, animationSpec = tween(140), label = "thumbR")
 
     fun ratioAt(x: Float, width: Float, overlayRadiusPx: Float): Float {
         val usable = (width - overlayRadiusPx * 2f).coerceAtLeast(1f)
         return ((x - overlayRadiusPx) / usable).coerceIn(0f, 1f)
     }
 
-    Canvas(
+    BoxWithConstraints(
         modifier = modifier
-            .height(36.dp)
+            .height(52.dp)
             .semantics { testTag = "player_progress_slider" }
-            .pointerInput(durationMs) {
-                val overlayPx = 15.dp.toPx()
-                detectTapGestures { offset ->
-                    val r = ratioAt(offset.x, size.width.toFloat(), overlayPx)
-                    val target = (r * maxMs).toLong()
-                    onDragBegan()
-                    onDragChanged(target)
-                    onDragEnded(target)
-                }
-            }
-            .pointerInput(durationMs) {
-                val overlayPx = 15.dp.toPx()
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
+    ) {
+        val widthPx = with(density) { maxWidth.toPx() }
+        val overlayPx = with(density) { 15.dp.toPx() }
+        val usableWidthPx = (widthPx - overlayPx * 2f).coerceAtLeast(1f)
+        val thumbCenterX = overlayPx + usableWidthPx * displayRatio
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(durationMs) {
+                    val touchOverlayPx = 15.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
                         isDragging = true
-                        dragRatio = ratioAt(offset.x, size.width.toFloat(), overlayPx)
+                        FilmlyHaptics.lightImpact(view)
+                        dragRatio = ratioAt(down.position.x, size.width.toFloat(), touchOverlayPx)
                         onDragBegan()
                         onDragChanged((dragRatio * maxMs).toLong())
-                    },
-                    onDragEnd = {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                dragRatio = ratioAt(change.position.x, size.width.toFloat(), touchOverlayPx)
+                                onDragChanged((dragRatio * maxMs).toLong())
+                            }
+                        }
                         val finalTarget = (dragRatio * maxMs).toLong()
                         isDragging = false
                         onDragEnded(finalTarget)
-                    },
-                    onDragCancel = {
-                        val finalTarget = (dragRatio * maxMs).toLong()
-                        isDragging = false
-                        onDragEnded(finalTarget)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        dragRatio = ratioAt(change.position.x, size.width.toFloat(), overlayPx)
-                        onDragChanged((dragRatio * maxMs).toLong())
                     }
+                }
+        ) {
+            val canvasOverlayPx = 15.dp.toPx()
+            val trackHeightPx = trackHeightDp.toPx()
+            val thumbRadiusPx = thumbRadiusDp.toPx()
+            val usableWidth = (size.width - canvasOverlayPx * 2f).coerceAtLeast(1f)
+            val midY = size.height / 2f
+            val top = midY - trackHeightPx / 2f
+            val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+
+            // 未缓冲背景底轨
+            drawRoundRect(
+                color = PlayerPalette.trackBg,
+                topLeft = Offset(canvasOverlayPx, top),
+                size = Size(usableWidth, trackHeightPx),
+                cornerRadius = corner
+            )
+            // 二级缓存轨道（高对比浅灰白）
+            if (bufferRatio > 0f) {
+                drawRoundRect(
+                    color = PlayerPalette.bufferTrack,
+                    topLeft = Offset(canvasOverlayPx, top),
+                    size = Size(usableWidth * bufferRatio, trackHeightPx),
+                    cornerRadius = corner
                 )
             }
-    ) {
-        val overlayPx = 15.dp.toPx()
-        val trackHeightPx = 3.2.dp.toPx()
-        val thumbRadiusPx = 6.5.dp.toPx()
-        val usableWidth = (size.width - overlayPx * 2f).coerceAtLeast(1f)
-        val midY = size.height / 2f
-        val top = midY - trackHeightPx / 2f
-        val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
-
-        // 背景轨道
-        drawRoundRect(
-            color = PlayerPalette.white24,
-            topLeft = Offset(overlayPx, top),
-            size = Size(usableWidth, trackHeightPx),
-            cornerRadius = corner
-        )
-        // 二级缓冲轨道
-        if (bufferRatio > 0f) {
-            drawRoundRect(
-                color = PlayerPalette.white38,
-                topLeft = Offset(overlayPx, top),
-                size = Size(usableWidth * bufferRatio, trackHeightPx),
-                cornerRadius = corner
-            )
-        }
-        // 已播轨道
-        val activeW = usableWidth * displayRatio
-        if (activeW > 0f) {
-            drawRoundRect(
-                color = PlayerPalette.accent,
-                topLeft = Offset(overlayPx, top),
-                size = Size(activeW, trackHeightPx),
-                cornerRadius = corner
-            )
-        }
-        val thumbCenter = Offset(overlayPx + activeW, midY)
-        if (isDragging) {
+            // 已播暖琥珀轨道
+            val activeW = usableWidth * displayRatio
+            if (activeW > 0f) {
+                drawRoundRect(
+                    color = PlayerPalette.accent,
+                    topLeft = Offset(canvasOverlayPx, top),
+                    size = Size(activeW, trackHeightPx),
+                    cornerRadius = corner
+                )
+            }
+            val thumbCenter = Offset(canvasOverlayPx + activeW, midY)
+            if (isDragging) {
+                drawCircle(
+                    color = PlayerPalette.accent.copy(alpha = 0.26f),
+                    radius = canvasOverlayPx + 3.dp.toPx(),
+                    center = thumbCenter
+                )
+            }
             drawCircle(
-                color = PlayerPalette.accent.copy(alpha = 0.24f),
-                radius = overlayPx,
+                color = Color.White,
+                radius = thumbRadiusPx,
                 center = thumbCenter
             )
         }
-        drawCircle(
-            color = Color.White,
-            radius = thumbRadiusPx,
-            center = thumbCenter
-        )
+
+        if (isDragging) {
+            val pillHalfPx = with(density) { 42.dp.toPx() }
+            val clampedX = thumbCenterX.coerceIn(pillHalfPx, (widthPx - pillHalfPx).coerceAtLeast(pillHalfPx))
+            val bubbleYOffsetPx = with(density) { (-34).dp.roundToPx() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset((clampedX - pillHalfPx).roundToInt(), bubbleYOffsetPx) }
+                    .playerGlassBox(radius = 10.dp, alpha = 0.90f, borderAlpha = 0.22f)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = PlayerFormatting.formatDuration((displayRatio * maxMs).toLong()),
+                    color = Color.White,
+                    style = filmlyTextStyle(12, FontWeight.Bold, tabularFigures = true),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
     }
 }
 
@@ -339,7 +377,10 @@ internal fun PlayerErrorOverlay(model: PlayerSessionModel) {
 
 /** 右下角可交互浮层：跳过片头/片尾 + 自动连播 5 秒倒计时卡片。 */
 @Composable
-internal fun PlayerCornerActions(model: PlayerSessionModel) {
+internal fun PlayerCornerActions(
+    model: PlayerSessionModel,
+    bottomInset: Dp = 96.dp
+) {
     val view = LocalView.current
     val marker = model.activeSkipMarker
     val next = model.nextEpisode
@@ -348,7 +389,7 @@ internal fun PlayerCornerActions(model: PlayerSessionModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(end = 20.dp, bottom = 96.dp),
+            .padding(end = 20.dp, bottom = bottomInset),
         contentAlignment = Alignment.BottomEnd
     ) {
         Column(

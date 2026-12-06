@@ -293,7 +293,9 @@ fun DesktopPlayerOverlay(
                 val effectiveDurationMs = if (snap.durationMs > 0L) snap.durationMs else session.knownDurationMs
                 val totalMs = effectiveDurationMs.coerceAtLeast(1L).toFloat()
                 val curMs = snap.positionMs.coerceIn(0L, effectiveDurationMs.coerceAtLeast(0L)).toFloat()
+                val bufMs = snap.bufferMs.coerceIn(0L, effectiveDurationMs.coerceAtLeast(0L)).toFloat()
                 val fraction = (curMs / totalMs).coerceIn(0f, 1f)
+                val bufferFraction = (bufMs / totalMs).coerceIn(0f, 1f)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         PlayerFormatting.formatDuration(snap.positionMs),
@@ -306,7 +308,7 @@ fun DesktopPlayerOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 12.dp)
-                            .height(24.dp)
+                            .height(36.dp)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .pointerInput(totalMs) {
                                 detectTapGestures { offset ->
@@ -316,14 +318,23 @@ fun DesktopPlayerOverlay(
                             },
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        // 细长暖琥珀视频进度条 + 圆形拖动点
+                        // 三层高对比进度条：未缓冲底轨 / 已缓冲轨 / 暖琥珀已播轨 + 圆形拖动点
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.24f))
+                                .background(Color.White.copy(alpha = 0.20f))
                         ) {
+                            if (bufferFraction > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(bufferFraction)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.58f))
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(fraction)
