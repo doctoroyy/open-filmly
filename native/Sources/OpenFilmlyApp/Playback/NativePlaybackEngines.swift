@@ -368,6 +368,8 @@ enum PlaybackUrlBuilder {
 @Observable
 public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     public private(set) var state = PlaybackState()
+    /// 后台回到前台刷新关键帧与硬件解码会话期间为 true，界面层可短暂铺黑避免花屏闪烁。
+    public private(set) var isRecoveringFromBackground = false
 
     /// 内核自持的视频宿主视图（稳定不变；每个播放器实例在其中有自己的子视图）。
     @ObservationIgnored public let videoView = PlayerVideoHostView(frame: .zero)
@@ -408,6 +410,10 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     @ObservationIgnored private var lastTrackSyncAt: Date = .distantPast
     @ObservationIgnored private var tracksDirty = true
     @ObservationIgnored private var openToken = UUID()
+    @ObservationIgnored private var wasPlayingBeforeBackground = false
+    @ObservationIgnored private var backgroundResumeMs = 0
+    @ObservationIgnored private var didSuspendForBackground = false
+    @ObservationIgnored private var recoveryVeilTask: Task<Void, Never>?
 
     /// 外挂字幕地址 → VLC 分配的字幕轨 id。
     @ObservationIgnored private var externalTrackIdByUri: [String: Int32] = [:]
@@ -613,6 +619,10 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
     public func stop() async {
         openToken = UUID()
         preparingSlaveUri = nil
+        recoveryVeilTask?.cancel()
+        recoveryVeilTask = nil
+        didSuspendForBackground = false
+        isRecoveringFromBackground = false
         statusTimer?.invalidate()
         statusTimer = nil
         #if canImport(MobileVLCKit) || canImport(VLCKit)
@@ -631,9 +641,88 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
         subtitleNormalizer.cleanup()
     }
 
+    /// App 退入后台：立即暂停解码并拉起遮罩，避免 VideoToolbox 上下文被系统回收后产生残帧撕裂与超时误判。
+    public func prepareForBackground() {
+        #if canImport(MobileVLCKit) || canImport(VLCKit)
+        guard let player, player.media != nil, !hasEnded else { return }
+        recoveryVeilTask?.cancel()
+        recoveryVeilTask = nil
+        statusTimer?.invalidate()
+        statusTimer = nil
+        wasPlayingBeforeBackground = player.isPlaying || (!userPaused && hasStartedPlayback)
+        backgroundResumeMs = max(0, max(Int(player.time.intValue), state.positionMs))
+        didSuspendForBackground = true
+        isRecoveringFromBackground = true
+        if player.isPlaying || player.state == .buffering || player.state == .opening {
+            player.pause()
+        }
+        state.isPlaying = false
+        state.isBuffering = false
+        #endif
+    }
+
+    /// App 回到前台：重设时间进度，轻量回退 Seek 以强制清空失效硬解缓冲并对齐到最近 IDR 关键帧，再平稳揭开画面。
+    public func resumeFromBackground() {
+        #if canImport(MobileVLCKit) || canImport(VLCKit)
+        guard didSuspendForBackground else { return }
+        didSuspendForBackground = false
+        noteProgress(position: backgroundResumeMs)
+        startStatusTimer()
+
+        guard let player, player.media != nil, !hasEnded else {
+            isRecoveringFromBackground = false
+            return
+        }
+
+        let flushTarget = max(0, backgroundResumeMs - 500)
+        didApplyStartPosition = true
+        if player.isSeekable {
+            player.time = VLCTime(int: Int32(clamping: flushTarget))
+            state.positionMs = flushTarget
+        }
+        let shouldPlay = wasPlayingBeforeBackground && !userPaused
+        wasPlayingBeforeBackground = false
+        if shouldPlay {
+            player.play()
+            player.rate = Float(state.rate)
+            state.isCompleted = false
+            noteProgress(position: flushTarget)
+        } else {
+            player.pause()
+            state.isPlaying = false
+        }
+
+        let expectedToken = openToken
+        recoveryVeilTask?.cancel()
+        recoveryVeilTask = Task { @MainActor [weak self] in
+            // 至少遮蔽 220ms 等 VideoToolbox 吐出新帧，最多等待 650ms 防黑屏过久
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard let self, self.openToken == expectedToken else { return }
+            if shouldPlay {
+                for _ in 0..<9 {
+                    if Task.isCancelled || self.openToken != expectedToken { return }
+                    let current = Int(self.player?.time.intValue ?? 0)
+                    if self.player?.isPlaying == true && abs(current - flushTarget) > 80 {
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            if !Task.isCancelled && self.openToken == expectedToken {
+                self.isRecoveringFromBackground = false
+            }
+        }
+        #endif
+    }
+
     // MARK: VLC 内部实现
 
     private func resetForNewMedia(startPositionMs: Int) {
+        recoveryVeilTask?.cancel()
+        recoveryVeilTask = nil
+        didSuspendForBackground = false
+        wasPlayingBeforeBackground = false
+        isRecoveringFromBackground = false
         pendingStartMs = max(0, startPositionMs)
         didApplyStartPosition = startPositionMs <= 0
         hasStartedPlayback = false
@@ -746,6 +835,7 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
             "--freetype-background-opacity=64",
             "--freetype-outline-opacity=255",
             "--freetype-outline-thickness=4",
+            "--sub-margin=24",
             // 自定义启动参数会覆盖 VLCKit 的默认参数表，这里补回「不在画面上叠文件名 / OSD」。
             "--no-video-title-show",
             "--no-osd",

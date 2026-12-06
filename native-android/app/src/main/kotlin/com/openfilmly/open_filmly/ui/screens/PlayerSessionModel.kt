@@ -273,6 +273,7 @@ class PlayerSessionModel(
     private var autoNextTickAtMs: Long? = null
     private val requestedSeasonMeta = mutableSetOf<Int>()
     private var wasPlayingBeforeBackground = false
+    private var backgroundPositionMs = 0L
     private var pausedByAudioFocus = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -419,6 +420,7 @@ class PlayerSessionModel(
     fun onAppPaused() {
         if (closed) return
         wasPlayingBeforeBackground = playing
+        backgroundPositionMs = positionMs
         scope.launch {
             if (playing) activeEngine?.pause()
             persistProgress(force = true)
@@ -427,9 +429,15 @@ class PlayerSessionModel(
 
     fun onAppResumed() {
         if (closed) return
+        val resumePos = backgroundPositionMs
         if (wasPlayingBeforeBackground && error == null) {
             wasPlayingBeforeBackground = false
-            scope.launch { activeEngine?.play() }
+            scope.launch {
+                if (resumePos > 0L) {
+                    activeEngine?.seekTo((resumePos - 500L).coerceAtLeast(0L))
+                }
+                activeEngine?.play()
+            }
         }
     }
 

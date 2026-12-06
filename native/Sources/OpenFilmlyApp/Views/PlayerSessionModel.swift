@@ -53,6 +53,7 @@ final class PlayerSessionModel {
     @ObservationIgnored let vlcEngine: VLCKitPlaybackEngine?
     @ObservationIgnored let avEngine: AVPlayerPlaybackEngine?
     @ObservationIgnored private var engine: any PlaybackEngineProtocol
+    @ObservationIgnored private var avWasPlayingBeforeBackground = false
 
     // MARK: 当前播放条目
 
@@ -343,9 +344,36 @@ final class PlayerSessionModel {
         }
     }
 
-    /// App 进入后台：先把进度落盘。
+    /// App 进入后台：暂停解码防止花屏并把进度落盘。
     func appDidEnterBackground() {
+        guard !closed else { return }
+        FilmlyLog.info(.playback, "播放器进入后台暂停并挂起画面", [
+            "mediaId": baseMedia.id,
+            "posMs": "\(positionMs)",
+        ])
+        if let vlcEngine {
+            vlcEngine.prepareForBackground()
+        } else if let avEngine {
+            avWasPlayingBeforeBackground = playing
+            if playing {
+                Task { await avEngine.pause() }
+            }
+        }
         Task { await persistProgress(force: true) }
+    }
+
+    /// App 回到前台：强制刷新关键帧与解码会话后恢复播放。
+    func appDidBecomeActive() {
+        guard !closed else { return }
+        if let vlcEngine {
+            FilmlyLog.info(.playback, "播放器回到前台刷新关键帧", [
+                "mediaId": baseMedia.id,
+            ])
+            vlcEngine.resumeFromBackground()
+        } else if let avEngine, avWasPlayingBeforeBackground {
+            avWasPlayingBeforeBackground = false
+            Task { await avEngine.play() }
+        }
     }
 
     private func markClosing() {

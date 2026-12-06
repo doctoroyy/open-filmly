@@ -89,6 +89,14 @@ private struct PlayerScene: View {
             // 1. 视频画面
             videoSurface.ignoresSafeArea()
 
+            // 后台切回前台刷出关键帧前短暂铺黑，遮住 VideoToolbox 重建时的残帧撕裂
+            if model.vlcEngine?.isRecoveringFromBackground == true {
+                Color.black
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
             // 2. 移动端画面亮度遮罩（只压暗视频画面，不遮挡控制栏与 HUD）
             if !PlayerPlatform.isDesktop, model.screenBrightness < 0.999 {
                 Color.black
@@ -143,9 +151,15 @@ private struct PlayerScene: View {
                 model.scheduleHideControls()
             }
         }
+        .animation(.easeOut(duration: 0.18), value: model.vlcEngine?.isRecoveringFromBackground == true)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
+            switch phase {
+            case .background:
                 model.appDidEnterBackground()
+            case .active:
+                model.appDidBecomeActive()
+            default:
+                break
             }
         }
         #if os(macOS)
@@ -187,6 +201,8 @@ struct PlayerBufferingOverlay: View {
                     .filmlyText(size: 12.5, weight: .semibold)
                     .monospacedDigit()
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
@@ -259,6 +275,8 @@ struct PlayerToastOverlay: View {
         Text(text)
             .filmlyText(size: 14.5, weight: .semibold)
             .foregroundStyle(.white)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
             .playerGlass(radius: 22, tintOpacity: 0.78, borderOpacity: 0.14)
