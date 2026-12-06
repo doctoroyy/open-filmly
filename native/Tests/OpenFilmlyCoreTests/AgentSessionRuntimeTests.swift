@@ -362,4 +362,119 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(functionResponse["name"] as? String, "search_library")
         XCTAssertEqual((functionResponse["response"] as? [String: Any])?["count"] as? Int, 1)
     }
+
+    func testPlayMediaAndToggleFavoriteTools() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.progressRepo.upsertProgress(
+            PlaybackProgress(mediaId: "m-dune", positionMs: 420_000, durationMs: 9_000_000)
+        )
+
+        let playOut = await fixture.toolbox.invoke("play_media", arguments: ["query": .string("沙丘2")])
+        XCTAssertTrue(playOut.success)
+        XCTAssertEqual(playOut.resultItems.first?.mediaId, "m-dune")
+        XCTAssertEqual(playOut.resultItems.first?.startMs, 420_000)
+        XCTAssertEqual(playOut.resultItems.first?.metadata["autoPlay"], "true")
+        XCTAssertTrue(playOut.resultItems.first?.isPlayable == true)
+
+        let favOn = await fixture.toolbox.invoke("toggle_favorite", arguments: ["query": .string("沙丘2")])
+        XCTAssertTrue(favOn.success)
+        XCTAssertEqual(favOn.output["isFavorite"]?.boolValue, true)
+        let savedOn = try await fixture.mediaRepo.findById("m-dune")
+        XCTAssertEqual(savedOn?.isFavorite, true)
+
+        let favOff = await fixture.toolbox.invoke(
+            "toggle_favorite",
+            arguments: ["mediaId": .string("m-dune"), "favorite": .bool(false)]
+        )
+        XCTAssertTrue(favOff.success)
+        XCTAssertEqual(favOff.output["isFavorite"]?.boolValue, false)
+        let savedOff = try await fixture.mediaRepo.findById("m-dune")
+        XCTAssertEqual(savedOff?.isFavorite, false)
+    }
+
+    func testListSourcesNeverLeaksSecretsAndFiltersSearchLibrary() async throws {
+        let fixture = try await makeFixture()
+        var cfg = AppConfig()
+        cfg.smbHost = "192.168.1.10"
+        cfg.smbPassword = "super-secret-smb-pass"
+        cfg.openlistUrl = "https://alist.example.com"
+        cfg.openlistPassword = "secret-openlist-token"
+        cfg.resourceSources = [
+            ResourceSource(
+                name: "家里 NAS",
+                type: .webdav,
+                endpoint: "https://user:rawpass123@dav.example.com/media",
+                username: "alice",
+                password: "rawpass123"
+            ),
+        ]
+
+        let frozenCfg = cfg
+        let toolboxWithConfig = AgentToolbox(
+            appDatabase: fixture.appDb,
+            progressRepository: fixture.progressRepo,
+            intelligenceStore: fixture.intel,
+            planService: fixture.planService,
+            episodeRepository: EpisodeRepository(appDatabase: fixture.appDb),
+            configProvider: { frozenCfg }
+        )
+
+        let sourcesOut = await toolboxWithConfig.invoke("list_sources", arguments: [:])
+        XCTAssertTrue(sourcesOut.success)
+        XCTAssertGreaterThanOrEqual(sourcesOut.output["count"]?.intValue ?? 0, 3)
+        let encoded = String(data: try JSONEncoder().encode(sourcesOut.output), encoding: .utf8) ?? ""
+        XCTAssertFalse(encoded.contains("super-secret-smb-pass"))
+        XCTAssertFalse(encoded.contains("secret-openlist-token"))
+        XCTAssertFalse(encoded.contains("rawpass123"))
+
+        try await fixture.mediaRepo.setFavorite(id: "m-dune", isFavorite: true)
+        let favMovies = await toolboxWithConfig.invoke(
+            "search_library",
+            arguments: ["favoritesOnly": .bool(true), "mediaType": .string("movie")]
+        )
+        XCTAssertTrue(favMovies.success)
+        XCTAssertEqual(favMovies.resultItems.map(\.mediaId), ["m-dune"])
+
+        let favTv = await toolboxWithConfig.invoke(
+            "search_library",
+            arguments: ["favoritesOnly": .bool(true), "mediaType": .string("tv")]
+        )
+        XCTAssertTrue(favTv.success)
+        XCTAssertTrue(favTv.resultItems.isEmpty)
+    }
+
+    func testUpgradedLocalIntentAndEmbeddedLlamaRouting() {
+        XCTAssertEqual(AgentLoop.routeLocalIntent("查看已接入片源")?.toolName, "list_sources")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("收藏《沙丘2》")?.toolName, "toggle_favorite")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("播放沙丘2")?.toolName, "play_media")
+
+        let declarations = ["list_sources", "toggle_favorite", "play_media", "propose_smart_collection"].map {
+            LlmToolDeclaration(name: $0, description: $0, parametersJsonSchema: [:])
+        }
+
+        let llamaSrc = EmbeddedLlamaLlmClient.routeLocalToolCall(
+            messages: [LlmMessage(role: .user, text: "查看已接入片源")],
+            tools: declarations
+        )
+        XCTAssertEqual(llamaSrc?.name, "list_sources")
+
+        let llamaFav = EmbeddedLlamaLlmClient.routeLocalToolCall(
+            messages: [LlmMessage(role: .user, text: "收藏 沙丘2")],
+            tools: declarations
+        )
+        XCTAssertEqual(llamaFav?.name, "toggle_favorite")
+
+        let llamaPlay = EmbeddedLlamaLlmClient.routeLocalToolCall(
+            messages: [LlmMessage(role: .user, text: "继续播放 沙丘2")],
+            tools: declarations
+        )
+        XCTAssertEqual(llamaPlay?.name, "play_media")
+
+        let llamaCol = EmbeddedLlamaLlmClient.routeLocalToolCall(
+            messages: [LlmMessage(role: .user, text: "帮我建一个「赛博朋克精选」合集")],
+            tools: declarations
+        )
+        XCTAssertEqual(llamaCol?.name, "propose_smart_collection")
+        XCTAssertTrue(llamaCol?.argumentsJson.contains("赛博朋克精选") == true)
+    }
 }

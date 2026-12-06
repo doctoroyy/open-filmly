@@ -2,8 +2,23 @@ package com.openfilmly.desktop.state
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import com.openfilmly.core.agent.AgentLoop
-import com.openfilmly.core.cache.FilmlyImageCache
+import com.openfilmly.core.agent.AgentCancellationToken
+import com.openfilmly.core.agent.AgentErrorKind
+import com.openfilmly.core.agent.AgentEvent
+import com.openfilmly.core.agent.AgentLlmClientGateway
+import com.openfilmly.core.agent.AgentModelContextMessage
+import com.openfilmly.core.agent.AgentPlan
+import com.openfilmly.core.agent.AgentPlanError
+import com.openfilmly.core.agent.AgentPlanRun
+import com.openfilmly.core.agent.AgentPlanRunStatus
+import com.openfilmly.core.agent.AgentPlanService
+import com.openfilmly.core.agent.AgentSlashCommandType
+import com.openfilmly.core.agent.AgentSlashCommands
+import com.openfilmly.core.agent.AgentToolbox
+import com.openfilmly.core.agent.AgentTurnLoop
+import com.openfilmly.core.agent.dedupeKey
+import com.openfilmly.core.database.AgentConversationStore
+import com.openfilmly.core.database.AgentPlanRunRepository
 import com.openfilmly.core.database.AppDatabase
 import com.openfilmly.core.database.ConfigRepository
 import com.openfilmly.core.database.DatabaseTransferService
@@ -23,7 +38,9 @@ import com.openfilmly.core.intelligence.LibraryQuickSearchResult
 import com.openfilmly.core.intelligence.LibraryQuickSearchService
 import com.openfilmly.core.intelligence.PlayerCompanionAnswer
 import com.openfilmly.core.intelligence.PlayerCompanionService
+import com.openfilmly.core.cache.FilmlyImageCache
 import com.openfilmly.core.llm.LlmClientFactory
+import com.openfilmly.core.llm.LlmHttpSupport
 import com.openfilmly.core.media.EmbyLibraryImportService
 import com.openfilmly.core.media.LibraryScanResult
 import com.openfilmly.core.media.LibraryScannerService
@@ -34,7 +51,12 @@ import com.openfilmly.core.media.OpenListLibraryImportService
 import com.openfilmly.core.media.TmdbMetadataService
 import com.openfilmly.core.media.WebDavLibraryImportService
 import com.openfilmly.core.media.fetchResumeShelf
+import com.openfilmly.core.models.AgentConversation
 import com.openfilmly.core.models.AgentConversationMessage
+import com.openfilmly.core.models.AgentConversationMessageStatus
+import com.openfilmly.core.models.AgentConversationRole
+import com.openfilmly.core.models.AgentResultItem
+import com.openfilmly.core.models.AgentToolTrace
 import com.openfilmly.core.models.AppConfig
 import com.openfilmly.core.models.ContinueWatchingItem
 import com.openfilmly.core.models.Episode
@@ -68,8 +90,10 @@ import com.openfilmly.desktop.platform.LocalLlamaServerConfig
 import com.openfilmly.desktop.platform.LocalLlamaServerManager
 import com.openfilmly.desktop.platform.LocalLlamaServerStatus
 import com.openfilmly.desktop.player.LibVlcJnaPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,6 +103,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.io.File
+import java.util.UUID
 import java.util.prefs.Preferences
 
 /** 桌面端导航目标。 */
@@ -119,8 +144,18 @@ data class DesktopUiState(
     val searchQuery: String = "",
     val quickSearch: List<LibraryQuickSearchResult> = emptyList(),
     val detailEpisodes: List<Episode> = emptyList(),
+    val agentConversations: List<AgentConversation> = emptyList(),
+    val activeAgentConversationId: String? = null,
     val agentMessages: List<AgentConversationMessage> = emptyList(),
     val agentBusy: Boolean = false,
+    val agentLiveText: String = "",
+    val agentLiveThinking: String? = null,
+    val agentLiveTraces: List<AgentToolTrace> = emptyList(),
+    val agentLiveItems: List<AgentResultItem> = emptyList(),
+    val agentLivePlan: AgentPlan? = null,
+    val agentPlanRuns: Map<String, AgentPlanRun> = emptyMap(),
+    val agentBusyPlanIds: Set<String> = emptySet(),
+    val agentError: String? = null,
     val showGlobalSearch: Boolean = false,
     val showCommandPalette: Boolean = false,
     val scanningLibrary: Boolean = false,
@@ -148,7 +183,6 @@ class DesktopAppState(
     companion object {
         const val APP_VERSION = "1.1.0"
         private const val PREF_AI_CONSENT = "desktop_ai_privacy_consent_v1"
-        private const val DEFAULT_AGENT_CONV = "desktop-default-agent"
     }
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -182,7 +216,29 @@ class DesktopAppState(
     val metadataSyncService = LibraryMetadataSyncService(mediaRepository, episodeRepository, tmdbService, http, offlineCatalog)
     val quickSearchService = LibraryQuickSearchService(mediaRepository, intelStore)
     val companionService = PlayerCompanionService(intelStore)
-    val agentLoop = AgentLoop(mediaRepository, intelStore) { currentLlmClientOrNull() }
+    val agentConversationStore = AgentConversationStore(intelDatabase)
+    val agentPlanRunRepository = AgentPlanRunRepository(intelDatabase)
+    val agentPlanService: AgentPlanService
+        get() = AgentPlanService(
+            mediaRepository = mediaRepository,
+            progressRepository = progressRepository,
+            runs = agentPlanRunRepository,
+            intelligenceStore = intelStore,
+            intelligenceDatabase = intelDatabase,
+            subtitleTargetLanguage = _ui.value.config.aiTargetLanguage
+        )
+    val agentToolbox: AgentToolbox
+        get() = AgentToolbox(
+            appDatabase = appDatabase,
+            progressRepository = progressRepository,
+            intelligenceStore = intelStore,
+            planService = agentPlanService,
+            episodeRepository = episodeRepository,
+            configProvider = { _ui.value.config }
+        )
+    private var agentCancelToken: AgentCancellationToken? = null
+    private var agentTurnJob: Job? = null
+    private var agentDefaultSelectedOnce = false
 
     private val _ui = MutableStateFlow(
         DesktopUiState(
@@ -206,6 +262,7 @@ class DesktopAppState(
         appDatabase.ensureInitialized()
         runCatching { LibraryTimestampNormalizer.normalize(appDatabase) }
         intelDatabase.ensureInitialized()
+        runCatching { agentPlanRunRepository.recoverInterrupted() }
         runCatching { rangeProxy.start() }
 
         val cfg = configRepository.loadConfig()
@@ -238,7 +295,27 @@ class DesktopAppState(
         val snapshot = LibrarySnapshot.build(rawMedia, episodeCounts)
         val progressMap = progressRepository.getAll()
         val cw = progressRepository.fetchResumeShelf(mediaRepository, limit = 12, lookup = snapshot::mediaById)
-        val agentMsgs = intelStore.listConversationMessages(DEFAULT_AGENT_CONV)
+        val convs = runCatching { agentConversationStore.list() }.getOrDefault(_ui.value.agentConversations)
+        val currentConvId = _ui.value.activeAgentConversationId
+        val resolvedConvId = when {
+            currentConvId != null && convs.any { it.id == currentConvId } -> currentConvId
+            currentConvId != null -> convs.firstOrNull()?.id
+            !agentDefaultSelectedOnce -> {
+                agentDefaultSelectedOnce = true
+                convs.firstOrNull()?.id
+            }
+            else -> null
+        }
+        val agentMsgs = if (resolvedConvId != null) {
+            runCatching { agentConversationStore.listMessages(resolvedConvId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val runsMap = LinkedHashMap<String, AgentPlanRun>()
+        for (msg in agentMsgs) {
+            val planId = msg.runId?.takeIf { it.isNotEmpty() } ?: continue
+            runCatching { agentPlanRunRepository.getById(planId) }.getOrNull()?.let { runsMap[planId] = it }
+        }
 
         val currentDetail = (_ui.value.currentRoute as? DesktopRoute.Detail)?.mediaId
         val detailEps = if (currentDetail != null) {
@@ -255,7 +332,10 @@ class DesktopAppState(
             continueWatching = cw,
             allProgress = progressMap,
             detailEpisodes = detailEps,
-            agentMessages = agentMsgs
+            agentConversations = convs,
+            activeAgentConversationId = resolvedConvId,
+            agentMessages = agentMsgs,
+            agentPlanRuns = runsMap
         )
     }
 
@@ -549,7 +629,7 @@ class DesktopAppState(
                 refreshLibrarySnapshot()
                 showToast(summary)
             } catch (t: Throwable) {
-                FilmlyLog.error(FilmlyLogCategory.MEDIA, "Desktop 导入网络源失败", mapOf("source" to source.name, "error" to (t.message ?: t.toString())))
+                FilmlyLog.error(FilmlyLogCategory.NETWORK, "Desktop 导入网络源失败", mapOf("source" to source.name, "error" to (t.message ?: t.toString())))
                 showToast("导入失败：${t.message ?: t.toString()}")
             } finally {
                 _ui.value = _ui.value.copy(scanningLibrary = false)
@@ -685,21 +765,496 @@ class DesktopAppState(
         }.getOrElse { "测试失败：${it.message ?: it.toString()}" }
     }
 
+    fun newAgentConversation() {
+        stopAgentGeneration()
+        agentDefaultSelectedOnce = true
+        _ui.value = _ui.value.copy(
+            activeAgentConversationId = null,
+            agentMessages = emptyList(),
+            agentLiveText = "",
+            agentLiveThinking = null,
+            agentLiveTraces = emptyList(),
+            agentLiveItems = emptyList(),
+            agentLivePlan = null,
+            agentPlanRuns = emptyMap(),
+            agentError = null
+        )
+    }
+
+    fun selectAgentConversation(id: String) {
+        stopAgentGeneration()
+        agentDefaultSelectedOnce = true
+        scope.launch {
+            runCatching {
+                val loaded = agentConversationStore.listMessages(id)
+                val runsMap = LinkedHashMap<String, AgentPlanRun>()
+                for (msg in loaded) {
+                    val planId = msg.runId?.takeIf { it.isNotEmpty() } ?: continue
+                    agentPlanRunRepository.getById(planId)?.let { runsMap[planId] = it }
+                }
+                val convs = agentConversationStore.list()
+                _ui.value = _ui.value.copy(
+                    agentConversations = convs,
+                    activeAgentConversationId = id,
+                    agentMessages = loaded,
+                    agentLiveText = "",
+                    agentLiveThinking = null,
+                    agentLiveTraces = emptyList(),
+                    agentLiveItems = emptyList(),
+                    agentLivePlan = null,
+                    agentPlanRuns = runsMap,
+                    agentError = null
+                )
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(agentError = "加载对话失败：${describeAgentError(err)}")
+            }
+        }
+    }
+
+    fun deleteAgentConversation(id: String) {
+        val deletingCurrent = _ui.value.activeAgentConversationId == id
+        if (deletingCurrent) stopAgentGeneration()
+        scope.launch {
+            runCatching { agentConversationStore.deleteById(id) }
+            val convs = runCatching { agentConversationStore.list() }
+                .getOrDefault(_ui.value.agentConversations.filterNot { it.id == id })
+            if (deletingCurrent) {
+                val nextId = convs.firstOrNull()?.id
+                val nextMsgs = if (nextId != null) runCatching { agentConversationStore.listMessages(nextId) }.getOrDefault(emptyList()) else emptyList()
+                val nextRuns = LinkedHashMap<String, AgentPlanRun>()
+                for (msg in nextMsgs) {
+                    val planId = msg.runId?.takeIf { it.isNotEmpty() } ?: continue
+                    runCatching { agentPlanRunRepository.getById(planId) }.getOrNull()?.let { nextRuns[planId] = it }
+                }
+                _ui.value = _ui.value.copy(
+                    agentConversations = convs,
+                    activeAgentConversationId = nextId,
+                    agentMessages = nextMsgs,
+                    agentPlanRuns = nextRuns,
+                    agentError = null
+                )
+            } else {
+                _ui.value = _ui.value.copy(agentConversations = convs)
+            }
+        }
+    }
+
+    fun stopAgentGeneration() {
+        val token = agentCancelToken
+        if (token == null || token.isCancelled) {
+            if (_ui.value.agentBusy) {
+                _ui.value = _ui.value.copy(agentBusy = false, agentLiveThinking = null)
+            }
+            return
+        }
+        token.cancel()
+        agentCancelToken = null
+        agentTurnJob?.cancel()
+        agentTurnJob = null
+
+        val snap = _ui.value
+        val targetConvId = snap.activeAgentConversationId
+        val partialText = snap.agentLiveText.trim()
+        val traces = snap.agentLiveTraces
+        val items = snap.agentLiveItems
+        val planId = snap.agentLivePlan?.id
+
+        _ui.value = snap.copy(
+            agentBusy = false,
+            agentLiveText = "",
+            agentLiveThinking = null,
+            agentLiveTraces = emptyList(),
+            agentLiveItems = emptyList(),
+            agentLivePlan = null
+        )
+
+        if (targetConvId != null && (partialText.isNotEmpty() || traces.isNotEmpty())) {
+            scope.launch {
+                runCatching {
+                    agentConversationStore.appendMessage(
+                        conversationId = targetConvId,
+                        id = "msg-${UUID.randomUUID()}",
+                        role = AgentConversationRole.ASSISTANT,
+                        content = partialText.ifEmpty { "已停止生成。" },
+                        toolTraces = traces,
+                        resultItems = items,
+                        planId = planId,
+                        status = AgentConversationMessageStatus.CANCELLED
+                    )
+                    val loaded = agentConversationStore.listMessages(targetConvId)
+                    val convs = agentConversationStore.list()
+                    if (_ui.value.activeAgentConversationId == targetConvId) {
+                        _ui.value = _ui.value.copy(agentConversations = convs, agentMessages = loaded)
+                    } else {
+                        _ui.value = _ui.value.copy(agentConversations = convs)
+                    }
+                }
+            }
+        }
+    }
+
     fun sendAgentMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _ui.value.agentBusy) return
-        _ui.value = _ui.value.copy(agentBusy = true)
-        scope.launch {
+        if (AgentSlashCommands.parse(trimmed)?.type == AgentSlashCommandType.CLEAR) {
+            newAgentConversation()
+            return
+        }
+        agentDefaultSelectedOnce = true
+        val token = AgentCancellationToken()
+        agentCancelToken = token
+
+        val job = scope.launch {
             try {
-                agentLoop.sendMessage(DEFAULT_AGENT_CONV, trimmed)
-                val updatedMsgs = intelStore.listConversationMessages(DEFAULT_AGENT_CONV)
-                _ui.value = _ui.value.copy(agentMessages = updatedMsgs)
+                val existingConvId = _ui.value.activeAgentConversationId
+                val titleCandidate = trimmed.replace(Regex("""\s+"""), " ").take(30).ifEmpty { "新对话" }
+                val convId = existingConvId ?: agentConversationStore.create(
+                    id = "conv-${UUID.randomUUID()}",
+                    title = titleCandidate
+                ).id
+                val userMsg = agentConversationStore.appendMessage(
+                    conversationId = convId,
+                    id = "msg-${UUID.randomUUID()}",
+                    role = AgentConversationRole.USER,
+                    content = trimmed
+                )
+                val fullMsgs = agentConversationStore.listMessages(convId)
+                val boundedHistory = buildAgentModelContext(fullMsgs.filter { it.id != userMsg.id })
+                val convs = agentConversationStore.list()
+
+                _ui.value = _ui.value.copy(
+                    agentConversations = convs,
+                    activeAgentConversationId = convId,
+                    agentMessages = fullMsgs,
+                    agentBusy = true,
+                    agentLiveText = "",
+                    agentLiveThinking = "正在准备…",
+                    agentLiveTraces = emptyList(),
+                    agentLiveItems = emptyList(),
+                    agentLivePlan = null,
+                    agentError = null
+                )
+
+                val cfg = _ui.value.config
+                val client = currentLlmClientOrNull()
+                val apiKey = cfg.effectiveLlmSettings.activeCredential?.apiKey.orEmpty()
+                val loop = AgentTurnLoop(
+                    toolbox = agentToolbox,
+                    model = client?.let { AgentLlmClientGateway(it, apiKey) },
+                    modeLabel = if (client != null) activeProviderDisplayName() else "本地模式",
+                    apiKeyForSanitize = apiKey,
+                    isEntitled = _ui.value.proState.isUnlocked
+                )
+
+                loop.runTurn(
+                    prompt = trimmed,
+                    history = boundedHistory,
+                    cancelToken = token
+                ).collect { event ->
+                    if (!token.isCancelled) {
+                        handleDesktopAgentEvent(event, convId, token)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
-                showToast("Agent 调用失败：${t.message ?: t.toString()}")
+                if (!token.isCancelled) {
+                    val errText = "Agent 调用失败：${describeAgentError(t)}"
+                    _ui.value = _ui.value.copy(
+                        agentBusy = false,
+                        agentLiveThinking = null,
+                        agentError = errText
+                    )
+                    showToast(errText)
+                }
             } finally {
-                _ui.value = _ui.value.copy(agentBusy = false)
+                if (!token.isCancelled && _ui.value.agentBusy) {
+                    _ui.value = _ui.value.copy(agentBusy = false, agentLiveThinking = null)
+                }
             }
         }
+        agentTurnJob = job
+    }
+
+    private suspend fun handleDesktopAgentEvent(
+        event: AgentEvent,
+        conversationId: String,
+        token: AgentCancellationToken
+    ) {
+        if (token.isCancelled) return
+        when (event) {
+            is AgentEvent.Thinking -> {
+                _ui.value = _ui.value.copy(agentLiveThinking = event.text)
+            }
+            is AgentEvent.ToolCallStart -> {
+                val trace = AgentToolTrace(
+                    id = event.callId,
+                    toolName = event.toolName,
+                    argumentsJson = event.argumentsJson,
+                    outputSummary = "${event.displayName} · 运行中…",
+                    durationMs = 0,
+                    succeeded = true
+                )
+                _ui.value = _ui.value.copy(
+                    agentLiveThinking = "正在调用 ${event.displayName}…",
+                    agentLiveTraces = _ui.value.agentLiveTraces + trace
+                )
+            }
+            is AgentEvent.ToolCallResult -> {
+                val updatedTraces = _ui.value.agentLiveTraces.map { existing ->
+                    if (existing.id == event.callId) {
+                        existing.copy(
+                            outputSummary = event.summary,
+                            durationMs = event.durationMs,
+                            succeeded = event.success
+                        )
+                    } else {
+                        existing
+                    }
+                }.let { list ->
+                    if (list.any { it.id == event.callId }) {
+                        list
+                    } else {
+                        list + AgentToolTrace(
+                            id = event.callId,
+                            toolName = event.toolName,
+                            outputSummary = event.summary,
+                            durationMs = event.durationMs,
+                            succeeded = event.success
+                        )
+                    }
+                }
+                val mergedItems = mergeAgentResultItems(_ui.value.agentLiveItems, event.resultItems)
+                _ui.value = _ui.value.copy(
+                    agentLiveTraces = updatedTraces,
+                    agentLiveItems = mergedItems,
+                    agentLiveThinking = null
+                )
+                if (event.success) {
+                    if (event.toolName == "play_media") {
+                        val targetItem = event.resultItems.firstOrNull()
+                        if (targetItem != null && targetItem.metadata["autoPlay"] == "true") {
+                            openAgentPlayback(targetItem)
+                        }
+                    } else if (event.toolName == "toggle_favorite") {
+                        runCatching { refreshLibrarySnapshot() }
+                    }
+                }
+            }
+            is AgentEvent.PlanProposal -> {
+                runCatching { agentPlanRunRepository.assignConversation(event.plan.id, conversationId) }
+                val run = runCatching { agentPlanRunRepository.getById(event.plan.id) }.getOrNull()
+                _ui.value = _ui.value.copy(
+                    agentLivePlan = event.plan,
+                    agentPlanRuns = if (run != null) _ui.value.agentPlanRuns + (event.plan.id to run) else _ui.value.agentPlanRuns
+                )
+            }
+            is AgentEvent.TextDelta -> {
+                _ui.value = _ui.value.copy(
+                    agentLiveText = _ui.value.agentLiveText + event.delta,
+                    agentLiveThinking = null
+                )
+            }
+            is AgentEvent.TurnComplete -> {
+                val planId = event.plan?.id
+                if (!planId.isNullOrEmpty()) {
+                    runCatching { agentPlanRunRepository.assignConversation(planId, conversationId) }
+                }
+                agentConversationStore.appendMessage(
+                    conversationId = conversationId,
+                    id = "msg-${UUID.randomUUID()}",
+                    role = AgentConversationRole.ASSISTANT,
+                    content = event.finalText,
+                    toolTraces = event.toolTraces,
+                    resultItems = event.resultItems,
+                    planId = planId
+                )
+                val loaded = agentConversationStore.listMessages(conversationId)
+                val convs = agentConversationStore.list()
+                val latestRun = if (!planId.isNullOrEmpty()) runCatching { agentPlanRunRepository.getById(planId) }.getOrNull() else null
+                _ui.value = _ui.value.copy(
+                    agentConversations = convs,
+                    agentMessages = loaded,
+                    agentBusy = false,
+                    agentLiveText = "",
+                    agentLiveThinking = null,
+                    agentLiveTraces = emptyList(),
+                    agentLiveItems = emptyList(),
+                    agentLivePlan = null,
+                    agentError = null,
+                    agentPlanRuns = if (planId != null && latestRun != null) {
+                        _ui.value.agentPlanRuns + (planId to latestRun)
+                    } else {
+                        _ui.value.agentPlanRuns
+                    }
+                )
+            }
+            is AgentEvent.Error -> {
+                val errMsg = event.message
+                if (_ui.value.agentLiveTraces.isNotEmpty() || _ui.value.agentLiveText.isNotBlank() || _ui.value.agentLiveItems.isNotEmpty()) {
+                    agentConversationStore.appendMessage(
+                        conversationId = conversationId,
+                        id = "msg-${UUID.randomUUID()}",
+                        role = AgentConversationRole.ASSISTANT,
+                        content = _ui.value.agentLiveText.ifBlank { errMsg },
+                        toolTraces = _ui.value.agentLiveTraces,
+                        resultItems = _ui.value.agentLiveItems,
+                        planId = _ui.value.agentLivePlan?.id,
+                        status = AgentConversationMessageStatus.ERROR
+                    )
+                }
+                val loaded = runCatching { agentConversationStore.listMessages(conversationId) }.getOrDefault(_ui.value.agentMessages)
+                val convs = runCatching { agentConversationStore.list() }.getOrDefault(_ui.value.agentConversations)
+                _ui.value = _ui.value.copy(
+                    agentConversations = convs,
+                    agentMessages = loaded,
+                    agentBusy = false,
+                    agentLiveText = "",
+                    agentLiveThinking = null,
+                    agentLiveTraces = emptyList(),
+                    agentLiveItems = emptyList(),
+                    agentLivePlan = null,
+                    agentError = errMsg
+                )
+            }
+        }
+    }
+
+    fun approveAgentPlan(plan: AgentPlan) {
+        if (plan.id in _ui.value.agentBusyPlanIds) return
+        _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds + plan.id)
+        scope.launch {
+            try {
+                var run = agentPlanRunRepository.getById(plan.id)
+                if (run == null) {
+                    _ui.value = _ui.value.copy(agentError = "找不到对应的审批计划")
+                    return@launch
+                }
+                val service = agentPlanService
+                if (run.status == AgentPlanRunStatus.PLANNED) {
+                    run = service.confirm(plan.id)
+                    _ui.value = _ui.value.copy(agentPlanRuns = _ui.value.agentPlanRuns + (plan.id to run))
+                }
+                if (run.status == AgentPlanRunStatus.CONFIRMED) {
+                    _ui.value = _ui.value.copy(agentPlanRuns = _ui.value.agentPlanRuns + (plan.id to run.copy(status = AgentPlanRunStatus.RUNNING)))
+                    run = service.execute(plan.id)
+                }
+                _ui.value = _ui.value.copy(
+                    agentPlanRuns = _ui.value.agentPlanRuns + (plan.id to run),
+                    agentError = null
+                )
+                if (!run.operation.isReadOnly) {
+                    refreshLibrarySnapshot()
+                }
+                showToast("计划执行完成")
+            } catch (t: Throwable) {
+                runCatching { agentPlanRunRepository.getById(plan.id) }.getOrNull()?.let { refreshed ->
+                    _ui.value = _ui.value.copy(agentPlanRuns = _ui.value.agentPlanRuns + (plan.id to refreshed))
+                }
+                val errMsg = "执行计划失败：${describeAgentError(t)}"
+                _ui.value = _ui.value.copy(agentError = errMsg)
+                showToast(errMsg)
+            } finally {
+                _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds - plan.id)
+            }
+        }
+    }
+
+    fun cancelAgentPlan(plan: AgentPlan) {
+        if (plan.id in _ui.value.agentBusyPlanIds) return
+        _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds + plan.id)
+        scope.launch {
+            try {
+                val updated = agentPlanService.cancel(plan.id)
+                _ui.value = _ui.value.copy(
+                    agentPlanRuns = _ui.value.agentPlanRuns + (plan.id to updated),
+                    agentError = null
+                )
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(agentError = "取消计划失败：${describeAgentError(t)}")
+            } finally {
+                _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds - plan.id)
+            }
+        }
+    }
+
+    fun undoAgentPlan(run: AgentPlanRun) {
+        if (run.id in _ui.value.agentBusyPlanIds) return
+        _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds + run.id)
+        scope.launch {
+            try {
+                val updated = agentPlanService.undo(run.id)
+                _ui.value = _ui.value.copy(
+                    agentPlanRuns = _ui.value.agentPlanRuns + (run.id to updated),
+                    agentError = null
+                )
+                refreshLibrarySnapshot()
+                showToast("已撤销该操作")
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(agentError = "撤销失败：${describeAgentError(t)}")
+            } finally {
+                _ui.value = _ui.value.copy(agentBusyPlanIds = _ui.value.agentBusyPlanIds - run.id)
+            }
+        }
+    }
+
+    fun openAgentResultItem(item: AgentResultItem) {
+        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() }
+        if (mediaId != null) {
+            pushRoute(DesktopRoute.Detail(mediaId))
+        } else {
+            openAgentPlayback(item)
+        }
+    }
+
+    fun openAgentPlayback(item: AgentResultItem) {
+        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() } ?: return
+        scope.launch {
+            val media = _ui.value.library.mediaById(mediaId) ?: mediaRepository.findById(mediaId)
+            if (media == null) {
+                showToast("未在媒体库找到该影片：$mediaId")
+                return@launch
+            }
+            val episodeId = item.metadata["episodeId"]?.takeIf { it.isNotEmpty() }
+            val ep = if (episodeId != null && media.type == MediaType.TV) {
+                MediaDetailLibrary.deduplicatedEpisodes(episodeRepository.listByShowId(media.id))
+                    .firstOrNull { it.id == episodeId }
+            } else {
+                null
+            }
+            val startMs = item.metadata["startMs"]?.toLongOrNull()
+            playMedia(media, ep, startMs)
+        }
+    }
+
+    private fun describeAgentError(error: Throwable): String {
+        if (error is AgentPlanError) return error.message
+        return LlmHttpSupport.sanitizeErrorText(LlmHttpSupport.describe(error))
+    }
+
+    private fun buildAgentModelContext(messages: List<AgentConversationMessage>): List<AgentModelContextMessage> =
+        messages.filter {
+            it.status == AgentConversationMessageStatus.COMPLETED &&
+                (it.role == AgentConversationRole.USER || it.role == AgentConversationRole.ASSISTANT) &&
+                it.content.trim().isNotEmpty()
+        }.takeLast(12).map {
+            AgentModelContextMessage(
+                isModel = it.role == AgentConversationRole.ASSISTANT,
+                content = it.content
+            )
+        }
+
+    private fun mergeAgentResultItems(
+        existing: List<AgentResultItem>,
+        incoming: List<AgentResultItem>
+    ): List<AgentResultItem> {
+        if (incoming.isEmpty()) return existing
+        val seen = existing.mapTo(HashSet()) { it.dedupeKey }
+        val merged = existing.toMutableList()
+        for (item in incoming) {
+            if (seen.add(item.dedupeKey)) merged += item
+        }
+        return merged
     }
 
     // ───────────────────────── 播放控制 ─────────────────────────

@@ -188,7 +188,9 @@ class AgentSessionController internal constructor(
             appDatabase = appState.appDatabase,
             progressRepository = appState.progressRepository,
             intelligenceStore = appState.intelStore,
-            planService = makePlanService()
+            planService = makePlanService(),
+            episodeRepository = appState.episodeRepository,
+            configProvider = { appState.ui.value.config }
         )
         return AgentTurnLoop(
             toolbox = toolbox,
@@ -493,6 +495,16 @@ class AgentSessionController internal constructor(
                     )
                 }
                 liveResultItems = mergeResultItems(liveResultItems, event.resultItems)
+                if (event.success) {
+                    if (event.toolName == "play_media") {
+                        val item = event.resultItems.firstOrNull()
+                        if (item != null && item.metadata["autoPlay"] == "true") {
+                            openPlayback(item)
+                        }
+                    } else if (event.toolName == "toggle_favorite") {
+                        runCatching { appState.refreshState() }
+                    }
+                }
             }
 
             is AgentEvent.PlanProposal -> {
@@ -695,6 +707,16 @@ class AgentSessionController internal constructor(
         livePlan = null
         liveResultItems = emptyList()
         liveThinkingText = null
+    }
+
+    /** 根据结果卡片直接拉起播放器（支持指定分集与续播断点）。 */
+    fun openPlayback(item: AgentResultItem) {
+        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() } ?: return
+        appState.openPlayer(
+            mediaId = mediaId,
+            episodeId = item.metadata["episodeId"],
+            offsetMs = item.metadata["startMs"]?.toLongOrNull()
+        )
     }
 
     private fun clearError() {

@@ -7,9 +7,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,8 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -31,14 +38,19 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,13 +61,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openfilmly.core.agent.AgentPlanRun
+import com.openfilmly.core.agent.AgentPlanRunStatus
+import com.openfilmly.core.agent.isPlayable
+import com.openfilmly.core.agent.posterPath
+import com.openfilmly.core.agent.startMs
+import com.openfilmly.core.models.AgentConversationMessage
+import com.openfilmly.core.models.AgentConversationMessageStatus
 import com.openfilmly.core.models.AgentConversationRole
+import com.openfilmly.core.models.AgentResultItem
+import com.openfilmly.core.models.AgentToolTrace
 import com.openfilmly.core.models.LlmProviderConfig
 import com.openfilmly.core.models.LlmProviderPresets
 import com.openfilmly.core.models.ResourceSource
@@ -683,15 +711,39 @@ fun DesktopAiSettingsView(state: DesktopAppState, ui: DesktopUiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
     val c = LocalDesktopColors.current
     var input by remember { mutableStateOf("") }
     var pendingConsentText by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+
+    val llmSettings = ui.config.effectiveLlmSettings
+    val hasProvider = ui.proState.isUnlocked && llmSettings.isProviderConfigured(llmSettings.activeProviderId)
+    val providerChipText = if (hasProvider) state.activeProviderDisplayName() else "本地模式"
+    val activeTitle = ui.agentConversations.firstOrNull { it.id == ui.activeAgentConversationId }?.title ?: "Filmly Agent"
+
+    val hasLiveTurn = ui.agentBusy ||
+        ui.agentLiveText.isNotEmpty() ||
+        ui.agentLiveTraces.isNotEmpty() ||
+        ui.agentLiveItems.isNotEmpty() ||
+        ui.agentLivePlan != null
+
+    val scrollSignature = ui.agentMessages.size * 17 +
+        ui.agentLiveTraces.size * 3 +
+        ui.agentLiveText.length / 48 +
+        (if (ui.agentBusy) 1 else 0)
+
+    LaunchedEffect(scrollSignature) {
+        if (ui.agentMessages.isNotEmpty() || hasLiveTurn) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     fun submit(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || ui.agentBusy) return
         if (state.needsCloudAiConsent()) {
             pendingConsentText = trimmed
             return
@@ -700,49 +752,322 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
         state.sendAgentMessage(trimmed)
     }
 
+    val starterSuggestions = remember(ui.continueWatching) {
+        val firstCW = ui.continueWatching.firstOrNull()?.media?.title
+        listOf(
+            "体检我的影视库健康度",
+            if (!firstCW.isNullOrBlank()) "继续播放《$firstCW》" else "推荐几部高分未看的科幻片",
+            "查看已接入片源",
+            "/rename 检查命名规范"
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().padding(28.dp)) {
-            Text("Filmly Agent", color = c.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("斜杠指令（/audit /collections /memory）与智能对话工作台。", color = c.textMuted, fontSize = 12.5.sp)
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("/audit 体检媒体库", "/collections 生成智能片单", "/memory 观影记忆").forEach { cmd ->
-                    DesktopButton(cmd, style = DesktopButtonStyle.SECONDARY) {
-                        submit(cmd.substringBefore(" "))
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxSize()) {
+            // ── 左侧会话列表侧栏 ──
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .width(220.dp)
+                    .fillMaxHeight()
+                    .background(c.sidebarBg)
+                    .padding(14.dp)
             ) {
-                ui.agentMessages.forEach { msg ->
-                    val isUser = msg.role == AgentConversationRole.USER
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 620.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isUser) c.accentSoft else c.surface1)
-                                .border(0.7.dp, c.borderSubtle, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Text(msg.content, color = c.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
+                DesktopButton(
+                    text = "新对话",
+                    icon = Icons.Rounded.Add,
+                    style = DesktopButtonStyle.SECONDARY,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    state.newAgentConversation()
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("历史会话", color = c.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (ui.agentConversations.isEmpty()) {
+                        Text(
+                            text = "暂无历史会话",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                        )
+                    } else {
+                        ui.agentConversations.forEach { conv ->
+                            val selected = conv.id == ui.activeAgentConversationId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) c.sidebarActiveBg else Color.Transparent)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { state.selectAgentConversation(conv.id) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = conv.title.ifBlank { "新对话" },
+                                        color = if (selected) c.textPrimary else c.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (conv.lastMessagePreview.isNotBlank()) {
+                                        Text(
+                                            text = conv.lastMessagePreview,
+                                            color = c.textMuted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { state.deleteAgentConversation(conv.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "删除会话",
+                                        tint = c.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = "输入问题或 /audit、/collections…",
-                    modifier = Modifier.weight(1f)
-                )
-                DesktopButton(if (ui.agentBusy) "处理中" else "发送", icon = Icons.AutoMirrored.Rounded.Send, style = DesktopButtonStyle.PRIMARY, enabled = !ui.agentBusy) {
-                    submit(input)
+
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.divider))
+
+            // ── 右侧对话工作台主区 ──
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 24.dp, vertical = 20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeTitle,
+                            color = c.textPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "支持查片、直接续播、片源管理、收藏与可撤销整理计划",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(c.surface2, CircleShape)
+                            .border(0.7.dp, c.borderSubtle, CircleShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { state.pushRoute(DesktopRoute.AiSettings) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (hasProvider) c.success else c.textMuted)
+                        )
+                        Text(
+                            text = providerChipText,
+                            color = c.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                Spacer(Modifier.height(14.dp))
+
+                if (ui.agentMessages.isEmpty() && !hasLiveTurn) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Filmly Agent", color = c.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "直接对话找片、控制播放或体检整理你的影视库",
+                            color = c.textSecondary,
+                            fontSize = 13.5.sp
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.widthIn(max = 640.dp)
+                        ) {
+                            starterSuggestions.forEach { suggestion ->
+                                DesktopAgentChip(label = suggestion, enabled = !ui.agentBusy) {
+                                    submit(suggestion)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(scrollState),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        ui.agentMessages.forEachIndexed { idx, msg ->
+                            val isLast = idx == ui.agentMessages.lastIndex && !hasLiveTurn
+                            val run = msg.runId?.let { ui.agentPlanRuns[it] }
+                            if (msg.role == AgentConversationRole.USER) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = 560.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.accentSoft)
+                                            .border(0.7.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        SelectionContainer {
+                                            Text(msg.content, color = c.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
+                                        }
+                                    }
+                                }
+                            } else {
+                                DesktopAssistantTurnBlock(
+                                    state = state,
+                                    ui = ui,
+                                    content = msg.content,
+                                    traces = msg.toolTraces,
+                                    items = msg.items,
+                                    run = run,
+                                    isError = msg.role == AgentConversationRole.SYSTEM || msg.status == AgentConversationMessageStatus.ERROR,
+                                    isCancelled = msg.status == AgentConversationMessageStatus.CANCELLED,
+                                    followUps = if (isLast && msg.status != AgentConversationMessageStatus.ERROR && !ui.agentBusy) {
+                                        desktopFollowUpSuggestions(msg, run != null)
+                                    } else {
+                                        emptyList()
+                                    },
+                                    onSendPrompt = ::submit
+                                )
+                            }
+                        }
+
+                        if (hasLiveTurn) {
+                            val liveRun = ui.agentLivePlan?.id?.let { ui.agentPlanRuns[it] }
+                            DesktopAssistantTurnBlock(
+                                state = state,
+                                ui = ui,
+                                content = ui.agentLiveText,
+                                traces = ui.agentLiveTraces,
+                                items = ui.agentLiveItems,
+                                run = liveRun,
+                                isError = false,
+                                isCancelled = false,
+                                thinkingText = ui.agentLiveThinking ?: if (ui.agentBusy && ui.agentLiveText.isBlank()) "正在思考…" else null,
+                                followUps = emptyList(),
+                                onSendPrompt = ::submit
+                            )
+                        }
+                    }
+                }
+
+                if (!ui.agentError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.dangerSoft)
+                            .border(0.7.dp, c.danger.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = ui.agentError,
+                            color = c.danger,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        DesktopButton("AI 设置", style = DesktopButtonStyle.SECONDARY) {
+                            state.pushRoute(DesktopRoute.AiSettings)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DesktopTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = "输入问题、片名播放指令或 /audit、/collections…（Enter 发送）",
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    keyEvent.key == Key.Enter &&
+                                    !keyEvent.isShiftPressed &&
+                                    !ui.agentBusy
+                                ) {
+                                    submit(input)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                    )
+                    if (ui.agentBusy) {
+                        DesktopButton("停止", icon = Icons.Rounded.Stop, style = DesktopButtonStyle.DANGER) {
+                            state.stopAgentGeneration()
+                        }
+                    } else {
+                        DesktopButton(
+                            text = "发送",
+                            icon = Icons.AutoMirrored.Rounded.Send,
+                            style = DesktopButtonStyle.PRIMARY,
+                            enabled = input.isNotBlank()
+                        ) {
+                            submit(input)
+                        }
+                    }
                 }
             }
         }
@@ -763,4 +1088,358 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
             )
         }
     }
+}
+
+@Composable
+private fun DesktopAgentChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val c = LocalDesktopColors.current
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(c.surface1, CircleShape)
+            .border(0.7.dp, c.borderSubtle, CircleShape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) c.textPrimary else c.textMuted,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DesktopAssistantTurnBlock(
+    state: DesktopAppState,
+    ui: DesktopUiState,
+    content: String,
+    traces: List<AgentToolTrace>,
+    items: List<AgentResultItem>,
+    run: AgentPlanRun?,
+    isError: Boolean,
+    isCancelled: Boolean,
+    thinkingText: String? = null,
+    followUps: List<String>,
+    onSendPrompt: (String) -> Unit
+) {
+    val c = LocalDesktopColors.current
+    var tracesExpanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surface1, RoundedCornerShape(12.dp))
+            .border(0.7.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!thinkingText.isNullOrBlank()) {
+            Text(
+                text = thinkingText,
+                color = c.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (traces.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.surface2, RoundedCornerShape(8.dp))
+                    .border(0.6.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { tracesExpanded = !tracesExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "工具调用（${traces.size}）",
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (tracesExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (tracesExpanded) {
+                    Spacer(Modifier.height(6.dp))
+                    traces.forEach { tr ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr.toolName,
+                                color = if (tr.succeeded) c.accent else c.danger,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = tr.outputSummary,
+                                color = c.textSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${tr.durationMs}ms",
+                                color = c.textMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (content.isNotBlank()) {
+            SelectionContainer {
+                Text(
+                    text = content,
+                    color = if (isError) c.danger else c.textPrimary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp
+                )
+            }
+        }
+
+        if (isCancelled) {
+            Text("已停止生成", color = c.textMuted, fontSize = 11.5.sp)
+        }
+
+        if (items.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(items) { item ->
+                    val resolvedPoster = item.posterPath ?: item.mediaId?.let { ui.library.mediaById(it)?.posterPath }
+                    val canQuickPlay = item.mediaId != null || item.isPlayable
+                    Column(
+                        modifier = Modifier
+                            .width(108.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { state.openAgentResultItem(item) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 108.dp, height = 148.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        ) {
+                            DesktopArtworkBox(
+                                state = state,
+                                artworkPath = resolvedPoster,
+                                fallbackTitle = item.title,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (canQuickPlay) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.76f))
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { state.openAgentPlayback(item) }
+                                        .padding(if (item.startMs != null) PaddingValues(horizontal = 7.dp, vertical = 4.dp) else PaddingValues(6.dp))
+                                ) {
+                                    val ms = item.startMs
+                                    if (ms != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "播放 ${item.title}", tint = Color.White, modifier = Modifier.size(11.dp))
+                                            Text(formatDesktopTimestamp(ms), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+                                    } else {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "播放 ${item.title}", tint = Color.White, modifier = Modifier.size(13.dp))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            text = item.title,
+                            color = c.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (item.subtitle.isNotBlank()) {
+                            Text(
+                                text = item.subtitle,
+                                color = c.textMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (run != null) {
+            val isBusy = run.id in ui.agentBusyPlanIds
+            val statusLabel = when (run.status) {
+                AgentPlanRunStatus.PLANNED -> "待确认"
+                AgentPlanRunStatus.CONFIRMED -> "已确认"
+                AgentPlanRunStatus.RUNNING -> "执行中"
+                AgentPlanRunStatus.SUCCEEDED -> "已完成"
+                AgentPlanRunStatus.PARTIAL -> "部分完成"
+                AgentPlanRunStatus.FAILED -> "失败"
+                AgentPlanRunStatus.CANCELLED -> "已取消"
+                AgentPlanRunStatus.UNDONE -> "已撤销"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface2, RoundedCornerShape(10.dp))
+                    .border(0.7.dp, c.borderStrong, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = run.plan.title.ifBlank { run.operation.label },
+                        color = c.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusLabel,
+                        color = c.accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                if (run.plan.description.isNotBlank()) {
+                    Text(run.plan.description, color = c.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (run.preview.isNotEmpty()) {
+                    run.preview.take(4).forEach { row ->
+                        Text(
+                            text = "• ${row.title} — ${row.detail}",
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (run.preview.size > 4) {
+                        Text("… 共 ${run.preview.size} 项", color = c.textMuted, fontSize = 11.sp)
+                    }
+                }
+                run.resultSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                    Text(summary, color = c.success, fontSize = 12.sp)
+                }
+                run.error?.takeIf { it.isNotBlank() }?.let { err ->
+                    Text(err, color = c.danger, fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (run.status == AgentPlanRunStatus.PLANNED || run.status == AgentPlanRunStatus.CONFIRMED) {
+                        DesktopButton(
+                            text = if (isBusy) "执行中…" else "确认并执行",
+                            style = DesktopButtonStyle.PRIMARY,
+                            enabled = !isBusy
+                        ) {
+                            state.approveAgentPlan(run.plan)
+                        }
+                        DesktopButton(
+                            text = "取消",
+                            style = DesktopButtonStyle.SECONDARY,
+                            enabled = !isBusy
+                        ) {
+                            state.cancelAgentPlan(run.plan)
+                        }
+                    } else if ((run.status == AgentPlanRunStatus.SUCCEEDED || run.status == AgentPlanRunStatus.PARTIAL) && run.operation.canUndo) {
+                        DesktopButton(
+                            text = if (isBusy) "撤销中…" else "撤销操作",
+                            style = DesktopButtonStyle.DANGER,
+                            enabled = !isBusy
+                        ) {
+                            state.undoAgentPlan(run)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (followUps.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(followUps) { prompt ->
+                    DesktopAgentChip(label = prompt, enabled = !ui.agentBusy) {
+                        onSendPrompt(prompt)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun desktopFollowUpSuggestions(
+    message: AgentConversationMessage,
+    hasPlan: Boolean
+): List<String> {
+    if (hasPlan) {
+        return listOf("先只清理最高优先级几项", "说明这批修改的影响")
+    }
+    if (message.items.isNotEmpty()) {
+        val first = message.items.firstOrNull()
+        val firstTitle = first?.title.orEmpty()
+        return if (first != null && (first.isPlayable || first.mediaId != null) && firstTitle.isNotBlank()) {
+            listOf("直接播放《$firstTitle》", "从里面挑最值得看的一部", "按相同风格再找几部")
+        } else {
+            listOf("从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集")
+        }
+    }
+    return listOf("查看已接入片源", "查看我的观看记忆与口味")
+}
+
+private fun formatDesktopTimestamp(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

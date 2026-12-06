@@ -20,12 +20,36 @@ public struct AgentWorkbenchView: View {
     private static let maxContentWidth: CGFloat = 760
     private static let bottomAnchorId = "agent_thread_bottom"
 
-    private static let starterSuggestions = [
+    private static let baseStarterSuggestions = [
         "体检我的影视库健康度",
         "推荐几部高分未看的科幻片",
-        "查看我的观看记忆与口味",
+        "查看已接入片源",
         "/rename 检查命名规范",
     ]
+
+    /// 基于当前续播队列动态生成开场建议，保留首个健康度体检入口不变以兼容 UI 测试。
+    private var starterSuggestions: [String] {
+        var list = Self.baseStarterSuggestions
+        if let firstCW = appState.libraryContinueWatching.first {
+            list[1] = "继续播放《\(firstCW.media.title)》"
+        }
+        return list
+    }
+
+    /// 针对当前最后一条助手回复，推导下一步可点的上下文追问建议。
+    private func followUpSuggestions(for message: AgentConversationMessage, hasPlan: Bool) -> [String] {
+        if hasPlan {
+            return ["先只清理最高优先级几项", "说明这批修改的影响"]
+        }
+        if !message.items.isEmpty {
+            let firstTitle = message.items.first?.title ?? ""
+            if message.items.first?.isPlayable == true, !firstTitle.isEmpty {
+                return ["直接播放《\(firstTitle)》", "从里面挑最值得看的一部", "按相同风格再找几部"]
+            }
+            return ["从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集"]
+        }
+        return ["查看已接入片源", "查看我的观看记忆与口味"]
+    }
 
     /// 仅供没有经过壳层 `openAgent(prompt:)` 的入口使用（如 `IntelligenceHubView`）。
     private let initialPrompt: String?
@@ -337,6 +361,7 @@ public struct AgentWorkbenchView: View {
 
         return HStack(spacing: 0) {
             if !railVisible {
+                #if !os(macOS)
                 if appState.shellCanPop {
                     Button {
                         appState.shellGoBack()
@@ -352,6 +377,7 @@ public struct AgentWorkbenchView: View {
                     .accessibilityLabel("返回")
                     .accessibilityIdentifier("agent_back_button")
                 }
+                #endif
                 Button {
                     showHistorySheet = true
                 } label: {
@@ -575,7 +601,7 @@ public struct AgentWorkbenchView: View {
                         .frame(minHeight: 21)
                         .padding(.top, compact ? 4 : 8)
                     AgentWrapLayout(spacing: 8, alignment: .center) {
-                        ForEach(Array(Self.starterSuggestions.enumerated()), id: \.offset) { index, suggestion in
+                        ForEach(Array(starterSuggestions.enumerated()), id: \.offset) { index, suggestion in
                             AgentSuggestionChip(label: suggestion, enabled: !session.isRunning) {
                                 sendPrompt(suggestion)
                             }
@@ -634,6 +660,22 @@ public struct AgentWorkbenchView: View {
                     if let run {
                         planCard(run)
                             .padding(.top, 12)
+                    }
+                    if !session.isRunning, message.id == session.messages.last?.id {
+                        let followUps = followUpSuggestions(for: message, hasPlan: run != nil)
+                        if !followUps.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(followUps.enumerated()), id: \.offset) { idx, prompt in
+                                        AgentSuggestionChip(label: prompt, enabled: !session.isRunning) {
+                                            sendPrompt(prompt)
+                                        }
+                                        .accessibilityIdentifier("agent_followup_\(idx)")
+                                    }
+                                }
+                            }
+                            .padding(.top, 10)
+                        }
                     }
                 }
                 .frame(maxWidth: Self.maxContentWidth, alignment: .leading)
@@ -713,7 +755,10 @@ public struct AgentWorkbenchView: View {
             loadingKeys: resultActionLoading,
             errorMessages: resultActionErrors,
             onTapItem: { item, index in activateResultItem(messageId: messageId, item: item, index: index) },
-            onToggleExpand: { toggleExpanded(messageId) }
+            onToggleExpand: { toggleExpanded(messageId) },
+            onPlayItem: { item in
+                Task { await session.openPlayback(from: item) }
+            }
         )
     }
 

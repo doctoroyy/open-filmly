@@ -14,6 +14,7 @@ struct AgentPosterStrip: View {
     let onTapItem: (AgentResultItem, Int) -> Void
     let onToggleExpand: () -> Void
     var collapseLimit = 12
+    var onPlayItem: ((AgentResultItem) -> Void)? = nil
 
     var body: some View {
         if !items.isEmpty {
@@ -32,7 +33,8 @@ struct AgentPosterStrip: View {
                                 item: items[index],
                                 loading: loadingKeys.contains(key),
                                 error: errorMessages[key],
-                                onTap: { onTapItem(items[index], index) }
+                                onTap: { onTapItem(items[index], index) },
+                                onPlay: onPlayItem.map { handler in { handler(items[index]) } }
                             )
                         }
                     }
@@ -43,6 +45,8 @@ struct AgentPosterStrip: View {
                     Button(action: onToggleExpand) {
                         Text(expanded ? "收起结果列表（共 \(total) 项）" : "展开其余 \(hiddenCount) 项（共 \(total) 项）")
                             .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(t.accent)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
@@ -70,6 +74,7 @@ private struct AgentPosterCard: View {
     let loading: Bool
     let error: String?
     let onTap: () -> Void
+    var onPlay: (() -> Void)? = nil
 
     /// 结果条目自带海报优先；否则回退到媒体库当前记录的海报。
     private var posterPath: String? {
@@ -79,60 +84,110 @@ private struct AgentPosterCard: View {
     }
 
     var body: some View {
-        FilmlyTapScale(onTap: loading ? nil : onTap) {
-            VStack(alignment: .leading, spacing: 0) {
-                // 2:3 紧凑海报区
-                ZStack {
-                    AgentPosterArtwork(posterPath: posterPath, title: item.title)
-                    if loading {
-                        Color.black.opacity(0.35)
-                        FilmlySpinner(size: 18, lineWidth: 2, color: .white)
+        ZStack(alignment: .topLeading) {
+            FilmlyTapScale(onTap: loading ? nil : onTap) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // 2:3 紧凑海报区
+                    ZStack {
+                        AgentPosterArtwork(posterPath: posterPath, title: item.title)
+                        if loading {
+                            Color.black.opacity(0.35)
+                            FilmlySpinner(size: 18, lineWidth: 2, color: .white)
+                        }
+                    }
+                    .frame(width: 104, height: 136)
+                    .overlay(alignment: .bottomTrailing) {
+                        if onPlay == nil, item.isPlayable, let startMs = item.startMs {
+                            Text("播放 \(Self.formatTime(startMs))")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.72)))
+                                .padding(6)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if item.evidenceLevel != .info {
+                            AgentEvidenceTag(evidence: item.evidenceLevel)
+                                .padding(6)
+                                .accessibilityIdentifier("agent_result_evidence_\(messageId)_\(index)")
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Text(item.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(t.textPrimary)
+                        .lineLimit(1)
+                        .padding(.top, 6)
+
+                    Group {
+                        if let error {
+                            Text(error)
+                                .foregroundStyle(t.danger)
+                                .accessibilityIdentifier("agent_result_error_\(messageId)_\(index)")
+                        } else {
+                            Text(item.subtitle.isEmpty ? (item.isPlayable ? "点击续播" : "查看") : item.subtitle)
+                                .foregroundStyle(t.textMuted)
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                    .lineLimit(1)
+                    .padding(.top, 2)
+                }
+                .frame(width: 104, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+
+            if !loading, item.isPlayable, let onPlay {
+                // 独立置于卡片上层角落，避免嵌套按钮吞掉卡片点击或触发双重响应
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button(action: onPlay) {
+                            if let startMs = item.startMs {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text(Self.formatTime(startMs))
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(Color.black.opacity(0.76))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
+                                )
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(Circle().fill(Color.black.opacity(0.74)))
+                                    .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 0.7))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("播放 \(item.title)")
+                        .accessibilityIdentifier("agent_result_play_\(messageId)_\(index)")
                     }
                 }
                 .frame(width: 104, height: 136)
-                .overlay(alignment: .bottomTrailing) {
-                    if item.isPlayable, let startMs = item.startMs {
-                        Text("播放 \(Self.formatTime(startMs))")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.72)))
-                            .padding(6)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if item.evidenceLevel != .info {
-                        AgentEvidenceTag(evidence: item.evidenceLevel)
-                            .padding(6)
-                            .accessibilityIdentifier("agent_result_evidence_\(messageId)_\(index)")
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                Text(item.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(t.textPrimary)
-                    .lineLimit(1)
-                    .padding(.top, 6)
-
-                Group {
-                    if let error {
-                        Text(error)
-                            .foregroundStyle(t.danger)
-                            .accessibilityIdentifier("agent_result_error_\(messageId)_\(index)")
-                    } else {
-                        Text(item.subtitle.isEmpty ? (item.isPlayable ? "点击续播" : "查看") : item.subtitle)
-                            .foregroundStyle(t.textMuted)
-                    }
-                }
-                .font(.system(size: 10.5))
-                .lineLimit(1)
-                .padding(.top, 2)
+                .padding(6)
             }
-            .frame(width: 104, alignment: .leading)
-            .contentShape(Rectangle())
         }
+        .frame(width: 104, alignment: .leading)
         .accessibilityIdentifier("agent_result_\(messageId)_\(index)")
     }
 

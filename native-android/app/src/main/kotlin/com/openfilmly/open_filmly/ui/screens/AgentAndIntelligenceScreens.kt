@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -130,12 +131,39 @@ private const val AGENT_RAIL_WIDTH_DP = 244
 private const val AGENT_DETAIL_DRAWER_WIDTH_DP = 310
 private const val AGENT_MAX_CONTENT_WIDTH_DP = 760
 
-private val AGENT_STARTER_SUGGESTIONS = listOf(
-    "体检我的影视库健康度",
-    "推荐几部高分未看的科幻片",
-    "查看我的观看记忆与口味",
-    "/rename 检查命名规范"
-)
+private fun buildAgentStarterSuggestions(ui: AppUiSnapshot): List<String> {
+    val firstResume = ui.continueWatching.firstOrNull()?.media?.title
+    val second = if (!firstResume.isNullOrBlank()) {
+        "继续播放《$firstResume》"
+    } else {
+        "推荐几部高分未看的科幻片"
+    }
+    return listOf(
+        "体检我的影视库健康度",
+        second,
+        "查看已接入片源",
+        "/rename 检查命名规范"
+    )
+}
+
+private fun buildAgentFollowUpSuggestions(
+    message: AgentConversationMessage,
+    hasPlan: Boolean
+): List<String> {
+    if (hasPlan) {
+        return listOf("先只清理最高优先级几项", "说明这批修改的影响")
+    }
+    if (message.items.isNotEmpty()) {
+        val first = message.items.firstOrNull()
+        val firstTitle = first?.title.orEmpty()
+        return if (first != null && first.isPlayable && firstTitle.isNotBlank()) {
+            listOf("直接播放《$firstTitle》", "从里面挑最值得看的一部", "按相同风格再找几部")
+        } else {
+            listOf("从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集")
+        }
+    }
+    return listOf("查看已接入片源", "查看我的观看记忆与口味")
+}
 
 /**
  * Filmly Agent 统一对话工作台（逐个 widget 移植自 Flutter `MediaAgentPage` / Swift `AgentWorkbenchView`）。
@@ -352,6 +380,7 @@ fun AgentChatScreen(
                     onSendSuggestion = ::sendPrompt,
                     onStopGeneration = { session.stopGeneration() },
                     onTapResultItem = ::activateResultItem,
+                    onPlayResultItem = { item -> scope.launch { session.openPlayback(item) } },
                     onToggleExpandResult = { msgId ->
                         expandedResultLists = if (msgId in expandedResultLists) {
                             expandedResultLists - msgId
@@ -960,6 +989,7 @@ private fun AgentConversationCanvas(
     onSendSuggestion: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onTapResultItem: (String, AgentResultItem, Int) -> Unit,
+    onPlayResultItem: (AgentResultItem) -> Unit,
     onToggleExpandResult: (String) -> Unit,
     onApprovePlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onCancelPlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
@@ -973,9 +1003,11 @@ private fun AgentConversationCanvas(
     val focusManager = LocalFocusManager.current
 
     if (session.messages.isEmpty() && !session.hasLiveTurn) {
+        val starterSuggestions = remember(ui.continueWatching) { buildAgentStarterSuggestions(ui) }
         AgentEmptyState(
             compact = compactHeight,
             isRunning = session.isRunning,
+            suggestions = starterSuggestions,
             onTapSuggestion = onSendSuggestion,
             modifier = modifier
         )
@@ -1038,6 +1070,8 @@ private fun AgentConversationCanvas(
                 loadingKeys = resultActionLoading,
                 errorMessages = resultActionErrors,
                 onTapResultItem = { item, itemIdx -> onTapResultItem(msg.id, item, itemIdx) },
+                onPlayResultItem = onPlayResultItem,
+                onSendSuggestion = onSendSuggestion,
                 onToggleExpandResult = { onToggleExpandResult(msg.id) },
                 onApprovePlan = onApprovePlan,
                 onCancelPlan = onCancelPlan,
@@ -1056,6 +1090,7 @@ private fun AgentConversationCanvas(
                     errorMessages = resultActionErrors,
                     onStopGeneration = onStopGeneration,
                     onTapResultItem = { item, itemIdx -> onTapResultItem("live", item, itemIdx) },
+                    onPlayResultItem = onPlayResultItem,
                     onToggleExpandResult = { onToggleExpandResult("live") },
                     onApprovePlan = onApprovePlan,
                     onCancelPlan = onCancelPlan,
@@ -1072,6 +1107,7 @@ private fun AgentConversationCanvas(
 private fun AgentEmptyState(
     compact: Boolean,
     isRunning: Boolean,
+    suggestions: List<String>,
     onTapSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1120,7 +1156,7 @@ private fun AgentEmptyState(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AGENT_STARTER_SUGGESTIONS.forEachIndexed { index, suggestion ->
+                    suggestions.forEachIndexed { index, suggestion ->
                         AgentSuggestionChip(
                             label = suggestion,
                             enabled = !isRunning,
@@ -1156,7 +1192,9 @@ private fun AgentSuggestionChip(
             text = label,
             color = c.textPrimary,
             style = filmlyTextStyle(13, FontWeight.SemiBold, letterSpacing = -0.1),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1172,6 +1210,8 @@ private fun AgentPersistedMessageView(
     loadingKeys: Set<String>,
     errorMessages: Map<String, String>,
     onTapResultItem: (AgentResultItem, Int) -> Unit,
+    onPlayResultItem: (AgentResultItem) -> Unit,
+    onSendSuggestion: (String) -> Unit,
     onToggleExpandResult: () -> Unit,
     onApprovePlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onCancelPlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
@@ -1240,7 +1280,8 @@ private fun AgentPersistedMessageView(
                     tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
                     mediaLookup = { id -> state.librarySnapshot.mediaById(id) ?: ui.allMedia.firstOrNull { it.id == id } },
                     onTapItem = onTapResultItem,
-                    onToggleExpand = onToggleExpandResult
+                    onToggleExpand = onToggleExpandResult,
+                    onPlayItem = onPlayResultItem
                 )
             }
             if (run != null) {
@@ -1255,6 +1296,32 @@ private fun AgentPersistedMessageView(
                     onOpenDetail = { onOpenPlanDetail(run) }
                 )
             }
+            if (
+                isLastMessage &&
+                !session.isRunning &&
+                message.role == AgentConversationRole.ASSISTANT &&
+                message.status != AgentConversationMessageStatus.ERROR
+            ) {
+                val followUps = remember(message.id, message.items, run != null) {
+                    buildAgentFollowUpSuggestions(message, hasPlan = run != null)
+                }
+                if (followUps.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(followUps) { idx, prompt ->
+                            AgentSuggestionChip(
+                                label = prompt,
+                                enabled = !session.isRunning,
+                                tag = "agent_followup_$idx",
+                                onTap = { onSendSuggestion(prompt) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1268,6 +1335,7 @@ private fun AgentLiveTurnView(
     errorMessages: Map<String, String>,
     onStopGeneration: () -> Unit,
     onTapResultItem: (AgentResultItem, Int) -> Unit,
+    onPlayResultItem: (AgentResultItem) -> Unit,
     onToggleExpandResult: () -> Unit,
     onApprovePlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onCancelPlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
@@ -1331,7 +1399,8 @@ private fun AgentLiveTurnView(
                     tmdbImageBaseUrl = ui.config.tmdbImageBaseUrl,
                     mediaLookup = { id -> state.librarySnapshot.mediaById(id) ?: ui.allMedia.firstOrNull { it.id == id } },
                     onTapItem = onTapResultItem,
-                    onToggleExpand = onToggleExpandResult
+                    onToggleExpand = onToggleExpandResult,
+                    onPlayItem = onPlayResultItem
                 )
             }
             if (liveRun != null) {

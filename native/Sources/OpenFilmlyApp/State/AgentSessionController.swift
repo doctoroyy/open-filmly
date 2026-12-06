@@ -148,17 +148,20 @@ final class AgentSessionController {
 
     private func makeLoop(_ env: Environment) -> AgentLoop {
         let client = activeLlmClient
+        let capturedConfig = appState.config
         let toolbox = AgentToolbox(
             appDatabase: env.appDatabase,
             progressRepository: env.progressRepository,
             intelligenceStore: env.intelligenceStore,
-            planService: makePlanService(env)
+            planService: makePlanService(env),
+            episodeRepository: appState.episodeRepo,
+            configProvider: { capturedConfig }
         )
         return AgentLoop(
             toolbox: toolbox,
             llmClient: client,
             modeLabel: modeLabel,
-            apiKeyForSanitize: appState.config.effectiveLlmSettings.activeCredential?.apiKey ?? "",
+            apiKeyForSanitize: capturedConfig.effectiveLlmSettings.activeCredential?.apiKey ?? "",
             isEntitled: appState.entitlementStore.isEntitled
         )
     }
@@ -439,6 +442,13 @@ final class AgentSessionController {
                 )
             }
             liveResultItems = Self.mergeResultItems(liveResultItems, resultItems)
+            if success {
+                if toolName == "play_media", let item = resultItems.first, item.metadata["autoPlay"] == "true" {
+                    await openPlayback(from: item, env: env)
+                } else if toolName == "toggle_favorite" {
+                    try? await appState.reloadAllData()
+                }
+            }
 
         case .planProposal(let plan):
             try? await env.runs.assignConversation(plan.id, conversationId: conversationId)
@@ -609,6 +619,31 @@ final class AgentSessionController {
             errorMessage = "排除条目失败：\(Self.describe(error))"
             errorKind = nil
         }
+    }
+
+    // MARK: 直接播放执行
+
+    /// 根据 `AgentResultItem` 直接拉起播放器（支持指定分集或续播断点）。
+    func openPlayback(from item: AgentResultItem) async {
+        guard let env = environment() else { return }
+        await openPlayback(from: item, env: env)
+    }
+
+    private func openPlayback(from item: AgentResultItem, env: Environment) async {
+        guard let mediaId = item.mediaId, !mediaId.isEmpty else { return }
+        let repo = MediaRepository(appDatabase: env.appDatabase)
+        var resolvedMedia = appState.allMedia.first(where: { $0.id == mediaId })
+        if resolvedMedia == nil {
+            resolvedMedia = try? await repo.findById(mediaId)
+        }
+        guard let media = resolvedMedia else { return }
+        var targetEpisode: Episode?
+        if let episodeId = item.metadata["episodeId"], !episodeId.isEmpty,
+           let episodeRepo = appState.episodeRepo {
+            let episodes = (try? await episodeRepo.fetchEpisodes(showId: media.id)) ?? []
+            targetEpisode = episodes.first(where: { $0.id == episodeId })
+        }
+        appState.openPlayer(media: media, episode: targetEpisode, offsetMs: item.startMs)
     }
 
     // MARK: 辅助

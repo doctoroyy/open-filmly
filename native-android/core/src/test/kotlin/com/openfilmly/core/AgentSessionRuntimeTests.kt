@@ -15,6 +15,8 @@ import com.openfilmly.core.agent.AgentSlashCommandType
 import com.openfilmly.core.agent.AgentSlashCommands
 import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
+import com.openfilmly.core.agent.agentBool
+import com.openfilmly.core.agent.agentInt
 import com.openfilmly.core.agent.agentResultItem
 import com.openfilmly.core.agent.agentString
 import com.openfilmly.core.agent.evidenceLevel
@@ -24,6 +26,7 @@ import com.openfilmly.core.agent.startMs
 import com.openfilmly.core.database.AgentConversationStore
 import com.openfilmly.core.database.AgentPlanRunRepository
 import com.openfilmly.core.database.AppDatabase
+import com.openfilmly.core.database.EpisodeRepository
 import com.openfilmly.core.database.IntelligenceDatabase
 import com.openfilmly.core.database.IntelligenceStore
 import com.openfilmly.core.database.JdbcSqlDriver
@@ -34,8 +37,12 @@ import com.openfilmly.core.models.AgentConversationMessageStatus
 import com.openfilmly.core.models.AgentConversationRole
 import com.openfilmly.core.models.AgentResultItem
 import com.openfilmly.core.models.AgentToolTrace
+import com.openfilmly.core.models.AppConfig
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
+import com.openfilmly.core.models.PlaybackProgress
+import com.openfilmly.core.models.ResourceSource
+import com.openfilmly.core.models.ResourceSourceType
 import com.openfilmly.core.network.HttpRequest
 import com.openfilmly.core.network.HttpResponse
 import com.openfilmly.core.network.HttpTransport
@@ -465,5 +472,99 @@ class AgentSessionRuntimeTests {
         } finally {
             fixture.close()
         }
+    }
+
+    @Test
+    fun playMediaAndToggleFavoriteTools() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.progressRepo.upsert(
+                PlaybackProgress(mediaId = "m-dune", positionMs = 420_000, durationMs = 9_000_000)
+            )
+
+            val playOut = fixture.toolbox.invoke("play_media", AgentJson.obj("query" to "沙丘2"))
+            assertTrue(playOut.success)
+            assertEquals("m-dune", playOut.resultItems.firstOrNull()?.mediaId)
+            assertEquals(420_000, playOut.resultItems.firstOrNull()?.startMs)
+            assertEquals("true", playOut.resultItems.firstOrNull()?.metadata?.get("autoPlay"))
+            assertTrue(playOut.resultItems.firstOrNull()?.isPlayable == true)
+
+            val favOn = fixture.toolbox.invoke("toggle_favorite", AgentJson.obj("query" to "沙丘2"))
+            assertTrue(favOn.success)
+            assertEquals(true, favOn.output["isFavorite"].agentBool)
+            assertEquals(true, fixture.mediaRepo.findById("m-dune")?.isFavorite)
+
+            val favOff = fixture.toolbox.invoke(
+                "toggle_favorite",
+                AgentJson.obj("mediaId" to "m-dune", "favorite" to false)
+            )
+            assertTrue(favOff.success)
+            assertEquals(false, favOff.output["isFavorite"].agentBool)
+            assertEquals(false, fixture.mediaRepo.findById("m-dune")?.isFavorite)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun listSourcesNeverLeaksSecretsAndFiltersSearchLibrary() = runTest {
+        val fixture = makeFixture()
+        try {
+            val cfg = AppConfig(
+                smbHost = "192.168.1.10",
+                smbPassword = "super-secret-smb-pass",
+                openlistUrl = "https://alist.example.com",
+                openlistPassword = "secret-openlist-token",
+                resourceSources = listOf(
+                    ResourceSource(
+                        name = "家里 NAS",
+                        type = ResourceSourceType.WEBDAV,
+                        endpoint = "https://user:rawpass123@dav.example.com/media",
+                        username = "alice",
+                        password = "rawpass123"
+                    )
+                )
+            )
+            val toolboxWithConfig = AgentToolbox(
+                appDatabase = fixture.appDb,
+                progressRepository = fixture.progressRepo,
+                intelligenceStore = fixture.intel,
+                planService = fixture.planService,
+                episodeRepository = EpisodeRepository(fixture.appDb),
+                configProvider = { cfg }
+            )
+
+            val sourcesOut = toolboxWithConfig.invoke("list_sources", AgentJson.emptyObject)
+            assertTrue(sourcesOut.success)
+            assertTrue((sourcesOut.output["count"].agentInt ?: 0) >= 3)
+            val encoded = AgentJson.encode(sourcesOut.output)
+            assertFalse(encoded.contains("super-secret-smb-pass"))
+            assertFalse(encoded.contains("secret-openlist-token"))
+            assertFalse(encoded.contains("rawpass123"))
+
+            fixture.mediaRepo.setFavorite("m-dune", true)
+            val favMovies = toolboxWithConfig.invoke(
+                "search_library",
+                AgentJson.obj("favoritesOnly" to true, "mediaType" to "movie")
+            )
+            assertTrue(favMovies.success)
+            assertEquals(listOf("m-dune"), favMovies.resultItems.map { it.mediaId })
+
+            val favTv = toolboxWithConfig.invoke(
+                "search_library",
+                AgentJson.obj("favoritesOnly" to true, "mediaType" to "tv")
+            )
+            assertTrue(favTv.success)
+            assertTrue(favTv.resultItems.isEmpty())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun upgradedLocalIntentRouting() {
+        assertEquals("list_sources", AgentTurnLoop.routeLocalIntent("查看已接入片源")?.toolName)
+        assertEquals("toggle_favorite", AgentTurnLoop.routeLocalIntent("收藏《沙丘2》")?.toolName)
+        assertEquals("play_media", AgentTurnLoop.routeLocalIntent("播放沙丘2")?.toolName)
     }
 }

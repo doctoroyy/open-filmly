@@ -734,11 +734,41 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
         if lower.hasPrefix("/audit") || text.contains("体检") || text.contains("统计") || text.contains("多少部") || text.contains("健康") {
             return makeCall("library_overview", ["scope": "all"])
         }
-        if lower.hasPrefix("/history") || text.contains("最近看") || text.contains("观看历史") || text.contains("看过什么") || text.contains("继续播放") {
+        if text.contains("数据源") || text.contains("片源") || text.contains("文件源") || text.contains("网盘") || text.contains("openlist") {
+            return makeCall("list_sources", [:])
+        }
+        if (text.contains("取消收藏") || text.contains("移出收藏") || text.contains("收藏"))
+            && !text.contains("我的收藏") && !text.contains("有哪些收藏") {
+            let wantFav = !(text.contains("取消收藏") || text.contains("移出收藏"))
+            let cleanTitle = Self.cleanExtractedQuery(
+                text,
+                prefixes: ["帮我", "请", "把", "将", "取消收藏", "移出收藏", "加入收藏", "收藏", "一下", "吧"]
+            )
+            var args: [String: Any] = ["favorite": wantFav]
+            if !cleanTitle.isEmpty { args["query"] = cleanTitle }
+            return makeCall("toggle_favorite", args)
+        }
+        if lower.hasPrefix("播放") || lower.hasPrefix("帮我播") || lower.hasPrefix("打开") || lower.hasPrefix("接着看") || lower.hasPrefix("继续看") || lower.hasPrefix("继续播放") {
+            let cleanTitle = Self.cleanExtractedQuery(
+                text,
+                prefixes: ["帮我", "请", "继续播放", "从头播放", "接着看", "继续看", "播放", "打开", "一下", "吧"]
+            )
+            var args: [String: Any] = [:]
+            if !cleanTitle.isEmpty { args["query"] = cleanTitle }
+            if text.contains("从头") { args["fromStart"] = true }
+            return makeCall("play_media", args)
+        }
+        if lower.hasPrefix("/history") || text.contains("最近看") || text.contains("观看历史") || text.contains("看过什么") {
             return makeCall("get_watch_memory", [:])
         }
-        if text.contains("创建合集") || text.contains("建一个合集") || text.contains("建个合集") || text.contains("新建片单") || lower.hasPrefix("/collect") {
-            return makeCall("propose_smart_collection", ["collectionName": text, "query": text])
+        if text.contains("创建合集") || text.contains("建一个合集") || text.contains("建个合集") || text.contains("新建片单") || lower.hasPrefix("/collect") ||
+            ((text.contains("创建") || text.contains("建一个") || text.contains("建个") || text.contains("新建") || text.contains("生成")) && (text.contains("合集") || text.contains("片单"))) {
+            let clean = Self.cleanExtractedQuery(
+                text,
+                prefixes: ["帮我", "请", "创建合集", "建一个合集", "建个合集", "新建片单", "新建合集", "生成合集", "创建", "建一个", "建个", "新建", "生成", "/collect", "合集", "片单", "把", "按", "一下"]
+            )
+            let name = clean.isEmpty ? "精选智能合集" : (clean.contains("合集") || clean.contains("片单") ? clean : "\(clean)合集")
+            return makeCall("propose_smart_collection", ["collectionName": name, "query": clean.isEmpty ? text : clean])
         }
         if text.contains("合集") || text.contains("片单") {
             return makeCall("list_collections", [:])
@@ -758,7 +788,7 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
             return makeCall("recommend_media", ["preference": text, "limit": 5])
         }
         // 3. 按关键词/类型/评分/未看检索片库
-        let searchKeywords = ["找", "搜", "查", "有没有", "未看", "高分", "科幻", "悬疑", "动作", "喜剧", "动画", "纪录片", "电影", "剧集", "美剧", "日剧", "韩剧", "国产"]
+        let searchKeywords = ["找", "搜", "查", "有没有", "未看", "高分", "科幻", "悬疑", "动作", "喜剧", "动画", "纪录片", "电影", "剧集", "美剧", "日剧", "韩剧", "国产", "收藏"]
         if lower.hasPrefix("/find") || searchKeywords.contains(where: { text.contains($0) }) {
             var args: [String: Any] = ["limit": 8]
             let knownGenres = ["科幻", "悬疑", "动作", "喜剧", "动画", "纪录片", "剧情", "爱情", "惊悚", "犯罪", "奇幻", "冒险", "战争", "恐怖"]
@@ -768,16 +798,36 @@ public final class EmbeddedLlamaLlmClient: LlmClient, Sendable {
             if text.contains("未看") || text.contains("没看") {
                 args["unwatchedOnly"] = true
             }
+            if text.contains("收藏") {
+                args["favoritesOnly"] = true
+            }
+            if text.contains("电影") && !text.contains("剧") {
+                args["mediaType"] = "movie"
+            } else if text.contains("剧集") || text.contains("电视剧") || text.contains("美剧") || text.contains("日剧") || text.contains("韩剧") {
+                args["mediaType"] = "tv"
+            }
             if text.contains("高分") {
                 args["minRating"] = 7.5
                 args["sortBy"] = "rating"
             }
-            if args["genre"] == nil {
-                args["query"] = text
+            if args["genre"] == nil && args["favoritesOnly"] == nil {
+                let clean = Self.cleanExtractedQuery(text, prefixes: ["/find", "帮我", "找一下", "找", "搜一下", "搜索", "查一下", "有没有", "电影", "剧集", "一下"])
+                args["query"] = clean.isEmpty ? text : clean
             }
             return makeCall("search_library", args)
         }
         return nil
+    }
+
+    private static func cleanExtractedQuery(_ text: String, prefixes: [String]) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for token in prefixes {
+            result = result.replacingOccurrences(of: token, with: "", options: [.caseInsensitive])
+        }
+        for quote in ["「", "」", "《", "》", "\"", "“", "”"] {
+            result = result.replacingOccurrences(of: quote, with: "")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 将多轮对话格式化为精简 Qwen3.5 ChatML（不注入易被 0.8B 复读的 `<tools>` XML，直接把真实工具结果喂给模型整理回答）。

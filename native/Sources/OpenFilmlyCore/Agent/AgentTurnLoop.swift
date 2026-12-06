@@ -206,7 +206,11 @@ public final class AgentLoop: Sendable {
     ) async {
         emit(.thinking("正在思考并规划工具调用…"))
 
-        var messages: [LlmMessage] = [LlmMessage(role: .system, text: Self.systemInstruction)]
+        let liveContext = await toolbox.buildLiveLibraryContext()
+        let systemPrompt = liveContext.isEmpty
+            ? Self.systemInstruction
+            : "\(Self.systemInstruction)\n\n\(liveContext)"
+        var messages: [LlmMessage] = [LlmMessage(role: .system, text: systemPrompt)]
         for message in history {
             let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if content.isEmpty { continue }
@@ -540,6 +544,49 @@ public final class AgentLoop: Sendable {
             return LocalToolRoute(toolName: "propose_library_maintenance", arguments: ["action": .string("reindex")])
         }
 
+        // 只读/动作：查看已接入数据源 / 网盘 / NAS / OpenList / Emby
+        if has(#"(?:查看|列出|有哪些|我的|检查).*(?:片源|数据源|文件源|来源|网盘|nas|webdav|openlist|emby|alist|挂载)"#, lower)
+            || has(#"^(?:片源|数据源|文件源|来源列表)$"#, lower) {
+            return LocalToolRoute(toolName: "list_sources", arguments: [:])
+        }
+
+        // 动作：切换收藏 / 加入收藏 / 取消收藏
+        if has("取消收藏|移出收藏|收藏|unfavorite|favorite", lower), !has("查看收藏|收藏列表|我的收藏|有多少收藏", lower) {
+            let wantFavorite = !has("取消收藏|移出收藏|unfavorite", lower)
+            let quoted = AgentRegex.groups(quotedName, prompt)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = strip(prompt, #"帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|一下|吧|的|unfavorite|favorite"#, caseInsensitive: true)
+            let targetQuery = (quoted?.isEmpty == false ? quoted : nil) ?? stripped
+            var args: [String: AnyCodableValue] = ["favorite": .bool(wantFavorite)]
+            if !targetQuery.isEmpty { args["query"] = .string(targetQuery) }
+            return LocalToolRoute(toolName: "toggle_favorite", arguments: args)
+        }
+
+        // 动作：直接播放 / 继续播放指定影片或剧集第 N 季第 M 集
+        if has(#"^(?:播放|帮我播|帮我放|打开|我想看|想看|看|接着看|继续看|继续播放|play)"#, lower)
+            || has(#"播放《?.+》?第?\s*\d+\s*[季集]"#, lower) {
+            if has(#"卡顿|发灰|无声|没声音|编码|兼容|播放问题"#, lower) {
+                // 让后续播放诊断规则接管
+            } else {
+                var working = prompt
+                let seasonGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*季"#), prompt)?[1]
+                let episodeGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*[集话期]"#), prompt)?[1]
+                working = strip(working, #"第\s*\d+\s*季|第\s*\d+\s*[集话期]"#, caseInsensitive: false)
+                let fromStart = has("从头播放|重新播放|from start", lower)
+                let quoted = AgentRegex.groups(quotedName, working)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleaned = strip(
+                    quoted ?? working,
+                    #"帮我|请|现在|立刻|马上|继续播放|从头播放|重新播放|接着看|继续看|播放|打开|我想看|想看|一下|吧|play"#,
+                    caseInsensitive: true
+                )
+                var args: [String: AnyCodableValue] = [:]
+                if !cleaned.isEmpty { args["query"] = .string(cleaned) }
+                if let s = seasonGroup.flatMap(Int.init) { args["seasonNumber"] = .int(s) }
+                if let e = episodeGroup.flatMap(Int.init) { args["episodeNumber"] = .int(e) }
+                if fromStart { args["fromStart"] = .bool(true) }
+                return LocalToolRoute(toolName: "play_media", arguments: args)
+            }
+        }
+
         // 只读：查看智能合集
         if has("合集|collection", lower) {
             return LocalToolRoute(toolName: "list_collections", arguments: [:])
@@ -674,12 +721,34 @@ public final class AgentLoop: Sendable {
             let title = out["title"]?.stringValue ?? "影片"
             let year = out["year"]?.stringValue ?? ""
             let rating = out["rating"]?.stringValue ?? ""
-            let header = "《\(title)》" + (year.isEmpty ? "" : " (\(year))") + (rating.isEmpty ? "" : " · ★ \(rating)")
+            let epCount = int("episodeCount")
+            let seasonCount = int("seasonCount")
+            let epLabel = epCount > 0 ? " · 共\(max(1, seasonCount))季\(epCount)集" : ""
+            let header = "《\(title)》" + (year.isEmpty ? "" : " (\(year))") + (rating.isEmpty ? "" : " · ★ \(rating)") + epLabel
             if let diagnosis = out["playbackDiagnosis"]?.objectValue {
                 return "\(header)\n已完成 \(diagnosis["targetLabel"]?.stringValue ?? "") 播放兼容性诊断，"
                     + "需关注提示 \(diagnosis["attentionCount"]?.intValue ?? 0) 条。"
             }
             return "\(header)\n\((out["overview"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines))"
+
+        case "play_media":
+            return result.summary
+
+        case "toggle_favorite":
+            return result.summary
+
+        case "list_sources":
+            let count = int("count")
+            if count == 0 { return "当前尚未配置任何文件或媒体数据源。可前往「资源 → 添加文件源」接入 SMB、WebDAV、OpenList 或 Emby。" }
+            let lines = (out["sources"]?.objectListValue ?? []).prefix(8).map { src in
+                let name = src["name"]?.stringValue ?? ""
+                let label = src["typeLabel"]?.stringValue ?? ""
+                let endpoint = src["endpoint"]?.stringValue ?? ""
+                let imported = src["importedCount"]?.intValue ?? 0
+                let impSuffix = imported > 0 ? "（\(imported) 个导入源）" : ""
+                return "· **\(name)** [\(label)]" + (endpoint.isEmpty ? "" : " · `\(endpoint)`") + impSuffix
+            }.joined(separator: "\n")
+            return "当前已接入 \(count) 个数据源：\n\(lines)"
 
         case "propose_smart_collection", "propose_fix_metadata", "propose_library_maintenance":
             guard let plan = result.plan else { return result.summary }
@@ -710,7 +779,8 @@ public final class AgentLoop: Sendable {
     你拥有一组精简正交的本地媒体库工具，请遵循以下原则：
     1. 回答简洁、克制、专业，使用简体中文。
     2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。
-    3. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。
-    4. 涉及写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。
+    3. 当用户明确要求播放某部影片/剧集、切换收藏状态或查看数据源时，优先调用 `play_media`、`toggle_favorite` 或 `list_sources` 直接响应。
+    4. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。
+    5. 涉及批量写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。
     """
 }

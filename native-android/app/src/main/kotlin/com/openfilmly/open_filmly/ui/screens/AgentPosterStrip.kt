@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,8 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -60,7 +65,8 @@ fun AgentPosterStrip(
     onTapItem: (AgentResultItem, Int) -> Unit,
     onToggleExpand: () -> Unit,
     modifier: Modifier = Modifier,
-    collapseLimit: Int = 12
+    collapseLimit: Int = 12,
+    onPlayItem: ((AgentResultItem) -> Unit)? = null
 ) {
     if (items.isEmpty()) return
     val c = FilmlyTheme.colors
@@ -94,7 +100,8 @@ fun AgentPosterStrip(
                     imageCache = imageCache,
                     tmdbImageBaseUrl = tmdbImageBaseUrl,
                     mediaLookup = mediaLookup,
-                    onTap = { onTapItem(item, index) }
+                    onTap = { onTapItem(item, index) },
+                    onPlay = onPlayItem?.let { handler -> { handler(item) } }
                 )
             }
         }
@@ -105,6 +112,9 @@ fun AgentPosterStrip(
                 text = if (expanded) "收起结果列表（共 $total 项）" else "展开其余 $hiddenCount 项（共 $total 项）",
                 color = c.accent,
                 style = filmlyTextStyle(12, FontWeight.SemiBold, letterSpacing = 0.0),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .filmlyTag("agent_result_expand_$messageId")
                     .filmlyClickable(onClick = onToggleExpand)
@@ -124,7 +134,8 @@ private fun AgentPosterCard(
     imageCache: FilmlyImageCache?,
     tmdbImageBaseUrl: String,
     mediaLookup: (String) -> Media?,
-    onTap: () -> Unit
+    onTap: () -> Unit,
+    onPlay: (() -> Unit)? = null
 ) {
     val c = FilmlyTheme.colors
     val resolvedPosterPath = remember(item, mediaLookup) {
@@ -176,7 +187,46 @@ private fun AgentPosterCard(
                 }
             }
 
-            if (playable && startMs != null) {
+            if (playable && onPlay != null && !loading) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .filmlyTag("agent_result_play_${messageId}_$index")
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.76f))
+                        .filmlyTapScale(onClick = onPlay)
+                        .padding(horizontal = if (startMs != null) 7.dp else 6.dp, vertical = if (startMs != null) 4.dp else 6.dp)
+                ) {
+                    if (startMs != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "播放 ${item.title}",
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = formatAgentTimestamp(startMs),
+                                color = Color.White,
+                                style = filmlyTextStyle(9.5, FontWeight.SemiBold, letterSpacing = 0.0),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "播放 ${item.title}",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            } else if (playable && startMs != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -187,7 +237,9 @@ private fun AgentPosterCard(
                     Text(
                         text = "播放 ${formatAgentTimestamp(startMs)}",
                         color = Color.White,
-                        style = filmlyTextStyle(9.5, FontWeight.SemiBold, letterSpacing = 0.0)
+                        style = filmlyTextStyle(9.5, FontWeight.SemiBold, letterSpacing = 0.0),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

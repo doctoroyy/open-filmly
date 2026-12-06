@@ -1,6 +1,7 @@
 package com.openfilmly.core.agent
 
 import com.openfilmly.core.database.AppDatabase
+import com.openfilmly.core.database.EpisodeRepository
 import com.openfilmly.core.database.IntelligenceStore
 import com.openfilmly.core.database.MediaRepository
 import com.openfilmly.core.database.PlaybackProgressRepository
@@ -14,11 +15,17 @@ import com.openfilmly.core.media.LibraryEpisodeStats
 import com.openfilmly.core.media.MediaLibraryBrowser
 import com.openfilmly.core.media.MediaSort
 import com.openfilmly.core.models.AgentResultItem
+import com.openfilmly.core.models.AppConfig
+import com.openfilmly.core.models.Episode
 import com.openfilmly.core.models.FilmlyDateCoding
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
+import com.openfilmly.core.models.PlaybackProgress
+import com.openfilmly.core.playback.PlayerEpisodeSelection
+import com.openfilmly.core.playback.PlayerFormatting
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
+import java.net.URI
 import kotlin.math.roundToInt
 
 /** 单个正交工具的执行结果（对应 Flutter `AgentToolExecutionResult`）。 */
@@ -51,6 +58,8 @@ class AgentToolbox(
     val progressRepository: PlaybackProgressRepository,
     val intelligenceStore: IntelligenceStore,
     val planService: AgentPlanService,
+    val episodeRepository: EpisodeRepository? = null,
+    private val configProvider: (() -> AppConfig)? = null,
 ) {
     val mediaRepository = MediaRepository(appDatabase)
     private val episodeStats = LibraryEpisodeStats(appDatabase)
@@ -76,6 +85,9 @@ class AgentToolbox(
                 "recommend_media" -> recommendMedia(arguments)
                 "search_dialogue" -> searchDialogue(arguments)
                 "list_collections" -> listCollections()
+                "play_media" -> playMedia(arguments)
+                "toggle_favorite" -> toggleFavorite(arguments)
+                "list_sources" -> listSources()
                 "propose_smart_collection" -> proposeSmartCollection(arguments)
                 "propose_fix_metadata" -> proposeFixMetadata(arguments)
                 else -> proposeLibraryMaintenance(arguments)
@@ -107,6 +119,9 @@ class AgentToolbox(
     private suspend fun searchLibrary(args: JsonObject): AgentToolOutcome {
         val query = trimmed(args["query"]).ifEmpty { trimmed(args["searchTerm"]) }
         val genre = trimmed(args["genre"])
+        val mediaTypeFilter = parseMediaTypeFilter(trimmed(args["mediaType"]))
+        val favoritesOnly = args["favoritesOnly"].agentBool == true
+        val sourceKind = trimmed(args["sourceKind"]).lowercase()
         val minYear = args["minYear"].agentInt
         val maxYear = args["maxYear"].agentInt
         val minRating = args["minRating"].agentDouble
@@ -116,31 +131,38 @@ class AgentToolbox(
 
         val raw = rawMedia()
         var candidates: List<Media>
-        if (sortBy == "recent" && query.isEmpty() && genre.isEmpty() &&
-            minYear == null && maxYear == null && minRating == null
+        if (sortBy == "recent" && query.isEmpty() && genre.isEmpty() && mediaTypeFilter == null &&
+            !favoritesOnly && sourceKind.isEmpty() && minYear == null && maxYear == null && minRating == null
         ) {
             candidates = MediaLibraryBrowser.recentlyAdded(deduplicated(raw), limit = limit * 2)
         } else {
-            fun advanced(searchTerm: String, genres: List<String>): List<Media> =
-                MediaLibraryBrowser.browse(raw, searchTerm = searchTerm, genreTerms = genres).filter { media ->
-                    if (minYear != null) {
-                        val year = media.year.toIntOrNull()
-                        if (year == null || year < minYear) return@filter false
-                    }
-                    if (maxYear != null) {
-                        val year = media.year.toIntOrNull()
-                        if (year == null || year > maxYear) return@filter false
-                    }
-                    if (minRating != null) {
-                        val value = media.rating?.toDoubleOrNull()
-                        if (value == null || value < minRating) return@filter false
-                    }
-                    true
+            fun matchesExtraFilters(media: Media): Boolean {
+                if (mediaTypeFilter != null && media.type != mediaTypeFilter) return false
+                if (favoritesOnly && !media.isFavorite) return false
+                if (sourceKind.isNotEmpty() && detectSourceKind(media) != sourceKind) return false
+                if (minYear != null) {
+                    val year = media.year.toIntOrNull()
+                    if (year == null || year < minYear) return false
                 }
-            candidates = advanced(query, if (genre.isEmpty()) emptyList() else listOf(genre))
+                if (maxYear != null) {
+                    val year = media.year.toIntOrNull()
+                    if (year == null || year > maxYear) return false
+                }
+                if (minRating != null) {
+                    val value = media.rating?.toDoubleOrNull()
+                    if (value == null || value < minRating) return false
+                }
+                return true
+            }
+            val dedup = deduplicated(raw)
+            candidates = MediaLibraryBrowser.browse(
+                dedup,
+                searchTerm = query,
+                genreTerms = if (genre.isEmpty()) emptyList() else listOf(genre),
+            ).filter(::matchesExtraFilters)
             if (candidates.isEmpty() && query.isNotEmpty() && genre.isEmpty()) {
                 // 关键词未直接命中标题时，回退到类型匹配
-                candidates = MediaLibraryBrowser.browse(raw, genreTerms = listOf(query))
+                candidates = MediaLibraryBrowser.browse(dedup, genreTerms = listOf(query)).filter(::matchesExtraFilters)
             }
         }
 
@@ -218,6 +240,14 @@ class AgentToolbox(
         if (progress != null) {
             payload["progressLabel"] = progress.progressLabel
             payload["progressPercent"] = (progress.fractionWatched * 100).roundToInt()
+        }
+        val epRepo = episodeRepository
+        if (media.type == MediaType.TV && epRepo != null) {
+            val episodes = runCatching { epRepo.listByShowId(media.id) }.getOrDefault(emptyList())
+            if (episodes.isNotEmpty()) {
+                payload["seasonCount"] = episodes.map { it.seasonNumber }.distinct().size
+                payload["episodeCount"] = episodes.size
+            }
         }
 
         var summary = "已读取《${media.title}》详情"
@@ -611,6 +641,277 @@ class AgentToolbox(
         )
     }
 
+    // MARK: 11–13. 可执行动作与来源工具
+
+    private suspend fun playMedia(args: JsonObject): AgentToolOutcome {
+        val mediaId = trimmed(args["mediaId"])
+        val query = trimmed(args["query"])
+        val seasonNumber = args["seasonNumber"].agentInt
+        val episodeNumber = args["episodeNumber"].agentInt
+        val fromStart = args["fromStart"].agentBool == true
+
+        val media = resolveTargetMedia(mediaId = mediaId, query = query, fallbackToRecent = true)
+            ?: return AgentToolOutcome(
+                success = false,
+                summary = if (query.isEmpty()) "当前没有找到可续播或可播放的影片" else "未在媒体库中找到《$query》",
+                output = AgentJson.obj("error" to "not_found", "query" to query),
+            )
+
+        val allProgress = progressRepository.getAll()
+        var chosenEpisode: Episode? = null
+        var resumeMs: Int? = null
+
+        val epRepo = episodeRepository
+        if (media.type == MediaType.TV && epRepo != null) {
+            val episodes = runCatching { epRepo.listByShowId(media.id) }.getOrDefault(emptyList())
+            if (episodes.isNotEmpty()) {
+                val explicit = if (seasonNumber != null || episodeNumber != null) {
+                    episodes.firstOrNull { ep ->
+                        (seasonNumber == null || ep.seasonNumber == seasonNumber) &&
+                            (episodeNumber == null || ep.episodeNumber == episodeNumber)
+                    }
+                } else null
+                if (explicit != null) {
+                    chosenEpisode = explicit
+                    if (!fromStart) {
+                        val prog = allProgress[explicit.id]
+                        if (prog != null && prog.hasResumePoint) resumeMs = prog.positionMs
+                    }
+                } else {
+                    val pick = PlayerEpisodeSelection.episodeToOpen(episodes, allProgress)
+                    if (pick != null) {
+                        chosenEpisode = pick.episode
+                        if (!fromStart) resumeMs = pick.resumeMs
+                    }
+                }
+            }
+        }
+        if (chosenEpisode == null && !fromStart) {
+            val prog = allProgress[media.id]
+            if (prog != null && prog.hasResumePoint) resumeMs = prog.positionMs
+        }
+
+        val subtitleParts = ArrayList<String>()
+        chosenEpisode?.let {
+            subtitleParts += "S%02dE%02d".format(it.seasonNumber, it.episodeNumber)
+        }
+        val effectiveStartMs = if (fromStart) 0 else (resumeMs ?: 0)
+        if (!fromStart && resumeMs != null && resumeMs > 0) {
+            subtitleParts += "续播 ${PlayerFormatting.formatDuration(resumeMs.toLong())}"
+        } else {
+            subtitleParts += "立即播放"
+        }
+
+        val baseItem = agentResultItem(
+            action = AgentResultItemAction.PLAY_AT,
+            mediaId = media.id,
+            title = media.title,
+            subtitle = subtitleParts.joinToString(" · "),
+            category = if (media.type == MediaType.TV) "剧集" else "电影",
+            posterPath = media.posterPath,
+            startMs = effectiveStartMs,
+        )
+        val extraMeta = LinkedHashMap<String, String>(baseItem.metadata)
+        extraMeta["autoPlay"] = "true"
+        chosenEpisode?.let {
+            extraMeta["episodeId"] = it.id
+            extraMeta["seasonNumber"] = it.seasonNumber.toString()
+            extraMeta["episodeNumber"] = it.episodeNumber.toString()
+        }
+        val item = baseItem.copy(metadata = extraMeta)
+
+        val payload = LinkedHashMap<String, Any?>()
+        payload["action"] = "play_media"
+        payload["mediaId"] = media.id
+        payload["title"] = media.title
+        payload["type"] = media.type.rawValue
+        payload["startMs"] = effectiveStartMs
+        chosenEpisode?.let {
+            payload["episodeId"] = it.id
+            payload["seasonNumber"] = it.seasonNumber
+            payload["episodeNumber"] = it.episodeNumber
+        }
+        val summaryLabel = chosenEpisode?.let {
+            "${media.title} S%02dE%02d".format(it.seasonNumber, it.episodeNumber)
+        } ?: media.title
+        return AgentToolOutcome(
+            success = true,
+            summary = "正在为你播放《$summaryLabel》",
+            output = AgentJson.wrap(payload) as JsonObject,
+            resultItems = listOf(item),
+        )
+    }
+
+    private suspend fun toggleFavorite(args: JsonObject): AgentToolOutcome {
+        val mediaId = trimmed(args["mediaId"])
+        val query = trimmed(args["query"])
+        val media = resolveTargetMedia(mediaId = mediaId, query = query, fallbackToRecent = false)
+            ?: return AgentToolOutcome(
+                success = false,
+                summary = if (query.isEmpty()) "请告诉我要收藏或取消收藏哪部影片" else "未在媒体库中找到《$query》",
+                output = AgentJson.obj("error" to "not_found", "query" to query),
+            )
+
+        val targetState = args["favorite"].agentBool ?: !media.isFavorite
+        mediaRepository.setFavorite(media.id, targetState)
+        val baseItem = resultItem(
+            media,
+            hasWatched = false,
+            subtitleOverride = if (targetState) "已加入收藏" else "已取消收藏",
+        )
+        val extraMeta = LinkedHashMap<String, String>(baseItem.metadata)
+        extraMeta["didToggleFavorite"] = "true"
+        extraMeta["isFavorite"] = targetState.toString()
+        val item = baseItem.copy(metadata = extraMeta)
+
+        return AgentToolOutcome(
+            success = true,
+            summary = if (targetState) "已将《${media.title}》加入收藏" else "已取消收藏《${media.title}》",
+            output = AgentJson.obj(
+                "action" to "toggle_favorite",
+                "mediaId" to media.id,
+                "title" to media.title,
+                "isFavorite" to targetState,
+            ),
+            resultItems = listOf(item),
+        )
+    }
+
+    private fun listSources(): AgentToolOutcome {
+        val config = configProvider?.invoke()
+            ?: return AgentToolOutcome(
+                success = true,
+                summary = "当前未传入片源配置上下文",
+                output = AgentJson.obj("count" to 0, "sources" to emptyList<Any>()),
+            )
+
+        val items = ArrayList<Map<String, Any?>>()
+        val seenTypes = HashSet<String>()
+
+        for (source in config.resourceSources) {
+            if (!source.enabled) continue
+            seenTypes += source.type.rawValue
+            items += linkedMapOf(
+                "id" to source.id,
+                "name" to source.name.ifEmpty { source.type.label },
+                "type" to source.type.rawValue,
+                "typeLabel" to source.type.label,
+                "endpoint" to sanitizeEndpoint(source.endpoint),
+                "importedCount" to source.importedPaths.size,
+                "importedPaths" to source.importedPaths.take(5),
+            )
+        }
+        if (config.smbHost.trim().isNotEmpty() && "smb" !in seenTypes) {
+            items += linkedMapOf(
+                "name" to "默认 SMB",
+                "type" to "smb",
+                "typeLabel" to "SMB",
+                "endpoint" to sanitizeEndpoint(config.smbHost),
+                "importedCount" to if (config.smbShare.isEmpty()) 0 else 1,
+            )
+        }
+        if (config.webdavUrl.trim().isNotEmpty() && "webdav" !in seenTypes) {
+            items += linkedMapOf(
+                "name" to "默认 WebDAV",
+                "type" to "webdav",
+                "typeLabel" to "WebDAV",
+                "endpoint" to sanitizeEndpoint(config.webdavUrl),
+            )
+        }
+        if (config.openlistUrl.trim().isNotEmpty() && "openlist" !in seenTypes) {
+            items += linkedMapOf(
+                "name" to "默认 OpenList",
+                "type" to "openlist",
+                "typeLabel" to "OpenList",
+                "endpoint" to sanitizeEndpoint(config.openlistUrl),
+            )
+        }
+        if (config.embyUrl.trim().isNotEmpty() && "emby" !in seenTypes) {
+            items += linkedMapOf(
+                "name" to "默认 Emby",
+                "type" to "emby",
+                "typeLabel" to "Emby",
+                "endpoint" to sanitizeEndpoint(config.embyUrl),
+            )
+        }
+        if (config.selectedFolders.isNotEmpty()) {
+            items += linkedMapOf(
+                "name" to "本地文件夹",
+                "type" to "local",
+                "typeLabel" to "本地目录",
+                "endpoint" to "${config.selectedFolders.size} 个目录",
+                "importedCount" to config.selectedFolders.size,
+                "importedPaths" to config.selectedFolders.take(5).map { path ->
+                    path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
+                },
+            )
+        }
+
+        return AgentToolOutcome(
+            success = true,
+            summary = if (items.isEmpty()) "尚未配置任何片源" else "已接入 ${items.size} 个数据源",
+            output = AgentJson.obj("count" to items.size, "sources" to items),
+        )
+    }
+
+    /** 为大模型生成紧凑的实时媒体库概况快照（仅摘要计数、最近续播与已接入源类型，不含敏感信息）。 */
+    suspend fun buildLiveLibraryContext(): String {
+        val raw = runCatching { rawMedia() }.getOrNull() ?: return ""
+        val dedup = deduplicated(raw)
+        val counts = MediaLibraryBrowser.countByType(dedup)
+        val movies = counts[MediaType.MOVIE] ?: 0
+        val tvShows = counts[MediaType.TV] ?: 0
+        val favorites = dedup.count { it.isFavorite }
+        val progressMap = runCatching { progressRepository.getAll() }.getOrDefault(emptyMap())
+        val recent = dedup.mapNotNull { media ->
+            val p = progressMap[media.id] ?: return@mapNotNull null
+            if (p.positionMs <= 0) return@mapNotNull null
+            media.title to p.updatedAtEpochMs
+        }.sortedByDescending { it.second }.take(3).map { it.first }
+
+        val sourceLabels = ArrayList<String>()
+        val config = configProvider?.invoke()
+        if (config != null) {
+            val seen = HashSet<String>()
+            for (s in config.resourceSources) {
+                if (s.enabled && seen.add(s.type.label)) sourceLabels += s.type.label
+            }
+            if (config.selectedFolders.isNotEmpty() && seen.add("本地目录")) {
+                sourceLabels += "本地目录"
+            }
+        }
+        val lines = ArrayList<String>()
+        lines += "【当前媒体库实时概况】共 ${dedup.size} 部作品（电影 $movies · 剧集 $tvShows · 收藏 $favorites）。"
+        if (recent.isNotEmpty()) lines += "最近观看：${recent.joinToString("、")}。"
+        if (sourceLabels.isNotEmpty()) lines += "已接入片源：${sourceLabels.joinToString("、")}。"
+        return lines.joinToString("\n")
+    }
+
+    private suspend fun resolveTargetMedia(
+        mediaId: String,
+        query: String,
+        fallbackToRecent: Boolean,
+    ): Media? {
+        if (mediaId.isNotEmpty()) {
+            mediaRepository.findById(mediaId)?.let { return it }
+        }
+        val dedup = deduplicated(rawMedia())
+        if (query.isNotEmpty()) {
+            val matches = MediaLibraryBrowser.browse(dedup, searchTerm = query, sort = MediaSort.RECENTLY_ADDED, limit = 5)
+            matches.firstOrNull { it.title.equals(query, ignoreCase = true) }?.let { return it }
+            matches.firstOrNull()?.let { return it }
+        } else if (fallbackToRecent) {
+            val progressById = progressRepository.getAll()
+            dedup.mapNotNull { m ->
+                val p = progressById[m.id] ?: return@mapNotNull null
+                if (!p.hasResumePoint) return@mapNotNull null
+                m to p
+            }.maxByOrNull { it.second.updatedAtEpochMs }?.first?.let { return it }
+            return MediaLibraryBrowser.recentlyAdded(dedup, limit = 1).firstOrNull()
+        }
+        return null
+    }
+
     companion object {
         private fun schema(
             properties: Map<String, Any?> = emptyMap(),
@@ -642,8 +943,15 @@ class AgentToolbox(
                 description = "按关键词、类型、年份区间、最低评分或未观看状态在本地/网络媒体库中检索影片与剧集",
                 parametersSchema = schema(
                     linkedMapOf(
-                        "query" to property("string", "片名或关键词"),
+                        "query" to property("string", "片名、演员、简介或文件名关键词"),
                         "genre" to property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                        "mediaType" to property("string", "作品类型过滤：movie / tv", enumValues = listOf("movie", "tv")),
+                        "favoritesOnly" to property("boolean", "仅返回已收藏内容"),
+                        "sourceKind" to property(
+                            "string",
+                            "片源类型过滤：smb / webdav / openlist / emby / local",
+                            enumValues = listOf("smb", "webdav", "openlist", "emby", "local"),
+                        ),
                         "minYear" to property("integer", "最早上映年份"),
                         "maxYear" to property("integer", "最晚上映年份"),
                         "minRating" to property("number", "最低评分（1-10）"),
@@ -736,6 +1044,41 @@ class AgentToolbox(
                 isWriteProposal = false,
             ),
             AgentToolDefinition(
+                name = "play_media",
+                displayName = "直接起播影片",
+                description = "定位用户指定的电影或剧集（支持指定第几季第几集；未指定片名时自动续播最近观看），准备并拉起播放器",
+                parametersSchema = schema(
+                    linkedMapOf(
+                        "mediaId" to property("string", "可选影片 ID"),
+                        "query" to property("string", "要播放的电影或剧集名称（留空则续播最近观看）"),
+                        "seasonNumber" to property("integer", "剧集季号（可选）"),
+                        "episodeNumber" to property("integer", "剧集集号（可选）"),
+                        "fromStart" to property("boolean", "是否从头播放（默认 false 按上次进度续播）"),
+                    ),
+                ),
+                isWriteProposal = false,
+            ),
+            AgentToolDefinition(
+                name = "toggle_favorite",
+                displayName = "切换收藏状态",
+                description = "将指定影片或剧集加入收藏或取消收藏",
+                parametersSchema = schema(
+                    linkedMapOf(
+                        "mediaId" to property("string", "可选影片 ID"),
+                        "query" to property("string", "要收藏或取消收藏的影片标题"),
+                        "favorite" to property("boolean", "目标收藏状态（true 收藏 / false 取消收藏；省略则取反）"),
+                    ),
+                ),
+                isWriteProposal = false,
+            ),
+            AgentToolDefinition(
+                name = "list_sources",
+                displayName = "查看已接入片源",
+                description = "列出已配置的 SMB / WebDAV / OpenList / Emby / Jellyfin / 本地文件夹等数据源（已脱敏，不含任何密码或 Token）",
+                parametersSchema = schema(),
+                isWriteProposal = false,
+            ),
+            AgentToolDefinition(
                 name = "propose_smart_collection",
                 displayName = "生成智能合集方案",
                 description = "根据主题或筛选词生成可审批的智能合集创建计划，等待用户确认后再落库",
@@ -821,6 +1164,33 @@ class AgentToolbox(
                 category = categoryOverride ?: if (media.type == MediaType.TV) "剧集" else "电影",
                 posterPath = media.posterPath,
             )
+        }
+
+        private fun parseMediaTypeFilter(raw: String): MediaType? = when (raw.lowercase()) {
+            "movie", "movies", "电影" -> MediaType.MOVIE
+            "tv", "show", "shows", "剧集", "电视剧" -> MediaType.TV
+            else -> null
+        }
+
+        private fun detectSourceKind(media: Media): String {
+            val lowerPath = (media.fullPath ?: media.path).lowercase()
+            val lowerDetails = media.detailsJson.orEmpty().lowercase()
+            return when {
+                lowerPath.startsWith("openlist|") || lowerDetails.contains("\"openlist\"") -> "openlist"
+                lowerPath.startsWith("emby://") || lowerDetails.contains("\"emby\"") -> "emby"
+                lowerPath.startsWith("smb://") -> "smb"
+                lowerPath.startsWith("webdav://") || lowerPath.startsWith("webdavs://") || lowerPath.startsWith("http") -> "webdav"
+                else -> "local"
+            }
+        }
+
+        private fun sanitizeEndpoint(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return runCatching {
+                val uri = URI(trimmed)
+                URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toString()
+            }.getOrDefault(trimmed)
         }
 
         private fun proposalOutput(plan: AgentPlan): JsonObject = AgentJson.obj(

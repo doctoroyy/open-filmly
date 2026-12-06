@@ -189,8 +189,10 @@ class AgentTurnLoop(
     ) {
         emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
 
+        val liveContext = toolbox.buildLiveLibraryContext()
+        val systemPrompt = if (liveContext.isEmpty()) SYSTEM_INSTRUCTION else "$SYSTEM_INSTRUCTION\n\n$liveContext"
         val messages = ArrayList<AgentModelMessage>()
-        messages += AgentModelMessage(AgentModelRole.SYSTEM, SYSTEM_INSTRUCTION)
+        messages += AgentModelMessage(AgentModelRole.SYSTEM, systemPrompt)
         for (message in history) {
             val content = message.content.trim()
             if (content.isEmpty()) continue
@@ -520,14 +522,39 @@ class AgentTurnLoop(
                 val title = out["title"].agentString ?: "影片"
                 val year = out["year"].agentString.orEmpty()
                 val rating = out["rating"].agentString.orEmpty()
+                val epCount = int("episodeCount")
+                val seasonCount = int("seasonCount")
+                val epLabel = if (epCount > 0) " · 共${maxOf(1, seasonCount)}季${epCount}集" else ""
                 val header = "《$title》" + (if (year.isEmpty()) "" else " ($year)") +
-                    (if (rating.isEmpty()) "" else " · ★ $rating")
+                    (if (rating.isEmpty()) "" else " · ★ $rating") + epLabel
                 val diagnosis = out["playbackDiagnosis"].agentObject
                 if (diagnosis != null) {
                     "$header\n已完成 ${diagnosis["targetLabel"].agentString.orEmpty()} 播放兼容性诊断，" +
                         "需关注提示 ${diagnosis["attentionCount"].agentInt ?: 0} 条。"
                 } else {
                     "$header\n${out["overview"].agentString.orEmpty().trim()}"
+                }
+            }
+
+            "play_media" -> result.summary
+
+            "toggle_favorite" -> result.summary
+
+            "list_sources" -> {
+                val count = int("count")
+                if (count == 0) {
+                    "当前尚未配置任何文件或媒体数据源。可前往「资源 → 添加文件源」接入 SMB、WebDAV、OpenList 或 Emby。"
+                } else {
+                    val lines = out["sources"].agentObjectList.take(8).joinToString("\n") { src ->
+                        val name = src["name"].agentString.orEmpty()
+                        val label = src["typeLabel"].agentString.orEmpty()
+                        val endpoint = src["endpoint"].agentString.orEmpty()
+                        val imported = src["importedCount"].agentInt ?: 0
+                        val impSuffix = if (imported > 0) "（${imported} 个导入源）" else ""
+                        val epText = if (endpoint.isEmpty()) "" else " · `$endpoint`"
+                        "· **$name** [$label]$epText$impSuffix"
+                    }
+                    "当前已接入 $count 个数据源：\n$lines"
                 }
             }
 
@@ -643,6 +670,50 @@ class AgentTurnLoop(
                 return LocalToolRoute("propose_library_maintenance", AgentJson.obj("action" to "reindex"))
             }
 
+            // 只读/动作：查看已接入数据源 / 网盘 / NAS / OpenList / Emby
+            if (has("""(?:查看|列出|有哪些|我的|检查).*(?:片源|数据源|文件源|来源|网盘|nas|webdav|openlist|emby|alist|挂载)""", lower) ||
+                has("""^(?:片源|数据源|文件源|来源列表)$""", lower)
+            ) {
+                return LocalToolRoute("list_sources", AgentJson.emptyObject)
+            }
+
+            // 动作：切换收藏 / 加入收藏 / 取消收藏
+            if (has("取消收藏|移出收藏|收藏|unfavorite|favorite", lower) &&
+                !has("查看收藏|收藏列表|我的收藏|有多少收藏", lower)
+            ) {
+                val wantFavorite = !has("取消收藏|移出收藏|unfavorite", lower)
+                val quoted = quotedName.find(prompt)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val stripped = strip(prompt, """帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|一下|吧|的|unfavorite|favorite""")
+                val targetQuery = quoted.ifEmpty { stripped }
+                val args = LinkedHashMap<String, Any?>()
+                args["favorite"] = wantFavorite
+                if (targetQuery.isNotEmpty()) args["query"] = targetQuery
+                return LocalToolRoute("toggle_favorite", AgentJson.wrap(args) as JsonObject)
+            }
+
+            // 动作：直接播放 / 继续播放指定影片或剧集
+            if (has("""^(?:播放|帮我播|帮我放|打开|我想看|想看|看|接着看|继续看|继续播放|play)""", lower) ||
+                has("""播放《?.+》?第?\s*\d+\s*[季集]""", lower)
+            ) {
+                if (!has("""卡顿|发灰|无声|没声音|编码|兼容|播放问题""", lower)) {
+                    val seasonMatch = Regex("""第\s*(\d+)\s*季""").find(prompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val episodeMatch = Regex("""第\s*(\d+)\s*[集话期]""").find(prompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val working = strip(prompt, """第\s*\d+\s*季|第\s*\d+\s*[集话期]""", caseInsensitive = false)
+                    val fromStart = has("从头播放|重新播放|from start", lower)
+                    val quoted = quotedName.find(working)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val cleaned = strip(
+                        quoted.ifEmpty { working },
+                        """帮我|请|现在|立刻|马上|继续播放|从头播放|重新播放|接着看|继续看|播放|打开|我想看|想看|一下|吧|play""",
+                    )
+                    val args = LinkedHashMap<String, Any?>()
+                    if (cleaned.isNotEmpty()) args["query"] = cleaned
+                    if (seasonMatch != null) args["seasonNumber"] = seasonMatch
+                    if (episodeMatch != null) args["episodeNumber"] = episodeMatch
+                    if (fromStart) args["fromStart"] = true
+                    return LocalToolRoute("play_media", AgentJson.wrap(args) as JsonObject)
+                }
+            }
+
             // 只读：查看智能合集
             if (has("合集|collection", lower)) {
                 return LocalToolRoute("list_collections", AgentJson.emptyObject)
@@ -738,7 +809,8 @@ class AgentTurnLoop(
                 "你拥有一组精简正交的本地媒体库工具，请遵循以下原则：\n" +
                 "1. 回答简洁、克制、专业，使用简体中文。\n" +
                 "2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。\n" +
-                "3. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。\n" +
-                "4. 涉及写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。"
+                "3. 当用户明确要求播放某部影片/剧集、切换收藏状态或查看数据源时，优先调用 `play_media`、`toggle_favorite` 或 `list_sources` 直接响应。\n" +
+                "4. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。\n" +
+                "5. 涉及批量写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。"
     }
 }
