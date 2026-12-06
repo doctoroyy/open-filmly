@@ -193,6 +193,7 @@ private fun FilmlyDockTabButton(
                     letterSpacing = -0.1
                 ),
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

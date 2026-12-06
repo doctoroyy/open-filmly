@@ -378,16 +378,18 @@ public struct AiProviderSettingsView: View {
                         icon: isTesting ? nil : "wifi",
                         iconPointSize: 12.5,
                         loading: isTesting,
+                        horizontalPadding: isMobile ? 14 : 18,
                         action: (isTesting || saving) ? nil : { testConnection() }
                     )
                     .accessibilityIdentifier("ai_test_button")
 
                     AiSetButton(
-                        label: saving ? "保存中…" : "保存并设为当前模型",
+                        label: saving ? "保存中…" : (isMobile ? "保存并启用" : "保存并设为当前模型"),
                         variant: .primary,
                         icon: saving ? nil : "checkmark",
                         iconPointSize: 12.5,
                         loading: saving,
+                        horizontalPadding: isMobile ? 14 : 18,
                         action: saving ? nil : { Task { await saveAndActivate() } }
                     )
                     .accessibilityIdentifier("ai_save_button")
@@ -775,6 +777,7 @@ private struct AiSetStatusPill: View {
         let bg = active ? t.accentSoft : (muted ? t.surface2 : t.successSoft)
         let fg = active ? t.accent : (muted ? t.textMuted : t.success)
         AiSetLine(text, 10.5, .semibold, color: fg)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(RoundedRectangle(cornerRadius: 6).fill(bg))
@@ -854,9 +857,11 @@ private struct AiSetNarrowProviderChip: View {
                     Spacer().frame(width: 6)
                 }
                 AiSetLine(preset.displayName, 12.5, selected ? .bold : .medium, color: selected ? t.onPrimary : t.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
                 if isActive {
                     Spacer().frame(width: 5)
                     AiSetLine("当前", 10.5, .bold, color: selected ? t.onPrimary.opacity(0.85) : t.accent)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(.horizontal, 11 + FilmlyThemeTokens.borderWidth)
@@ -895,6 +900,7 @@ private struct AiSetModelQuickChip: View {
     var body: some View {
         Button(action: onTap) {
             AiSetLine(label, 12, selected ? .semibold : .medium, color: selected ? t.accent : t.textSecondary)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 11 + FilmlyThemeTokens.borderWidth)
                 .padding(.vertical, 6 + FilmlyThemeTokens.borderWidth)
                 .background(Capsule().fill(selected ? t.accentSoft : t.surface2))

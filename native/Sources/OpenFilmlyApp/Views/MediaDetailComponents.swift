@@ -196,6 +196,8 @@ struct MediaDetailErrorState: View {
                             .font(.system(size: 14, weight: .semibold))
                             .tracking(-0.2)
                             .foregroundStyle(t.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 12)
                             .frame(height: 34)
                     }
@@ -233,6 +235,8 @@ struct MediaDetailErrorState: View {
                             Text("重试")
                                 .font(.system(size: 14, weight: .semibold))
                                 .tracking(-0.2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(t.onAccent)
                         .padding(.horizontal, 18)

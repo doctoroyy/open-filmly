@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -367,11 +369,12 @@ fun SmbBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
                     Spacer(Modifier.height(bottomClearance))
                 }
             } else {
-                // 工具栏：上级目录 / 导入此文件夹 / 全选
-                Row(
+                // 工具栏：上级目录 / 导入此文件夹 / 全选（窄屏自动流式换行，避免按钮挤压折行）
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (model.pathStack.isNotEmpty()) {
                         FilmlyButton(
@@ -392,7 +395,6 @@ fun SmbBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
                             onClick = { runImport(listOf(model.currentPath)) }
                         )
                     }
-                    Spacer(Modifier.weight(1f))
                     val selectablePaths = remember(model.entries, model.pathStack) {
                         model.entries.mapNotNull { entry ->
                             val isDir = model.pathStack.isEmpty() || entry.isDirectory
@@ -767,10 +769,11 @@ fun WebDavBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
                     Spacer(Modifier.height(bottomClearance))
                 }
             } else {
-                Row(
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (model.pathHistory.size > 1) {
                         FilmlyButton(
@@ -791,7 +794,6 @@ fun WebDavBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot) {
                         contentPadding = PaddingValues(horizontal = 12.dp),
                         onClick = { runImport(listOf(model.currentPath)) }
                     )
-                    Spacer(Modifier.weight(1f))
                     val selectablePaths = remember(model.entries) {
                         model.entries.mapNotNull { entry ->
                             val isVideo = !entry.isDirectory && MediaLibraryEntryFactory.isVideoPath(entry.name)
@@ -1135,10 +1137,11 @@ fun OpenListBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot)
                     Spacer(Modifier.height(bottomClearance))
                 }
             } else {
-                Row(
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (model.pathHistory.size > 1) {
                         FilmlyButton(
@@ -1159,7 +1162,6 @@ fun OpenListBrowserScreen(sourceId: String?, state: AppState, ui: AppUiSnapshot)
                         contentPadding = PaddingValues(horizontal = 12.dp),
                         onClick = { runImport(listOf(model.currentPath)) }
                     )
-                    Spacer(Modifier.weight(1f))
                     val selectablePaths = remember(model.entries) {
                         model.entries.mapNotNull { entry ->
                             val isVideo = !entry.isDirectory && MediaLibraryEntryFactory.isVideoPath(entry.name)

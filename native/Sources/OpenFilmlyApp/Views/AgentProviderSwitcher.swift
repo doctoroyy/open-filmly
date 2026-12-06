@@ -140,6 +140,8 @@ struct AgentProviderSwitcherPanel: View {
                     Text(active ? "当前使用" : "切换")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(active ? t.accent : t.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .contentShape(Rectangle())
             }

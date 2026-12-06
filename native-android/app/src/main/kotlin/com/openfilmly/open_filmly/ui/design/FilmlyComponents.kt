@@ -555,6 +555,7 @@ fun FilmlyButton(
             color = fg,
             style = filmlyTextStyle(14, FontWeight.SemiBold, letterSpacing = -0.2),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
@@ -749,6 +750,7 @@ fun <T> FilmlySegmentedControl(
                         letterSpacing = -0.1
                     ),
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -841,7 +843,9 @@ fun FilmlyBadge(
             text = label,
             color = fg,
             style = filmlyTextStyle(10.5, FontWeight.Bold, letterSpacing = 0.4),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -903,7 +907,9 @@ fun FilmlyChip(
                 if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 letterSpacing = -0.1
             ),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
         if (count != null && count > 0) {
             Spacer(Modifier.width(5.dp))
@@ -911,7 +917,8 @@ fun FilmlyChip(
                 text = count.toString(),
                 color = sub,
                 style = filmlyTextStyle(11.5, FontWeight.Medium, tabularFigures = true),
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

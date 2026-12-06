@@ -430,11 +430,14 @@ public struct AskFilmlyView: View {
                     // 按钮文字继承 M3 labelLarge：行高 1.43、字距 0.1。
                     .smcMetrics(12.5, tracking: 0.1)
                     .foregroundStyle(t.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .layoutPriority(1)
             .accessibilityIdentifier("ask_filmly_open_ai_settings")
         }
         .padding(.horizontal, 14)

@@ -452,11 +452,14 @@ struct SourcesButton: View {
                     .font(.system(size: 14, weight: .semibold))
                     .tracking(-0.2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
                     .foregroundStyle(foreground)
             }
             .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: expanded ? .infinity : nil)
             .frame(height: height)
+            .fixedSize(horizontal: !expanded, vertical: false)
             .background(RoundedRectangle(cornerRadius: 12).fill(background))
             .overlay {
                 if let border {
@@ -1099,6 +1102,8 @@ struct SourcesSegmentedControl<Value: Hashable>: View {
                         color: selected ? t.textPrimary : t.textSecondary,
                         tracking: -0.1
                     )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 9)
                         .frame(maxWidth: .infinity)
@@ -1335,8 +1340,11 @@ struct SourcesSelectionImportPanel: View {
                 SourcesText("导入后可在 App 内展示和播放，但不会下载这些资源", size: 12, color: t.textSecondary, lines: nil)
                 HStack(spacing: 0) {
                     SourcesText("导入至：", size: 14, weight: .semibold, color: t.textPrimary)
-                        .layoutPriority(1)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     SourcesText("媒体库 & 资源库", size: 14, weight: .semibold, color: t.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 8)
                     SourcesButton(
                         importing ? "导入中…" : "导入 \(count) 项",
@@ -1346,6 +1354,7 @@ struct SourcesSelectionImportPanel: View {
                         height: 36,
                         action: importing ? nil : onImport
                     )
+                    .layoutPriority(1)
                     .accessibilityIdentifier("sources_import_selected_button")
                 }
             }

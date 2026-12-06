@@ -546,7 +546,7 @@ private fun CompanionNotConfiguredBanner(onOpenSettings: () -> Unit) {
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             modifier = Modifier.semantics { testTag = "companion_open_ai_settings" }
         ) {
-            Text(text = "去配置", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold))
+            Text(text = "去配置", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold), maxLines = 1, softWrap = false)
         }
     }
 }
@@ -585,7 +585,7 @@ private fun CompanionErrorBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.semantics { testTag = "companion_error_settings_button" }
             ) {
-                Text(text = "前往设置", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold))
+                Text(text = "前往设置", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold), maxLines = 1, softWrap = false)
             }
         } else if (canRetry) {
             TextButton(
@@ -593,7 +593,7 @@ private fun CompanionErrorBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.semantics { testTag = "companion_error_retry_button" }
             ) {
-                Text(text = "重试", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold))
+                Text(text = "重试", color = c.accent, style = filmlyTextStyle(12, FontWeight.SemiBold), maxLines = 1, softWrap = false)
             }
         }
     }

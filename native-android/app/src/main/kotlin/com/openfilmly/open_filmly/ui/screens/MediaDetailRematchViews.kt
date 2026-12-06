@@ -578,7 +578,9 @@ private fun RematchFilterTab(
         Text(
             text = label,
             color = if (selected) c.onPrimary else c.textSecondary,
-            style = filmlyTextStyle(12, if (selected) FontWeight.SemiBold else FontWeight.Medium)
+            style = filmlyTextStyle(12, if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

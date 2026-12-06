@@ -318,7 +318,7 @@ internal fun PlayerErrorOverlay(model: PlayerSessionModel) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = PlayerPalette.white70),
                     modifier = Modifier.semantics { testTag = "player_error_back_button" }
                 ) {
-                    Text(text = "返回", style = filmlyTextStyle(14, FontWeight.Medium))
+                    Text(text = "返回", style = filmlyTextStyle(14, FontWeight.Medium), maxLines = 1, softWrap = false)
                 }
                 Box(
                     modifier = Modifier
@@ -330,7 +330,7 @@ internal fun PlayerErrorOverlay(model: PlayerSessionModel) {
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = "重试播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold))
+                    Text(text = "重试播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -399,7 +399,9 @@ private fun PlayerSmartSkipButton(
         Text(
             text = marker.label,
             color = Color.White,
-            style = filmlyTextStyle(13, FontWeight.SemiBold)
+            style = filmlyTextStyle(13, FontWeight.SemiBold),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -439,7 +441,7 @@ private fun PlayerAutoNextCard(
                 onClick = onCancel,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text(text = "取消", color = PlayerPalette.white70, style = filmlyTextStyle(14, FontWeight.Medium))
+                Text(text = "取消", color = PlayerPalette.white70, style = filmlyTextStyle(14, FontWeight.Medium), maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.weight(1f))
             Box(
@@ -451,7 +453,7 @@ private fun PlayerAutoNextCard(
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "立即播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold))
+                Text(text = "立即播放", color = PlayerPalette.onAccent, style = filmlyTextStyle(14, FontWeight.SemiBold), maxLines = 1, softWrap = false)
             }
         }
     }

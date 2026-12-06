@@ -126,7 +126,7 @@ struct AiProPaywallCard: View {
             AiSetParagraph("自带 API Key 直连模型服务商，Filmly 不收集你的聊天或媒体库数据", 11.5, color: t.textMuted, height: 1.4, alignment: .center)
                 .frame(maxWidth: .infinity)
 
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 legalLinkButton("隐私政策", url: "https://filmly.doctoroyy.net/privacy")
                 Text("·").font(.system(size: 11)).foregroundStyle(t.textMuted)
                 legalLinkButton("使用条款 (EULA)", url: "https://filmly.doctoroyy.net/terms")
@@ -312,6 +312,8 @@ struct AiProPaywallCard: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(t.textSecondary)
                 .underline(true, color: t.textMuted.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
         }
         .buttonStyle(.plain)
     }

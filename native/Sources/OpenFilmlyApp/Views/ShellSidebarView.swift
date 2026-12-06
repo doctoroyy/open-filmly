@@ -202,6 +202,7 @@ struct ShellSidebarView: View {
                         ShellSidebarItem(
                             icon: item.icon,
                             label: item.label,
+                            count: count(for: item.target),
                             selected: index == selectedIndex && navHighlightAllowed
                         ) {
                             appState.shellGo(item.target)
@@ -216,7 +217,7 @@ struct ShellSidebarView: View {
                 .padding(.top, 12)
 
             // 统一 AI 入口：收敛为单一「Filmly Agent」导航项，避免底栏堆砌多个 AI 图标。
-            ShellSidebarItem(icon: .symbol("sparkles"), label: "Filmly Agent", selected: agentSelected) {
+            ShellSidebarItem(icon: .symbol("sparkles"), label: "Filmly Agent", count: nil, selected: agentSelected) {
                 // 点击 Filmly Agent 前先核验 AI Pro 买断权益。
                 appState.requireAiPro {
                     appState.shellGo(.agent)
@@ -253,6 +254,19 @@ struct ShellSidebarView: View {
         .background(t.surface1.opacity(t.isDark ? 0.65 : 0.45).ignoresSafeArea())
     }
 
+    private func count(for target: MacSidebarItem) -> Int? {
+        switch target {
+        case .recent:
+            let n = appState.libraryContinueWatching.count
+            return n > 0 ? n : nil
+        case .shelf(let shelf):
+            let n = appState.librarySnapshot.count(for: shelf)
+            return n > 0 ? n : nil
+        default:
+            return nil
+        }
+    }
+
     private var sidebarDivider: some View {
         Rectangle()
             .fill(t.divider)
@@ -268,6 +282,7 @@ private struct ShellSidebarItem: View {
 
     let icon: ShellSidebarIcon
     let label: String
+    let count: Int?
     let selected: Bool
     let onTap: () -> Void
 
@@ -286,6 +301,15 @@ private struct ShellSidebarItem: View {
                     .kerning(FilmlyTypography.defaultKerning)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let count, count > 0 {
+                    // verbatim：保持纯数字格式，不插千位逗号。
+                    Text(verbatim: "\(count)")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? t.accent.opacity(0.85) : t.textMuted)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, 10)

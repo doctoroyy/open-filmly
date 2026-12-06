@@ -822,6 +822,8 @@ private struct PlayerMobileEpisodeDrawer: View {
                                     Text("第 \(season) 季")
                                         .filmlyText(size: 12, weight: .semibold)
                                         .foregroundStyle(selected ? Color.white : PlayerPalette.white70)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .padding(.horizontal, 12)
                                         .frame(height: 34)
                                         .background(
@@ -849,6 +851,8 @@ private struct PlayerMobileEpisodeDrawer: View {
                                         .filmlyText(size: 11.5, weight: .semibold)
                                         .monospacedDigit()
                                         .foregroundStyle(selected ? Color.white : PlayerPalette.white60)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .padding(.horizontal, 10)
                                         .frame(height: 30)
                                         .background(

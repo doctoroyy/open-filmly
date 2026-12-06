@@ -182,19 +182,36 @@ public struct MediaDetailView: View {
     @ViewBuilder
     private func loaded(_ media: Media, contentWidth: CGFloat, topInset: CGFloat) -> some View {
         let isMobile = MediaDetailPlatform.isMobile
+        let backdrop = (media.backdropPath?.isEmpty == false) ? media.backdropPath : media.posterPath
+        let hasArtwork = MediaDetailCoverWithIntro<EmptyView>.hasRenderableArtwork(
+            backdrop: backdrop,
+            poster: media.posterPath,
+            imageBaseUrl: appState.config.tmdbImageBaseUrl
+        )
         let content = scrollContent(media, contentWidth: contentWidth, topInset: isMobile ? topInset : 0)
 
         if isMobile {
-            MediaDetailMobileScaffold(title: media.title, onBack: { dismiss() }) {
+            MediaDetailMobileScaffold(
+                title: media.title,
+                hasArtwork: hasArtwork,
+                onBack: { dismiss() }
+            ) {
                 content
             }
         } else {
+            #if os(macOS)
+            // macOS 外层已由 macDesktopToolbar 提供统一返回栏与标题，避免双顶栏叠加。
+            ScrollView {
+                content
+            }
+            #else
             VStack(spacing: 0) {
                 MediaDetailTopBar(title: media.title) { dismiss() }
                 ScrollView {
                     content
                 }
             }
+            #endif
         }
     }
 
@@ -358,18 +375,20 @@ private struct MediaDetailScrollOffsetKey: PreferenceKey {
 private final class MediaDetailScrollState {
     var collapse: CGFloat = 0
 
-    func update(offset: CGFloat) {
-        let next = min(1, max(0, (offset - 96) / 84))
+    func update(offset: CGFloat, hasArtwork: Bool) {
+        // 无大图封面时始终保持实底磨砂导航栏；有封面时在 24..88pt 提前完成过渡，避免按钮与状态栏/返回键重叠。
+        let next: CGFloat = hasArtwork ? min(1, max(0, (offset - 24) / 64)) : 1
         if abs(next - collapse) >= 0.02 || (next == 0 && collapse != 0) || (next == 1 && collapse != 1) {
             collapse = next
         }
     }
 }
 
-/// 顶部全出血封面时返回键透明悬浮；向下滚动后平滑过渡为磨砂导航栏与居中片名，避免返回键压住正文。
+/// 顶部全出血封面时返回键透明悬浮；向下滚动后快速平滑过渡为磨砂导航栏与居中片名，避免内容滚进状态栏或返回键。
 /// 滚动进度由独立的 `MediaDetailScrollState` 持有，确保滚动期间仅重绘顶栏而不重建 `ScrollView` 正文。
 private struct MediaDetailMobileScaffold<Content: View>: View {
     let title: String
+    let hasArtwork: Bool
     let onBack: () -> Void
     @ViewBuilder let content: () -> Content
 
@@ -380,7 +399,12 @@ private struct MediaDetailMobileScaffold<Content: View>: View {
             scrollContainer
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            MediaDetailMobileTopBar(title: title, scrollState: scrollState, onBack: onBack)
+            MediaDetailMobileTopBar(title: title, hasArtwork: hasArtwork, scrollState: scrollState, onBack: onBack)
+        }
+        .onAppear {
+            if !hasArtwork {
+                scrollState.collapse = 1
+            }
         }
     }
 
@@ -393,7 +417,7 @@ private struct MediaDetailMobileScaffold<Content: View>: View {
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top
             } action: { _, offset in
-                scrollState.update(offset: offset)
+                scrollState.update(offset: offset, hasArtwork: hasArtwork)
             }
         } else {
             ScrollView {
@@ -409,7 +433,7 @@ private struct MediaDetailMobileScaffold<Content: View>: View {
             }
             .coordinateSpace(name: mediaDetailScrollSpace)
             .onPreferenceChange(MediaDetailScrollOffsetKey.self) { offset in
-                scrollState.update(offset: offset)
+                scrollState.update(offset: offset, hasArtwork: hasArtwork)
             }
         }
     }
@@ -419,17 +443,18 @@ private struct MediaDetailMobileTopBar: View {
     @Environment(\.filmlyTokens) private var t
 
     let title: String
+    let hasArtwork: Bool
     let scrollState: MediaDetailScrollState
     let onBack: () -> Void
 
     var body: some View {
-        let collapse = scrollState.collapse
+        let collapse = hasArtwork ? scrollState.collapse : 1
         HStack(spacing: 0) {
             MediaDetailTapScale(pressedScale: 0.92, action: onBack) {
                 ZStack {
                     // Color.lerp(黑 42% → 表层 94%)。
                     Circle().fill(Color.black.opacity(0.42)).opacity(1 - collapse)
-                    Circle().fill(t.surface1.opacity(0.94)).opacity(collapse)
+                    Circle().fill(t.surface1.opacity(0.96)).opacity(collapse)
                     Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8).opacity(1 - collapse)
                     Circle().strokeBorder(t.borderSubtle, lineWidth: 0.8).opacity(collapse)
                     MediaDetailIcon(systemName: "chevron.left", size: 26, scale: 0.56)
@@ -463,12 +488,19 @@ private struct MediaDetailMobileTopBar: View {
         }
         .padding(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
         .background {
-            // 顶栏本体留在安全区内，底色与磨砂向上延伸盖住状态栏区域。
+            // 顶栏本体留在安全区内，底色与磨砂向上延伸盖住状态栏区域，完全挡住滚上来的按钮/正文。
             ZStack {
+                if collapse < 0.99 {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.42 * (1 - collapse)), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
                 if collapse > 0.01 {
                     Rectangle().fill(.ultraThinMaterial).opacity(collapse)
                 }
-                t.canvas.opacity(0.92 * collapse)
+                t.canvas.opacity(0.97 * collapse)
             }
             .ignoresSafeArea(.container, edges: .top)
         }
@@ -567,7 +599,7 @@ private struct MediaDetailCoverWithIntro<Intro: View>: View {
         min(upper, max(lower, value))
     }
 
-    private func isRenderableArtworkPath(_ raw: String?) -> Bool {
+    static func isRenderableArtworkPath(_ raw: String?, imageBaseUrl: String) -> Bool {
         let value = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !value.hasPrefix("demo://") else { return false }
         if MediaDetailLibrary.networkImageUrl(value, size: "w780", imageBaseUrl: imageBaseUrl) != nil {
@@ -577,9 +609,14 @@ private struct MediaDetailCoverWithIntro<Intro: View>: View {
         return value.hasPrefix("file://") || (value.hasPrefix("/") && value.dropFirst().contains("/"))
     }
 
+    static func hasRenderableArtwork(backdrop: String?, poster: String?, imageBaseUrl: String) -> Bool {
+        isRenderableArtworkPath(backdrop, imageBaseUrl: imageBaseUrl)
+            || isRenderableArtworkPath(poster, imageBaseUrl: imageBaseUrl)
+    }
+
     var body: some View {
         let isMobile = MediaDetailPlatform.isMobile
-        let hasArtwork = isRenderableArtworkPath(backdrop) || isRenderableArtworkPath(poster)
+        let hasArtwork = Self.hasRenderableArtwork(backdrop: backdrop, poster: poster, imageBaseUrl: imageBaseUrl)
         let hPad: CGFloat = isMobile ? 16 : 36
 
         if hasArtwork {
@@ -973,6 +1010,8 @@ private struct MediaDetailIntro: View {
                     .font(.system(size: large ? 15 : 13.5, weight: .bold))
                     .tracking(-0.2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: !large, vertical: false)
             }
             .foregroundStyle(filled ? t.onPrimary : t.textPrimary)
             .padding(.horizontal, large ? 20 : 18)
@@ -1046,6 +1085,8 @@ private struct MediaDetailClampedOverview: View {
                             Text("更多")
                                 .font(.system(size: Self.fontSize, weight: .semibold))
                                 .foregroundStyle(t.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .frame(height: Self.lineHeight)
                                 .contentShape(Rectangle())
                         }
@@ -1135,6 +1176,8 @@ private struct MediaDetailFullOverview: View {
                     Text("关闭")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(t.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 12)
                         .frame(height: 40)
                         .contentShape(Rectangle())
@@ -1299,6 +1342,8 @@ private struct MediaDetailCastRow: View {
                         .font(.system(size: 13, weight: .semibold))
                         .mediaDetailLineHeight(fontSize: 13)
                         .foregroundStyle(t.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)

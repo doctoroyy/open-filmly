@@ -160,7 +160,7 @@ public struct HomeView: View {
                 .foregroundStyle(t.textPrimary)
                 .libraryLineHeight(21)
                 .padding(.top, 22)
-            Text("添加 NAS、WebDAV 或本地目录后，系统将自动整理并生成高清海报墙。")
+            Text("添加 NAS、WebDAV、OpenList、Emby 或本地目录后，系统将自动整理并生成高清海报墙。")
                 .font(.system(size: 14))
                 .kerning(0.25)
                 .lineSpacing(3.6)
@@ -254,18 +254,20 @@ private struct HomeTopBar: View {
                 }
             }
             Spacer(minLength: 12)
-            if !isMobile {
-                FilmlyCircleButton(systemName: "magnifyingglass", size: 38, iconSize: 19, circle: false, action: onSearch)
-                    .help("搜索 (⌘F)")
-                    .accessibilityLabel("搜索")
-                    .accessibilityIdentifier("home_search_button")
+            if !isMac {
+                if !isMobile {
+                    FilmlyCircleButton(systemName: "magnifyingglass", size: 38, iconSize: 19, circle: false, action: onSearch)
+                        .help("搜索 (⌘F)")
+                        .accessibilityLabel("搜索")
+                        .accessibilityIdentifier("home_search_button")
+                        .padding(.trailing, 10)
+                }
+                refreshButton(isMobile: isMobile)
+                    .help("刷新媒体库")
+                    .accessibilityLabel("刷新媒体库")
+                    .accessibilityIdentifier("home_refresh_button")
                     .padding(.trailing, 10)
             }
-            refreshButton(isMobile: isMobile)
-                .help("刷新媒体库")
-                .accessibilityLabel("刷新媒体库")
-                .accessibilityIdentifier("home_refresh_button")
-                .padding(.trailing, 10)
             FilmlyCircleButton(systemName: "plus", size: 38, iconSize: 19, circle: isMobile, action: onSources)
                 .help("添加来源")
                 .accessibilityLabel("添加来源")
@@ -273,7 +275,7 @@ private struct HomeTopBar: View {
         }
         .padding(
             EdgeInsets(
-                top: isMac ? 34 : (isMobile ? 12 : 18),
+                top: isMac ? 14 : (isMobile ? 12 : 18),
                 leading: isMobile ? 16 : 28,
                 bottom: 8,
                 trailing: isMobile ? 16 : 24
@@ -463,6 +465,8 @@ private struct HomeShelfHeader: View {
                             .monospacedDigit()
                             .kerning(0.25)
                             .foregroundStyle(t.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .libraryLineHeight(13)
                         FilmlyIcon("chevron.right", size: 18, weight: .semibold)
                             .foregroundStyle(t.textMuted)

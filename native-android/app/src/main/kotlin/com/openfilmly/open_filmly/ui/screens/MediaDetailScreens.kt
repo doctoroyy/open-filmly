@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -320,8 +321,12 @@ private fun MediaDetailLoadedContent(
     }
 
     if (isMobile) {
+        val hasArtwork = remember(media.backdropPath, media.posterPath) {
+            !(media.backdropPath.isNullOrBlank() && media.posterPath.isNullOrBlank())
+        }
         MediaDetailMobileImmersiveScaffold(
             title = media.title,
+            hasArtwork = hasArtwork,
             scrollState = scrollState,
             onBack = onBack,
             content = { body(Modifier.fillMaxSize()) }
@@ -521,15 +526,20 @@ private fun MediaDetailInfoBlock(label: String, value: String) {
 @Composable
 private fun MediaDetailMobileImmersiveScaffold(
     title: String,
+    hasArtwork: Boolean,
     scrollState: ScrollState,
     onBack: () -> Unit,
     content: @Composable () -> Unit
 ) {
     val c = FilmlyTheme.colors
     val density = LocalDensity.current
-    val collapse = remember(scrollState.value, density) {
-        val scrollDp = with(density) { scrollState.value.toDp().value }
-        ((scrollDp - 96f) / 84f).coerceIn(0f, 1f)
+    val collapse = remember(scrollState.value, density, hasArtwork) {
+        if (!hasArtwork) {
+            1f
+        } else {
+            val scrollDp = with(density) { scrollState.value.toDp().value }
+            ((scrollDp - 24f) / 64f).coerceIn(0f, 1f)
+        }
     }
 
     MediaDetailStatusBarEffect(isDarkTheme = c.isDark, collapse = collapse)
@@ -537,12 +547,20 @@ private fun MediaDetailMobileImmersiveScaffold(
     Box(modifier = Modifier.fillMaxSize()) {
         content()
 
-        // 顶栏本体留在安全区内，底色向上延伸盖住状态栏区域。
+        // 顶栏本体留在安全区内，底色向上延伸盖住状态栏区域，避免正文中段按钮滑入状态栏造成遮挡。
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(c.canvas.copy(alpha = 0.92f * collapse))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.42f * (1f - collapse)),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .background(c.canvas.copy(alpha = 0.97f * collapse))
                 .drawBehind {
                     if (collapse > 0.01f) {
                         val y = size.height - 0.3.dp.toPx()

@@ -235,6 +235,8 @@ struct MediaDetailRematchDialog: View {
             Text(label)
                 .font(.system(size: 12, weight: selected ? .semibold : .medium))
                 .foregroundStyle(selected ? t.onPrimary : t.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14)
                 .frame(height: 30)
                 .background {

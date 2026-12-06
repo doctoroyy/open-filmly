@@ -85,14 +85,16 @@ public struct LocalFoldersView: View {
                         icon: "arrow.clockwise",
                         loading: scanning,
                         expanded: true,
+                        horizontalPadding: 12,
                         action: scanning || folders.isEmpty ? nil : { Task { await scanAll() } }
                     )
                     .accessibilityIdentifier("local_folders_scan_button")
                     SourcesButton(
-                        enriching ? "抓取中…" : "重新匹配元数据",
+                        enriching ? "抓取中…" : "补全元数据",
                         icon: "sparkles",
                         loading: enriching,
                         expanded: true,
+                        horizontalPadding: 12,
                         action: enriching ? nil : { Task { await refreshMetadata(forceAll: true) } }
                     )
                     .accessibilityIdentifier("local_folders_refresh_metadata_button")

@@ -91,10 +91,12 @@ struct MediaDetailSeasonBrowser: View {
                     Text("第\(season.number)季")
                         .font(.system(size: 17, weight: selected ? .bold : .medium))
                         .tracking(-0.3)
+                        .lineLimit(1)
                         .mediaDetailLineHeight(fontSize: 17)
                         .foregroundStyle(selected ? t.textPrimary : t.textMuted)
                     Text("\(season.episodes.count)集")
                         .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
                         .foregroundStyle(selected ? t.textSecondary : t.textMuted.opacity(0.78))
                 }
                 .padding(.top, 4)
@@ -317,6 +319,8 @@ struct MediaDetailEpisodeSheet: View {
                     Text("播放本集")
                         .font(.system(size: 14, weight: .semibold))
                         .tracking(-0.2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .foregroundStyle(t.onAccent)
                 .frame(maxWidth: .infinity)

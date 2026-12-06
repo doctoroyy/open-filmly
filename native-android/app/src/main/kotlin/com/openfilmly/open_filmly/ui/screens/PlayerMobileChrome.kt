@@ -1018,7 +1018,9 @@ private fun PlayerMobileSubtitleDrawerContent(
                     Text(
                         text = "+ 外挂",
                         color = PlayerPalette.activeBlue,
-                        style = filmlyTextStyle(13, FontWeight.SemiBold)
+                        style = filmlyTextStyle(13, FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1123,7 +1125,9 @@ private fun PlayerMobileEpisodeDrawerContent(model: PlayerSessionModel) {
                         Text(
                             text = "第 $season 季",
                             color = if (selected) Color.White else PlayerPalette.white70,
-                            style = filmlyTextStyle(12, FontWeight.SemiBold)
+                            style = filmlyTextStyle(12, FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1150,7 +1154,9 @@ private fun PlayerMobileEpisodeDrawerContent(model: PlayerSessionModel) {
                         Text(
                             text = layout.pageLabel(page),
                             color = if (selected) Color.White else PlayerPalette.white60,
-                            style = filmlyTextStyle(11.5, FontWeight.SemiBold, tabularFigures = true)
+                            style = filmlyTextStyle(11.5, FontWeight.SemiBold, tabularFigures = true),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

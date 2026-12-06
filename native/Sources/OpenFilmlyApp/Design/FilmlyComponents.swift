@@ -194,11 +194,14 @@ public struct FilmlyButton: View {
                     .font(.system(size: 14, weight: .semibold))
                     .kerning(-0.2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
             }
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, horizontalPadding)
             .frame(height: height)
             .frame(maxWidth: fullWidth ? .infinity : nil)
+            .fixedSize(horizontal: !fullWidth, vertical: false)
             .background(shape.fill(backgroundColor))
             .overlay(shape.strokeBorder(borderColor, lineWidth: borderColor == .clear ? 0 : FilmlyThemeTokens.borderWidth))
             .contentShape(shape)
@@ -334,6 +337,8 @@ public struct FilmlySegmentedControl<Option: Identifiable & Hashable>: View {
                             .filmlyText(size: 12.5, weight: isSelected ? .bold : .medium, kerning: -0.1)
                             .foregroundStyle(isSelected ? t.textPrimary : t.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .allowsTightening(true)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 9)
@@ -976,6 +981,8 @@ public struct FilmlyChip: View {
                     .filmlyText(size: 13, weight: selected ? .bold : .semibold, kerning: -0.1)
                     .foregroundStyle(selected ? t.onPrimary : t.textPrimary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let count, count > 0 {
                     // 用 verbatim，避免本地化把 2278 显示成「2,278」。
                     Text(verbatim: String(count))
@@ -983,6 +990,8 @@ public struct FilmlyChip: View {
                         .kerning(FilmlyTypography.defaultKerning)
                         .monospacedDigit()
                         .foregroundStyle(selected ? t.onPrimary.opacity(0.72) : t.textMuted)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.leading, 5)
                 }
             }

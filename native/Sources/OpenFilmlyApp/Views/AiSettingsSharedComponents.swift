@@ -408,10 +408,13 @@ struct AiSetButton: View {
                 AiSetTypography.text(label, size: 14, weight: .semibold, tracking: -0.2)
                     .foregroundStyle(style.fg)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
             }
             .padding(.horizontal, horizontalPadding + (style.border == nil ? 0 : FilmlyThemeTokens.borderWidth))
             .frame(maxWidth: expanded ? .infinity : nil)
             .frame(height: height)
+            .fixedSize(horizontal: !expanded, vertical: false)
             .background(RoundedRectangle(cornerRadius: radius).fill(style.bg))
             .overlay {
                 if let border = style.border {
@@ -583,6 +586,7 @@ struct AiSetBadge: View {
                 AiSetIcon(systemName: icon, pointSize: 9, box: 11, color: fg)
             }
             AiSetLine(label, 10.5, .bold, color: fg, tracking: 0.4)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, horizontalPadding + FilmlyThemeTokens.borderWidth)
         .padding(.vertical, verticalPadding + FilmlyThemeTokens.borderWidth)
