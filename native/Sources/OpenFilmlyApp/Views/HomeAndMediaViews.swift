@@ -390,6 +390,8 @@ private struct HomeCategoryChip: View {
                         .monospacedDigit()
                         .kerning(0.25)
                         .foregroundStyle(t.textMuted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.leading, 5)
                 }
             }
@@ -628,6 +630,8 @@ private struct HomeContinueCard: View {
                 .monospacedDigit()
                 .kerning(0.25)
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .libraryLineHeight(11)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
@@ -949,6 +953,8 @@ public struct MediaPosterCard: View {
                 .monospacedDigit()
                 .kerning(0.25)
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .libraryLineHeight(10.5, 1.1)
         }
         .padding(.horizontal, 6)
@@ -961,6 +967,8 @@ public struct MediaPosterCard: View {
             .font(.system(size: 10, weight: .semibold))
             .kerning(0.25)
             .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .libraryLineHeight(10, 1.1)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)

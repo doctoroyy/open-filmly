@@ -1229,6 +1229,8 @@ private fun EmbeddedModelManagerCard(state: AppState) {
                 text = String.format("正在下载：%.1f MB / %.1f MB (%.0f%%)", doneMb, totalMb, p.fraction * 100f),
                 color = c.textSecondary,
                 style = filmlyTextStyle(11.5),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 

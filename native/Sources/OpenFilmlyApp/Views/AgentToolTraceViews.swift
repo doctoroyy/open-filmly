@@ -141,6 +141,8 @@ struct AgentToolTraceBar: View {
                     .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(t.textMuted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.leading, 8)
             }
             Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -175,6 +177,8 @@ private struct AgentToolTraceDetailItem: View {
                         .font(.system(size: 10.5))
                         .monospacedDigit()
                         .foregroundStyle(t.textMuted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             if !trace.argumentsJson.isEmpty {

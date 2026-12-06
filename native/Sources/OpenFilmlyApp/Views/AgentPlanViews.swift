@@ -56,6 +56,8 @@ struct AgentPlanCard: View {
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(status.textColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             if !plan.description.isEmpty {
@@ -176,6 +178,7 @@ struct AgentPlanDetailPanel: View {
             Text(status.label)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(status.textColor)
+                .lineLimit(1)
                 .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
 
             if !plan.description.isEmpty {
@@ -319,6 +322,8 @@ private struct AgentPlanActionBar: View {
                     Text("正在执行…")
                         .font(.system(size: 12))
                         .foregroundStyle(t.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             case .succeeded:
                 receipt(partial: false)
@@ -366,6 +371,7 @@ private struct AgentPlanActionBar: View {
                 Text(partial ? "部分完成（含异常）" : "已验证")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(partial ? t.accent : t.success)
+                    .lineLimit(1)
                 if !summary.isEmpty {
                     Text(summary)
                         .font(.system(size: 11.5))

@@ -228,6 +228,8 @@ struct MediaDetailEpisodeCard: View {
 
             Text(episodeCode)
                 .font(.system(size: 10.5, weight: .bold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .mediaDetailLineHeight(fontSize: 10.5)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 6)
@@ -296,6 +298,8 @@ struct MediaDetailEpisodeSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(String(format: "S%02dE%02d", episode.seasonNumber, episode.episodeNumber))
                     .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .mediaDetailLineHeight(fontSize: 13)
                     .foregroundStyle(t.textMuted)
                     .padding(.bottom, 6)

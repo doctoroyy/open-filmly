@@ -195,6 +195,8 @@ public struct CompanionSheetView: View {
                                     .filmlyText(size: 11.5)
                                     .monospacedDigit()
                                     .foregroundStyle(t.textMuted)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }

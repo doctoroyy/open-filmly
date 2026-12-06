@@ -548,6 +548,8 @@ private struct LibraryRecentCard: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .kerning(0.25)
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .libraryLineHeight(11.5)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)

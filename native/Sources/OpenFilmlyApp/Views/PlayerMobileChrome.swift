@@ -204,6 +204,8 @@ struct PlayerMobileChrome: View {
                     .filmlyText(size: 11.5, weight: .semibold)
                     .monospacedDigit()
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.14)))
@@ -236,7 +238,9 @@ struct PlayerMobileChrome: View {
                     .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(.white)
-                    .frame(width: 54, alignment: .leading)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 58, alignment: .leading)
                 PlayerSlider(
                     value: current,
                     secondaryValue: buffered,
@@ -259,7 +263,9 @@ struct PlayerMobileChrome: View {
                     .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.white70)
-                    .frame(width: 54, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 58, alignment: .trailing)
             }
             HStack(spacing: 0) {
                 Button {
@@ -465,6 +471,8 @@ private struct PlayerDoubleTapHintView: View {
                 .filmlyText(size: 13.5, weight: .bold)
                 .monospacedDigit()
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             if !isBackward {
                 PlayerIcon(systemName: "forward.fill", size: 20)
             }
@@ -491,17 +499,21 @@ private struct PlayerSeekHud: View {
                     .filmlyText(size: 13, weight: .bold)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.hudBlue)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             Text("\(PlayerFormatting.formatDuration(milliseconds: targetMs)) / \(PlayerFormatting.formatDuration(milliseconds: durationMs))")
                 .filmlyText(size: 15, weight: .bold)
                 .monospacedDigit()
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.top, 4)
             PlayerLinearProgress(value: progress, height: 3.5, color: PlayerPalette.hudBlue)
                 .padding(.top, 10)
         }
         .padding(EdgeInsets(top: 13, leading: 18, bottom: 14, trailing: 18))
-        .frame(width: 196)
+        .frame(minWidth: 216)
         .playerGlass(radius: 16, tintOpacity: 0.8, borderOpacity: 0.14)
         .accessibilityIdentifier("player_seek_hud")
     }
@@ -528,11 +540,13 @@ private struct PlayerVerticalHud: View {
                 .filmlyText(size: 12.5, weight: .bold)
                 .monospacedDigit()
                 .foregroundStyle(.white)
-                .frame(width: 38, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 46, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
-        .frame(width: 188)
+        .frame(width: 208)
         .playerGlass(radius: 16, tintOpacity: 0.8, borderOpacity: 0.14)
         .accessibilityIdentifier(isBrightness ? "player_brightness_hud" : "player_volume_hud")
     }
@@ -798,6 +812,7 @@ private struct PlayerMobileSubtitleDrawer: View {
         Text(text)
             .filmlyText(size: 12, weight: .semibold)
             .foregroundStyle(PlayerPalette.white54)
+            .lineLimit(1)
     }
 }
 
@@ -897,6 +912,8 @@ private struct PlayerMobileEpisodeDrawer: View {
                     .filmlyText(size: 11.5, weight: .bold)
                     .monospacedDigit()
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(

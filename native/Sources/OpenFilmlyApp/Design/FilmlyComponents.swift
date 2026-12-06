@@ -574,6 +574,8 @@ public struct FilmlySectionHeader: View {
                         Text(trailingLabel)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(t.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

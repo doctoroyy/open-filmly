@@ -404,6 +404,7 @@ private struct MediaDetailRematchResultCard: View {
                     }
                     Text(result.releaseDate.count >= 4 ? String(result.releaseDate.prefix(4)) : "未知年份")
                         .font(.system(size: 12))
+                        .lineLimit(1)
                         .mediaDetailLineHeight(fontSize: 12)
                         .foregroundStyle(t.textMuted)
                         .padding(.top, 4)
@@ -466,6 +467,8 @@ private struct MediaDetailRematchResultCard: View {
         Text(isMovie ? "电影" : "电视剧")
             .font(.system(size: 10.5, weight: .bold))
             .tracking(0.4)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .mediaDetailLineHeight(fontSize: 10.5)
             .foregroundStyle(isMovie ? t.accent : t.textSecondary)
             .padding(.horizontal, 6)

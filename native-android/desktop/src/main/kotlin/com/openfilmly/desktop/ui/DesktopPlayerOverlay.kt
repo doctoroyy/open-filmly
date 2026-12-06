@@ -295,7 +295,13 @@ fun DesktopPlayerOverlay(
                 val curMs = snap.positionMs.coerceIn(0L, effectiveDurationMs.coerceAtLeast(0L)).toFloat()
                 val fraction = (curMs / totalMs).coerceIn(0f, 1f)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(PlayerFormatting.formatDuration(snap.positionMs), color = Color.White, fontSize = 12.sp)
+                    Text(
+                        PlayerFormatting.formatDuration(snap.positionMs),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
@@ -335,7 +341,13 @@ fun DesktopPlayerOverlay(
                                 .border(1.5.dp, DesktopPlayerColors.accent, CircleShape)
                         )
                     }
-                    Text(PlayerFormatting.formatDuration(effectiveDurationMs), color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp)
+                    Text(
+                        PlayerFormatting.formatDuration(effectiveDurationMs),
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

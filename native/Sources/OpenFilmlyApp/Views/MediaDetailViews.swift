@@ -825,6 +825,8 @@ private struct MediaDetailIntro: View {
                                 .foregroundStyle(t.ratingGold)
                             Text(rating)
                                 .font(.system(size: 12, weight: .bold).monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .mediaDetailLineHeight(fontSize: 12)
                                 .foregroundStyle(t.isDark ? t.ratingGold : Color(argb: 0xFFA0_5B09))
                         }
@@ -1498,6 +1500,8 @@ private struct MediaDetailRelatedCard: View {
                         .foregroundStyle(Color(argb: 0xFFF0_A84B))
                     Text(rating)
                         .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .mediaDetailTightLine(fontSize: 10.5, multiple: 1.1)
                         .foregroundStyle(Color.white)
                 }
@@ -1511,6 +1515,8 @@ private struct MediaDetailRelatedCard: View {
             if episodeCount > 0 {
                 Text("共\(episodeCount)集")
                     .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .mediaDetailTightLine(fontSize: 10, multiple: 1.1)
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 6)

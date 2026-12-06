@@ -219,6 +219,8 @@ private struct ShellGlobalSearchResultTile: View {
                         .filmlyText(size: 13, weight: .semibold)
                         .monospacedDigit()
                         .foregroundStyle(t.ratingGold)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(8)

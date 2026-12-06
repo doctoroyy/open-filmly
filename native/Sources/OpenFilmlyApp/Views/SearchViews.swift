@@ -206,6 +206,8 @@ private struct SearchResultRow: View {
                             Text(media.year)
                                 .font(.system(size: 12))
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .smcMetrics(12)
                                 .foregroundStyle(t.textSecondary)
                         }
@@ -216,6 +218,8 @@ private struct SearchResultRow: View {
                                 Text(rating)
                                     .font(.system(size: 12, weight: .semibold))
                                     .monospacedDigit()
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .smcMetrics(12)
                                     .foregroundStyle(t.textSecondary)
                             }

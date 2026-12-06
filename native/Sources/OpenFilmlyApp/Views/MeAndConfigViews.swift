@@ -763,6 +763,7 @@ public struct ConfigView: View {
                         Text(exportingDiagnostics ? "正在打包诊断日志…" : "导出诊断日志")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(t.textPrimary)
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if exportingDiagnostics {
                             ProgressView()

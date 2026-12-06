@@ -442,6 +442,8 @@ struct AgentStreamingPulseBar: View {
                         .font(.system(size: 8, weight: .bold))
                     Text("停止生成")
                         .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(t.textSecondary)
                 .padding(.horizontal, 9)

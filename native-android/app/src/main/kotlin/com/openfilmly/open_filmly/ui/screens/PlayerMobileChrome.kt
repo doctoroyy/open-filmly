@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -418,7 +419,7 @@ private fun PlayerSeekHud(targetMs: Long, originMs: Long, durationMs: Long) {
         Column(
             modifier = Modifier
                 .semantics { testTag = "player_seek_hud" }
-                .width(196.dp)
+                .widthIn(min = 216.dp)
                 .playerGlassBox(radius = 16.dp, alpha = 0.80f, borderAlpha = 0.14f)
                 .padding(start = 18.dp, top = 13.dp, end = 18.dp, bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -433,14 +434,18 @@ private fun PlayerSeekHud(targetMs: Long, originMs: Long, durationMs: Long) {
                 Text(
                     text = "$sign${diffSec}s",
                     color = PlayerPalette.hudBlue,
-                    style = filmlyTextStyle(13, FontWeight.Bold, tabularFigures = true)
+                    style = filmlyTextStyle(13, FontWeight.Bold, tabularFigures = true),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "${PlayerFormatting.formatDuration(targetMs)} / ${PlayerFormatting.formatDuration(durationMs)}",
                 color = Color.White,
-                style = filmlyTextStyle(15, FontWeight.Bold, tabularFigures = true)
+                style = filmlyTextStyle(15, FontWeight.Bold, tabularFigures = true),
+                maxLines = 1,
+                softWrap = false
             )
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
@@ -479,7 +484,7 @@ private fun PlayerVerticalHud(isBrightness: Boolean, brightness: Float, volume: 
         Row(
             modifier = Modifier
                 .semantics { testTag = if (isBrightness) "player_brightness_hud" else "player_volume_hud" }
-                .width(188.dp)
+                .width(208.dp)
                 .playerGlassBox(radius = 16.dp, alpha = 0.80f, borderAlpha = 0.14f)
                 .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -501,7 +506,9 @@ private fun PlayerVerticalHud(isBrightness: Boolean, brightness: Float, volume: 
                 color = Color.White,
                 style = filmlyTextStyle(12.5, FontWeight.Bold, tabularFigures = true),
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(38.dp)
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 46.dp)
             )
         }
     }
@@ -616,7 +623,9 @@ private fun PlayerMobileBottomBar(model: PlayerSessionModel) {
                 text = PlayerFormatting.formatDuration(model.positionMs),
                 color = Color.White,
                 style = filmlyTextStyle(12, FontWeight.Medium, tabularFigures = true),
-                modifier = Modifier.width(54.dp)
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 58.dp)
             )
             PlayerProgressSlider(
                 valueMs = model.positionMs,
@@ -632,7 +641,9 @@ private fun PlayerMobileBottomBar(model: PlayerSessionModel) {
                 color = PlayerPalette.white70,
                 style = filmlyTextStyle(12, FontWeight.Medium, tabularFigures = true),
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(54.dp)
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 58.dp)
             )
         }
         Row(

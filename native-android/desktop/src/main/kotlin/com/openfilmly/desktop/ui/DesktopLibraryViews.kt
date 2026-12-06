@@ -229,7 +229,9 @@ private fun DesktopContinueCard(state: DesktopAppState, item: ContinueWatchingIt
                 Text(
                     text = "${PlayerFormatting.formatDuration(item.progress.positionMs.toLong())} / ${PlayerFormatting.formatDuration(item.progress.durationMs.toLong())}",
                     color = Color.White,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             // 底部琥珀色进度条
@@ -444,7 +446,14 @@ fun DesktopDetailView(state: DesktopAppState, ui: DesktopUiState, mediaId: Strin
                                         .background(Color.Black.copy(alpha = 0.62f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("E%02d".format(ep.episodeNumber), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "E%02d".format(ep.episodeNumber),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(8.dp))

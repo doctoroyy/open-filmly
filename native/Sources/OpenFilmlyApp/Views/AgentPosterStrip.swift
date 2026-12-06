@@ -243,6 +243,8 @@ private struct AgentEvidenceTag: View {
         Text(evidence.label)
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(foreground)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.72)))

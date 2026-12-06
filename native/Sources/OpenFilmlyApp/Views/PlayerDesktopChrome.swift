@@ -163,6 +163,8 @@ struct PlayerDesktopChrome: View {
                         .filmlyText(size: 11.5, weight: .semibold)
                         .monospacedDigit()
                         .foregroundStyle(PlayerPalette.chromeFg)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 9)
                         .frame(height: 26)
                         .background(Capsule().fill(Color.white.opacity(0.12)))
@@ -220,7 +222,9 @@ struct PlayerDesktopChrome: View {
                     .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.chromeFg)
-                    .frame(width: 64, alignment: .leading)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 64, alignment: .leading)
                 PlayerSlider(
                     value: current,
                     range: 0...(total <= 0 ? 1 : total),
@@ -240,7 +244,9 @@ struct PlayerDesktopChrome: View {
                     .filmlyText(size: 12, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.chromeDim)
-                    .frame(width: 64, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 64, alignment: .trailing)
             }
 
             // 控制行：音量 | 1.0x |     ▶     | 全屏 音轨 伴看 字幕 选集
@@ -623,6 +629,7 @@ private struct PlayerDesktopEpisodeRow: View {
                 Text("正在播放")
                     .filmlyText(size: 10, weight: .bold)
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity)
                     .background(Color.black.opacity(0.54))
@@ -679,11 +686,15 @@ struct PlayerSpeedPopover: View {
                 Text("播放速度")
                     .filmlyText(size: 14, weight: .bold)
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
                 Text(PlayerFormatting.formatRate(PlayerFormatting.clampRate(draftRate)))
                     .filmlyText(size: 14, weight: .bold)
                     .monospacedDigit()
                     .foregroundStyle(PlayerPalette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             HStack(spacing: 0) {
                 PlayerIconButton(systemName: "minus", size: 18, color: PlayerPalette.white70, help: "减速") {
