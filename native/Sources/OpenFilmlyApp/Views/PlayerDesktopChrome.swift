@@ -91,12 +91,14 @@ struct PlayerDesktopChrome: View {
         .animation(.easeOut(duration: 0.15), value: model.toast)
         #if os(macOS)
         .onAppear {
-            isFullScreen = (NSApp.keyWindow ?? NSApp.mainWindow)?.styleMask.contains(.fullScreen) == true
+            isFullScreen = PlayerWindowActions.isFullScreen
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            guard let win = note.object as? NSWindow, win === PlayerWindowRegistry.shared.window else { return }
             isFullScreen = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            guard let win = note.object as? NSWindow, win === PlayerWindowRegistry.shared.window else { return }
             isFullScreen = false
         }
         #endif
@@ -128,6 +130,8 @@ struct PlayerDesktopChrome: View {
                             .font(.system(size: 12, weight: .bold))
                         Text("返回")
                             .filmlyText(size: 12.5, weight: .semibold)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)

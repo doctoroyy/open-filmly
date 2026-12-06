@@ -326,7 +326,7 @@ final class PlayerSessionModel {
         }
     }
 
-    /// 视图被直接移除（没走返回流程）时的兜底清理。
+    /// 视图被直接移除（例如通过系统红叉或 ⌘W 关闭独立播放窗口）时的兜底清理。
     func viewDidDisappear() {
         guard !closed else {
             FilmlyLog.debug(.playback, "PlayerView viewDidDisappear（已关闭）", ["mediaId": baseMedia.id])
@@ -335,8 +335,11 @@ final class PlayerSessionModel {
         FilmlyLog.notice(.playback, "PlayerView viewDidDisappear 触发兜底清理", ["mediaId": baseMedia.id])
         markClosing()
         restorePlatformAfterPlayback()
+        let state = appState
         Task {
             await finalizeShutdown()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await state.reloadAllData()
         }
     }
 
@@ -815,12 +818,12 @@ final class PlayerSessionModel {
     }
 
     func toggleFullScreen() {
-        ShellWindowActions.toggleFullScreen()
+        PlayerWindowActions.toggleFullScreen()
     }
 
     func toggleAlwaysOnTop() {
         alwaysOnTop.toggle()
-        ShellWindowActions.setAlwaysOnTop(alwaysOnTop)
+        PlayerWindowActions.setAlwaysOnTop(alwaysOnTop)
         showToast(alwaysOnTop ? "窗口置顶" : "取消置顶")
     }
 
@@ -1332,7 +1335,7 @@ final class PlayerSessionModel {
     // MARK: - 平台配置
 
     private func updateWindowTitle() {
-        ShellWindowActions.setTitle(title)
+        PlayerWindowActions.setTitle(title)
     }
 
     private func configurePlatformPlayback() {
@@ -1364,8 +1367,8 @@ final class PlayerSessionModel {
             ProcessInfo.processInfo.endActivity(sleepActivity)
             self.sleepActivity = nil
         }
-        ShellWindowActions.setAlwaysOnTop(false)
-        ShellWindowActions.setTitle("Open Filmly")
+        PlayerWindowActions.setAlwaysOnTop(false)
+        PlayerWindowActions.setTitle("播放器")
         NSCursor.setHiddenUntilMouseMoves(false)
         #endif
     }

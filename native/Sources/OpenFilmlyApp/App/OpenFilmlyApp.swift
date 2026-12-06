@@ -98,6 +98,17 @@ public struct OpenFilmlyApp: App {
                 .keyboardShortcut("k", modifiers: [.command])
             }
         }
+
+        // 独立桌面播放窗口：拥有隔离的 NSWindow、原生全屏与置顶状态，绝不改变媒体库主窗口的窗口尺寸或全屏状态。
+        Window("播放器", id: "player") {
+            MacPlayerWindowRoot()
+                .environment(appState)
+                .environment(\.filmlyTokens, .cinemaDark)
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1120, height: 660)
         #else
         WindowGroup {
             AppShellView()
@@ -112,3 +123,44 @@ public struct OpenFilmlyApp: App {
         #endif
     }
 }
+
+#if os(macOS)
+/// macOS 独立播放窗口宿主视图：将独立的 `NSWindow` 注册到 `PlayerWindowRegistry`，并与 `appState.activePlayback` 双向同步。
+private struct MacPlayerWindowRoot: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let playbackCtx = appState.activePlayback {
+                PlayerView(context: playbackCtx)
+                    .environment(appState)
+                    .environment(\.filmlyTokens, .cinemaDark)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            ShellWindowAccessor { window in
+                let state = appState
+                PlayerWindowRegistry.shared.register(window) {
+                    if state.activePlayback != nil {
+                        state.activePlayback = nil
+                    }
+                }
+            }
+        )
+        .aiProPaywallHost()
+        .onAppear {
+            if appState.activePlayback == nil {
+                dismissWindow(id: "player")
+            }
+        }
+        .onChange(of: appState.activePlayback == nil) { _, isClosed in
+            if isClosed {
+                dismissWindow(id: "player")
+            }
+        }
+    }
+}
+#endif

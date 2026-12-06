@@ -26,8 +26,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -35,12 +37,17 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -67,6 +74,7 @@ import com.openfilmly.desktop.platform.DesktopWindowChrome
 import com.openfilmly.desktop.state.DesktopAppState
 import com.openfilmly.desktop.state.DesktopPlaybackSession
 import com.openfilmly.desktop.state.DesktopUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private object DesktopPlayerColors {
@@ -78,30 +86,76 @@ private object DesktopPlayerColors {
 }
 
 /**
- * Windows / 桌面端全屏视频播放器覆盖层（暖琥珀主题 + LGPL LibVLC JNA 帧渲染）。
+ * Windows / 桌面端独立播放窗口视图（暖琥珀主题 + LGPL LibVLC JNA 帧渲染）。
  */
 @Composable
 fun DesktopPlayerOverlay(
     state: DesktopAppState,
     ui: DesktopUiState,
     session: DesktopPlaybackSession,
-    onToggleFullScreen: () -> Unit = {}
+    isFullScreen: Boolean = false,
+    onToggleFullScreen: () -> Unit = {},
+    onExitFullScreen: () -> Unit = {},
+    alwaysOnTop: Boolean = false,
+    onToggleAlwaysOnTop: () -> Unit = {}
 ) {
     val snap by state.player.snapshotFlow.collectAsState()
     val frame by state.player.frameBitmap.collectAsState()
     val scope = rememberCoroutineScope()
     var activeDrawer by remember { mutableStateOf<String?>(null) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val cleanTitle = TitleCleanup.cleanDisplayTitle(session.displayTitle)
+
+    fun wakeControls() {
+        controlsVisible = true
+        lastInteractionMs = System.currentTimeMillis()
+    }
+
+    LaunchedEffect(controlsVisible, lastInteractionMs, snap.isPlaying, activeDrawer, snap.errorMessage) {
+        if (controlsVisible && snap.isPlaying && activeDrawer == null && snap.errorMessage == null) {
+            delay(3000L)
+            if (System.currentTimeMillis() - lastInteractionMs >= 2900L) {
+                controlsVisible = false
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(DesktopPlayerColors.bg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent()
+                        wakeControls()
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        if (activeDrawer != null) {
+                            activeDrawer = null
+                        } else {
+                            controlsVisible = !controlsVisible
+                            if (controlsVisible) lastInteractionMs = System.currentTimeMillis()
+                        }
+                    },
+                    onDoubleTap = { onToggleFullScreen() }
+                )
+            }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                wakeControls()
                 when (event.key) {
                     Key.Escape -> {
-                        if (activeDrawer != null) activeDrawer = null else state.closePlayer()
+                        when {
+                            activeDrawer != null -> activeDrawer = null
+                            isFullScreen -> onExitFullScreen()
+                            else -> state.closePlayer()
+                        }
                         true
                     }
                     Key.Spacebar -> {
@@ -150,8 +204,14 @@ fun DesktopPlayerOverlay(
         }
 
         // 上下渐隐控制层
+        AnimatedVisibility(
+            visible = controlsVisible || !snap.isPlaying || activeDrawer != null || snap.errorMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 50dp 顶栏：磨砂返回胶囊 + 净化片名 + 全屏快捷键
+            // 50dp 顶栏：磨砂返回胶囊 + 净化片名 + 置顶 + 全屏快捷键
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,8 +231,8 @@ fun DesktopPlayerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White, modifier = Modifier.size(14.dp))
-                    Text("返回", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("返回", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
@@ -188,13 +248,36 @@ fun DesktopPlayerOverlay(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(CircleShape)
+                        .background(if (alwaysOnTop) DesktopPlayerColors.accent.copy(alpha = 0.25f) else DesktopPlayerColors.pill, CircleShape)
+                        .border(0.7.dp, if (alwaysOnTop) DesktopPlayerColors.accent else DesktopPlayerColors.pillBorder, CircleShape)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onToggleAlwaysOnTop() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.PushPin,
+                        contentDescription = if (alwaysOnTop) "取消置顶" else "窗口置顶",
+                        tint = if (alwaysOnTop) DesktopPlayerColors.accent else Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
                         .background(DesktopPlayerColors.pill, CircleShape)
                         .border(0.7.dp, DesktopPlayerColors.pillBorder, CircleShape)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable { onToggleFullScreen() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Fullscreen, contentDescription = "全屏", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(
+                        if (isFullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (isFullScreen) "退出全屏" else "全屏",
+                        tint = if (isFullScreen) DesktopPlayerColors.accent else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
@@ -312,6 +395,7 @@ fun DesktopPlayerOverlay(
                 }
             }
         }
+        }
 
         // 右侧磨砂音轨 / 字幕抽屉
         if (activeDrawer != null) {
@@ -394,6 +478,6 @@ private fun PlayerCapsuleChip(icon: androidx.compose.ui.graphics.vector.ImageVec
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }

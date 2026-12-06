@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -79,7 +80,10 @@ import com.openfilmly.desktop.state.DesktopUiState
  * 桌面端主壳层：212dp 固定侧边栏 + 40dp 顶部统一工具栏 + 主内容区 + 搜索/命令面板/播放器浮层。
  */
 @Composable
-fun DesktopAppShell(state: DesktopAppState) {
+fun DesktopAppShell(
+    state: DesktopAppState,
+    onBringPlayerToFront: () -> Unit = {}
+) {
     val ui by state.ui.collectAsState()
     val colors = DesktopPalettes.resolve(ui.config.themeMode)
 
@@ -122,7 +126,7 @@ fun DesktopAppShell(state: DesktopAppState) {
                         .background(colors.divider)
                 )
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    DesktopTopToolbar(state = state, ui = ui)
+                    DesktopTopToolbar(state = state, ui = ui, onBringPlayerToFront = onBringPlayerToFront)
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         DesktopRouteContent(state = state, ui = ui)
                     }
@@ -134,9 +138,6 @@ fun DesktopAppShell(state: DesktopAppState) {
             }
             if (ui.showCommandPalette) {
                 DesktopCommandPaletteModal(state = state, ui = ui)
-            }
-            if (ui.playback != null) {
-                DesktopPlayerOverlay(state = state, ui = ui, session = ui.playback!!)
             }
 
             DesktopToastHost(ui.toastMessage)
@@ -224,6 +225,11 @@ private fun DesktopSidebar(state: DesktopAppState, ui: DesktopUiState) {
         ) {
             navItems.forEach { (label, icon, route) ->
                 val selected = ui.currentRoute == route
+                val itemCount = when (route) {
+                    DesktopRoute.Recent -> ui.continueWatching.size.takeIf { it > 0 }
+                    is DesktopRoute.Shelf -> ui.library.count(route.shelf).takeIf { it > 0 }
+                    else -> null
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -246,8 +252,21 @@ private fun DesktopSidebar(state: DesktopAppState, ui: DesktopUiState) {
                         text = label,
                         color = if (selected) c.accent else c.textPrimary,
                         fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (itemCount != null) {
+                        Text(
+                            text = itemCount.toString(),
+                            color = if (selected) c.accent.copy(alpha = 0.85f) else c.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -315,13 +334,17 @@ private fun SidebarFooterIconButton(icon: ImageVector, selected: Boolean, onClic
 }
 
 @Composable
-private fun DesktopTopToolbar(state: DesktopAppState, ui: DesktopUiState) {
+private fun DesktopTopToolbar(
+    state: DesktopAppState,
+    ui: DesktopUiState,
+    onBringPlayerToFront: () -> Unit
+) {
     val c = LocalDesktopColors.current
     val title = when (val r = ui.currentRoute) {
         DesktopRoute.Home -> "媒体库"
         DesktopRoute.Recent -> "最近观看"
         is DesktopRoute.Shelf -> r.shelf.label
-        is DesktopRoute.Detail -> "作品详情"
+        is DesktopRoute.Detail -> ui.library.mediaById(r.mediaId)?.title?.takeIf { it.isNotBlank() } ?: "作品详情"
         DesktopRoute.Sources -> "文件源"
         is DesktopRoute.EditSource -> "编辑来源"
         DesktopRoute.LocalFolders -> "本地目录"
@@ -359,8 +382,35 @@ private fun DesktopTopToolbar(state: DesktopAppState, ui: DesktopUiState) {
                 color = c.textSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (ui.playback != null) {
+                Row(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(CircleShape)
+                        .background(c.accentSoft, CircleShape)
+                        .border(0.6.dp, c.accent.copy(alpha = 0.35f), CircleShape)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onBringPlayerToFront() }
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "正在播放",
+                        color = c.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
             ToolbarActionIcon(Icons.Rounded.Search) { state.setGlobalSearchVisible(true) }
             Spacer(Modifier.width(4.dp))
             ToolbarActionIcon(Icons.Rounded.KeyboardCommandKey) { state.toggleCommandPalette() }

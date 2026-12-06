@@ -32,7 +32,12 @@ public extension AppState {
     /// 是否有模态层（播放器 / 付费墙 / 搜索浮层 / 命令面板）盖在壳层之上。
     /// Flutter 中这些层位于根导航器，壳层快捷键此时不响应。
     var shellHasBlockingOverlay: Bool {
+        #if os(macOS)
+        // macOS 使用独立播放窗口承载播放器，播放期间主窗口仍可响应搜索、返回与命令面板快捷键。
+        showAiProPaywall || showGlobalSearch || showCommandPalette
+        #else
         activePlayback != nil || showAiProPaywall || showGlobalSearch || showCommandPalette
+        #endif
     }
 
     /// 执行一条壳层快捷指令。
@@ -69,38 +74,165 @@ public extension AppState {
 
 @MainActor
 public enum ShellWindowActions {
-    /// 切换原生全屏（macOS 走 AppKit `toggleFullScreen`，与红绿灯绿色按钮一致）。
+    #if os(macOS)
+    /// 获取媒体库主窗口（排除独立的播放器窗口，确保全屏与关闭操作不会错作用到播放窗）。
+    private static var mainWindow: NSWindow? {
+        if let registered = ShellKeyMonitor.shared.window {
+            return registered
+        }
+        let playerWindow = PlayerWindowRegistry.shared.window
+        if let key = NSApp.keyWindow, key !== playerWindow { return key }
+        if let main = NSApp.mainWindow, main !== playerWindow { return main }
+        return NSApp.windows.first { $0 !== playerWindow && $0.canBecomeMain }
+    }
+    #endif
+
+    /// 切换主窗口原生全屏（macOS 走 AppKit `toggleFullScreen`，与红绿灯绿色按钮一致）。
     public static func toggleFullScreen() {
         #if os(macOS)
-        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil)
+        mainWindow?.toggleFullScreen(nil)
         #endif
     }
 
     public static func minimize() {
         #if os(macOS)
-        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.miniaturize(nil)
+        mainWindow?.miniaturize(nil)
         #endif
     }
 
     public static func setAlwaysOnTop(_ value: Bool) {
         #if os(macOS)
-        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.level = value ? .floating : .normal
+        mainWindow?.level = value ? .floating : .normal
         #endif
     }
 
     public static func setTitle(_ title: String) {
         #if os(macOS)
-        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.title = title
+        mainWindow?.title = title
         #endif
     }
 
-    /// 缩放（最大化）窗口，等价双击标题栏 / 绿色按钮的 zoom。
+    /// 缩放（最大化）主窗口，等价双击标题栏 / 绿色按钮的 zoom。
     public static func toggleMaximize() {
         #if os(macOS)
-        (ShellKeyMonitor.shared.window ?? NSApp.keyWindow ?? NSApp.mainWindow)?.zoom(nil)
+        mainWindow?.zoom(nil)
         #endif
     }
 }
+
+/// 独立播放器窗口操作入口（macOS 仅作用于 `PlayerWindowRegistry.shared.window`，彻底隔离主窗口状态）。
+@MainActor
+public enum PlayerWindowActions {
+    public static var isFullScreen: Bool {
+        #if os(macOS)
+        return PlayerWindowRegistry.shared.window?.styleMask.contains(.fullScreen) == true
+        #else
+        return false
+        #endif
+    }
+
+    public static func toggleFullScreen() {
+        #if os(macOS)
+        PlayerWindowRegistry.shared.window?.toggleFullScreen(nil)
+        #endif
+    }
+
+    public static func exitFullScreenIfNeeded() {
+        #if os(macOS)
+        guard let window = PlayerWindowRegistry.shared.window,
+              window.styleMask.contains(.fullScreen) else { return }
+        window.toggleFullScreen(nil)
+        #endif
+    }
+
+    public static func setAlwaysOnTop(_ value: Bool) {
+        #if os(macOS)
+        PlayerWindowRegistry.shared.window?.level = value ? .floating : .normal
+        #endif
+    }
+
+    public static func setTitle(_ title: String) {
+        #if os(macOS)
+        PlayerWindowRegistry.shared.window?.title = title
+        #endif
+    }
+
+    public static func bringToFront() {
+        #if os(macOS)
+        guard let window = PlayerWindowRegistry.shared.window else { return }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        #endif
+    }
+
+    public static func closeWindow() {
+        #if os(macOS)
+        PlayerWindowRegistry.shared.window?.close()
+        #endif
+    }
+}
+
+#if os(macOS)
+/// 维护 macOS 独立播放窗口的唯一引用与生命周期通知，避免与主窗口共享 `NSWindow`。
+@MainActor
+public final class PlayerWindowRegistry {
+    public static let shared = PlayerWindowRegistry()
+
+    public private(set) weak var window: NSWindow?
+    private weak var configuredWindow: NSWindow?
+    private var closeObserver: NSObjectProtocol?
+
+    private init() {}
+
+    public func register(_ window: NSWindow, onWillClose: @escaping @MainActor () -> Void) {
+        self.window = window
+        guard configuredWindow !== window else { return }
+        configuredWindow = window
+
+        window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        window.backgroundColor = .black
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.tabbingMode = .disallowed
+        window.contentMinSize = NSSize(width: 720, height: 420)
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(buttonType) {
+                button.isHidden = false
+                button.isEnabled = true
+            }
+        }
+
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
+        }
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            Task { @MainActor in
+                if let self, let window {
+                    self.unregisterIfMatching(window)
+                }
+                onWillClose()
+            }
+        }
+    }
+
+    public func unregisterIfMatching(_ window: NSWindow) {
+        guard self.window === window || self.configuredWindow === window else { return }
+        self.window = nil
+        self.configuredWindow = nil
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 

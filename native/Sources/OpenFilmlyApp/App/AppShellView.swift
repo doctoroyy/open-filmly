@@ -15,6 +15,10 @@ import UIKit
 public struct AppShellView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(AppState.self) private var appState
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    #endif
 
     @State private var palette = ShellCommandPaletteModel()
 
@@ -95,6 +99,18 @@ public struct AppShellView: View {
         .onChange(of: appState.showCommandPalette, initial: true) { _, shown in
             if shown { palette.prepareForPresentation() }
         }
+        #if os(macOS)
+        .onChange(of: appState.activePlayback?.id, initial: true) { _, activeId in
+            if activeId != nil {
+                openWindow(id: "player")
+                Task { @MainActor in
+                    PlayerWindowActions.bringToFront()
+                }
+            } else {
+                dismissWindow(id: "player")
+            }
+        }
+        #endif
         #if os(iOS)
         .onChange(of: appState.activePlayback != nil) { _, isPlaying in
             ShellOrientationLock.playbackPresentationDidChange(isPlaying: isPlaying)
@@ -275,26 +291,23 @@ public struct AppShellView: View {
                 Spacer(minLength: 0)
             }
             .accessibilityHidden(true)
-
-            if let playbackCtx = appState.activePlayback {
-                PlayerView(context: playbackCtx)
-                    .environment(appState)
-                    .environment(\.filmlyTokens, .cinemaDark)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .zIndex(100)
-                    .transition(.opacity.animation(.easeInOut(duration: 0.18)))
-            }
             #endif
         }
     }
 
     #if os(macOS)
-    /// macOS 桌面端统一顶栏：导航返回、居中拖窗热区、搜索/命令面板/刷新/主题快速切换。
+    /// macOS 桌面端统一顶栏：导航返回、居中拖窗热区、播放窗快捷呼出、搜索/命令面板/刷新/主题快速切换。
     private var macDesktopToolbar: some View {
         HStack(spacing: 6) {
             if appState.shellCanPop {
-                MacToolbarIconButton(systemName: "chevron.left", tooltip: "返回 (⌥←)", identifier: "mac_toolbar_back_button") {
-                    appState.shellGoBack()
+                HStack(spacing: 6) {
+                    MacToolbarIconButton(systemName: "chevron.left", tooltip: "返回 (⌥←)", identifier: "mac_toolbar_back_button") {
+                        appState.shellGoBack()
+                    }
+                    Text(macToolbarTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tokens.textSecondary)
+                        .lineLimit(1)
                 }
             } else {
                 Text(macToolbarTitle)
@@ -308,6 +321,34 @@ public struct AppShellView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 6) {
+                if let active = appState.activePlayback {
+                    Button {
+                        openWindow(id: "player")
+                        PlayerWindowActions.bringToFront()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(tokens.accent)
+                            Text("正在播放")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(tokens.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .fixedSize()
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background(Capsule().fill(tokens.accentSoft))
+                        .overlay(Capsule().strokeBorder(tokens.accent.opacity(0.35), lineWidth: 0.6))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .shellPointingHandCursor()
+                    .help("回到正在播放的窗口：\(active.media.title)")
+                    .accessibilityLabel("正在播放：\(active.media.title)")
+                    .accessibilityIdentifier("mac_toolbar_now_playing_button")
+                }
+
                 MacToolbarIconButton(systemName: "magnifyingglass", tooltip: "全局搜索 (⌘F)", identifier: "mac_toolbar_search_button") {
                     appState.performShellCommand(.openSearch)
                 }
@@ -339,17 +380,45 @@ public struct AppShellView: View {
     }
 
     private var macToolbarTitle: String {
-        switch appState.selectedMacItem ?? .home {
-        case .home: return "媒体库"
-        case .recent: return "最近观看"
-        case .shelf(let s): return s.label
-        case .sources: return "文件源"
-        case .search, .askFilmly: return "搜索与发现"
-        case .agent, .intelligence: return "Filmly Agent"
-        case .favorites: return "收藏"
-        case .settings: return "设置"
-        case .aiSettings: return "AI 服务"
-        case .paywall: return "Filmly AI Pro"
+        switch appState.shellLocation {
+        case .root(let item):
+            switch item {
+            case .home: return "媒体库"
+            case .recent: return "最近观看"
+            case .shelf(let s): return s.label
+            case .sources: return "文件源"
+            case .search, .askFilmly: return "搜索与发现"
+            case .agent, .intelligence: return "Filmly Agent"
+            case .favorites: return "收藏"
+            case .settings: return "设置"
+            case .aiSettings: return "AI 服务"
+            case .paywall: return "Filmly AI Pro"
+            }
+        case .destination(let dest):
+            switch dest {
+            case .mediaDetail(let id):
+                if let media = appState.allMedia.first(where: { $0.id == id }), !media.title.isEmpty {
+                    return media.title
+                }
+                return "影片详情"
+            case .agentWorkbench: return "Filmly Agent"
+            case .askFilmly: return "搜索与发现"
+            case .intelligenceHub: return "Filmly Agent"
+            case .config: return "设置"
+            case .aiSettings: return "AI 服务"
+            case .paywall: return "Filmly AI Pro"
+            case .favorites: return "收藏"
+            case .recentPlayed: return "最近观看"
+            case .shelfGrid(let s): return s.label
+            case .smbBrowser(let s): return s.name.isEmpty ? "SMB" : s.name
+            case .webDavBrowser(let s): return s.name.isEmpty ? "WebDAV" : s.name
+            case .openListBrowser(let s): return s.name.isEmpty ? "OpenList" : s.name
+            case .embyBrowser(let s): return s.name.isEmpty ? "Emby" : s.name
+            case .localFolders: return "本地目录"
+            case .addResourceSource: return "添加文件源"
+            case .editResourceSource(let type, let sourceId):
+                return sourceId == nil ? "添加 \(type.label)" : "编辑 \(type.label)"
+            }
         }
     }
     #endif

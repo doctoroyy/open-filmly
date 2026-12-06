@@ -3,6 +3,9 @@ package com.openfilmly.desktop
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
@@ -13,6 +16,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.openfilmly.core.database.IntelligenceDatabase
+import com.openfilmly.core.media.TitleCleanup
 import com.openfilmly.core.models.Media
 import com.openfilmly.desktop.platform.DesktopSqlDriver
 import com.openfilmly.desktop.platform.DesktopWindowChrome
@@ -21,6 +25,7 @@ import com.openfilmly.desktop.state.DesktopPlaybackSession
 import com.openfilmly.desktop.state.DesktopRoute
 import com.openfilmly.core.diagnostics.FilmlyHangWatchdog
 import com.openfilmly.desktop.ui.DesktopAppShell
+import com.openfilmly.desktop.ui.DesktopPlayerOverlay
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
@@ -63,6 +68,7 @@ fun main(args: Array<String>) {
             size = DpSize(1280.dp, 800.dp),
             position = WindowPosition(androidx.compose.ui.Alignment.Center)
         )
+        var focusPlayerRequest by remember { mutableStateOf(0) }
 
         Window(
             onCloseRequest = {
@@ -80,7 +86,60 @@ fun main(args: Array<String>) {
             LaunchedEffect(isDark) {
                 DesktopWindowChrome.applyWindowDarkMode(window, isDark)
             }
-            DesktopAppShell(state = state)
+            DesktopAppShell(
+                state = state,
+                onBringPlayerToFront = { focusPlayerRequest += 1 }
+            )
+        }
+
+        // 独立桌面播放窗口：拥有隔离的 WindowState（全屏 / 置顶 / 尺寸均不污染主窗口）。
+        val activeSession = ui.playback
+        if (activeSession != null) {
+            val playerWindowState = rememberWindowState(
+                size = DpSize(1120.dp, 680.dp),
+                position = WindowPosition(androidx.compose.ui.Alignment.Center)
+            )
+            var alwaysOnTop by remember { mutableStateOf(false) }
+            val cleanTitle = TitleCleanup.cleanDisplayTitle(activeSession.displayTitle)
+            Window(
+                onCloseRequest = {
+                    alwaysOnTop = false
+                    state.closePlayer()
+                },
+                state = playerWindowState,
+                title = if (cleanTitle.isBlank()) "播放器" else "$cleanTitle — 播放器",
+                alwaysOnTop = alwaysOnTop
+            ) {
+                LaunchedEffect(Unit) {
+                    window.minimumSize = Dimension(720, 420)
+                    DesktopWindowChrome.applyWindowDarkMode(window, true)
+                }
+                LaunchedEffect(focusPlayerRequest, activeSession.media.id, activeSession.episode?.id) {
+                    window.toFront()
+                    window.requestFocus()
+                }
+                val isFullScreen = playerWindowState.placement == WindowPlacement.Fullscreen
+                DesktopPlayerOverlay(
+                    state = state,
+                    ui = ui,
+                    session = activeSession,
+                    isFullScreen = isFullScreen,
+                    onToggleFullScreen = {
+                        playerWindowState.placement = if (isFullScreen) {
+                            WindowPlacement.Floating
+                        } else {
+                            WindowPlacement.Fullscreen
+                        }
+                    },
+                    onExitFullScreen = {
+                        if (isFullScreen) {
+                            playerWindowState.placement = WindowPlacement.Floating
+                        }
+                    },
+                    alwaysOnTop = alwaysOnTop,
+                    onToggleAlwaysOnTop = { alwaysOnTop = !alwaysOnTop }
+                )
+            }
         }
     }
 }

@@ -242,6 +242,8 @@ struct PlayerTextButton: View {
             Text(title)
                 .filmlyText(size: fontSize, weight: weight, kerning: 0.1)
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, verticalPadding)
                 .background(Capsule().fill(Color.white.opacity(hovering ? 0.08 : 0)))
@@ -472,6 +474,8 @@ struct PlayerChoiceChip: View {
                 Text(title)
                     .filmlyText(size: 12, weight: .medium, kerning: 0.1)
                     .foregroundStyle(selected ? Color.white : PlayerPalette.white70)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
@@ -554,7 +558,10 @@ final class PlayerKeyMonitor {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard let model, let window = event.window, window.attachedSheet == nil else { return false }
+        guard let model,
+              let window = event.window,
+              window === PlayerWindowRegistry.shared.window,
+              window.attachedSheet == nil else { return false }
         // 付费墙等上层浮层打开时不拦截。
         guard !model.appState.showAiProPaywall else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -594,6 +601,9 @@ final class PlayerKeyMonitor {
                 model.dismissSpeedPopover()
             } else if model.anySidePanelOpen {
                 model.closeAllSidePanels()
+            } else if PlayerWindowActions.isFullScreen {
+                // 独立播放窗处于全屏时，Esc 优先退出全屏而不直接关闭播放器。
+                PlayerWindowActions.exitFullScreenIfNeeded()
             } else {
                 Task { await model.handleBack() }
             }
