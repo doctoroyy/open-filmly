@@ -602,7 +602,11 @@ enum ShellOrientationLock {
             meta["navCount"] = "\(nav.viewControllers.count)"
             meta["transitionCoordinator"] = "\(nav.transitionCoordinator != nil)"
             meta["popEnabled"] = "\(nav.interactivePopGestureRecognizer?.isEnabled ?? false)"
+            meta["popDelegate"] = nav.interactivePopGestureRecognizer?.delegate.map { String(describing: type(of: $0)) } ?? "nil"
             meta["popState"] = "\(nav.interactivePopGestureRecognizer?.state.rawValue ?? -1)"
+            if #available(iOS 26.0, *) {
+                meta["contentPopEnabled"] = "\(nav.interactiveContentPopGestureRecognizer?.isEnabled ?? false)"
+            }
         } else {
             meta["navFound"] = "false"
         }
@@ -668,11 +672,25 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
 struct ShellSwipeBackEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
-    func updateUIViewController(_ controller: Controller, context: Context) {}
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.install()
+    }
 
     final class Controller: UIViewController {
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
+            install()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
             install()
         }
 
@@ -681,98 +699,207 @@ struct ShellSwipeBackEnabler: UIViewControllerRepresentable {
             install()
         }
 
-        private func install() {
-            guard let navigation = navigationController,
-                  let gesture = navigation.interactivePopGestureRecognizer else { return }
-            ShellSwipeBackDelegate.attach(to: navigation, gesture: gesture)
+        func install() {
+            attachNow()
+            // SwiftUI 在隐藏导航栏的异步布局周期中会重新配置 UINavigationController，
+            // 下一轮 RunLoop 再校对一次 delegate 与 isEnabled，避免被系统悄悄重置。
+            DispatchQueue.main.async { [weak self] in
+                self?.attachNow()
+            }
+        }
+
+        private func attachNow() {
+            guard let navigation = navigationController else { return }
+            ShellSwipeBackDelegate.attach(to: navigation)
         }
     }
 }
 
-/// 保留系统原生 `interactivePopGestureRecognizer` 代理的其余手势协调与转场取消能力，
-/// 仅在隐藏导航栏场景下安全恢复 `gestureRecognizerShouldBegin` 判断，避免覆盖原代理导致 SwiftUI `NavigationStack` 右滑转场死锁。
+/// 在隐藏系统导航栏（`.toolbar(.hidden, for: .navigationBar)`）时，系统原生的 `_UINavigationInteractiveTransition`
+/// 会在 `gestureRecognizer(_:shouldReceive:)`（含 iOS 13.4+ 的触摸/事件接收回调）中直接拒收触摸。
+/// 若继续通过 `forwardingTarget` 把未实现回调转发给系统原代理，手势会在进入 `gestureRecognizerShouldBegin` 前被拦截；
+/// 因此这里直接接管边缘右滑与 iOS 26+ 全屏内容右滑（`interactiveContentPopGestureRecognizer`）的全部代理判定，
+/// 并保持 `isEnabled = true`，通过实时导航栈与转场状态守卫安全防死锁。
 final class ShellSwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
     private static let associatedKey = malloc(1)!
-    nonisolated private let lock = NSLock()
-    nonisolated(unsafe) private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
     private weak var navigationController: UINavigationController?
 
-    init(navigationController: UINavigationController, originalDelegate: (any UIGestureRecognizerDelegate)?) {
+    init(navigationController: UINavigationController) {
         self.navigationController = navigationController
-        self.originalDelegate = originalDelegate
         super.init()
     }
 
     @MainActor
-    static func attach(to navigation: UINavigationController, gesture: UIGestureRecognizer) {
+    static func attach(to navigation: UINavigationController) {
         let proxy: ShellSwipeBackDelegate
         if let existing = objc_getAssociatedObject(navigation, associatedKey) as? ShellSwipeBackDelegate {
             proxy = existing
         } else {
-            let currentDelegate = gesture.delegate
-            let original = (currentDelegate is ShellSwipeBackDelegate) ? nil : currentDelegate
-            proxy = ShellSwipeBackDelegate(navigationController: navigation, originalDelegate: original)
+            proxy = ShellSwipeBackDelegate(navigationController: navigation)
             objc_setAssociatedObject(navigation, associatedKey, proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
-        if gesture.delegate !== proxy {
-            if let current = gesture.delegate, !(current is ShellSwipeBackDelegate) {
-                proxy.updateOriginalDelegate(current)
+        proxy.navigationController = navigation
+
+        if let edgePop = navigation.interactivePopGestureRecognizer {
+            if edgePop.delegate !== proxy {
+                edgePop.delegate = proxy
             }
-            gesture.delegate = proxy
+            if !edgePop.isEnabled {
+                edgePop.isEnabled = true
+            }
         }
-        gesture.isEnabled = navigation.viewControllers.count > 1
-    }
 
-    nonisolated private func updateOriginalDelegate(_ delegate: any UIGestureRecognizerDelegate) {
-        lock.lock()
-        originalDelegate = delegate
-        lock.unlock()
-    }
-
-    nonisolated private func snapshotOriginalDelegate() -> (any UIGestureRecognizerDelegate)? {
-        lock.lock()
-        let value = originalDelegate
-        lock.unlock()
-        return value
-    }
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        MainActor.assumeIsolated {
-            guard let navigation = navigationController ?? (gestureRecognizer.view?.next as? UINavigationController) else {
-                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "missingNavigationController"])
-                return false
+        if #available(iOS 26.0, *),
+           let contentPop = navigation.interactiveContentPopGestureRecognizer {
+            if contentPop.delegate !== proxy {
+                contentPop.delegate = proxy
             }
-            // 转场动画进行中或有模态弹窗时禁止触发侧滑，防止 UIKit 转场状态机死锁。
-            guard navigation.viewControllers.count > 1 else {
+            if !contentPop.isEnabled {
+                contentPop.isEnabled = true
+            }
+        }
+    }
+
+    @MainActor
+    private func resolveNavigation(for gestureRecognizer: UIGestureRecognizer) -> UINavigationController? {
+        if let navigation = navigationController {
+            return navigation
+        }
+        var responder: UIResponder? = gestureRecognizer.view
+        while let current = responder {
+            if let nav = current as? UINavigationController {
+                return nav
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    @MainActor
+    private func isContentPopGesture(_ gestureRecognizer: UIGestureRecognizer, in navigation: UINavigationController) -> Bool {
+        if #available(iOS 26.0, *) {
+            return gestureRecognizer === navigation.interactiveContentPopGestureRecognizer
+        }
+        return false
+    }
+
+    @MainActor
+    private func canPop(in navigation: UINavigationController, logReason: Bool = false) -> Bool {
+        guard navigation.viewControllers.count > 1 else {
+            if logReason {
                 FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "count<=1"])
-                return false
             }
-            guard navigation.transitionCoordinator == nil else {
+            return false
+        }
+        guard navigation.transitionCoordinator == nil else {
+            if logReason {
                 FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "navigationTransitionCoordinator"])
-                return false
             }
-            guard navigation.topViewController?.transitionCoordinator == nil else {
+            return false
+        }
+        guard navigation.topViewController?.transitionCoordinator == nil else {
+            if logReason {
                 FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "topTransitionCoordinator"])
-                return false
             }
-            guard navigation.presentedViewController == nil else {
+            return false
+        }
+        guard navigation.presentedViewController == nil else {
+            if logReason {
                 FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "presentedViewController"])
+            }
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    private func touchHitsBlockingControlOrHorizontalScroll(_ touch: UITouch) -> Bool {
+        var cursor: UIView? = touch.view
+        while let view = cursor {
+            if view is UISlider || view is UISwitch || view is UITextField || view is UITextView {
+                return true
+            }
+            if let scrollView = view as? UIScrollView,
+               scrollView.isScrollEnabled,
+               scrollView.contentSize.width > scrollView.bounds.width + 1 {
+                return true
+            }
+            cursor = view.superview
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        MainActor.assumeIsolated {
+            guard let navigation = resolveNavigation(for: gestureRecognizer) else { return false }
+            guard canPop(in: navigation) else { return false }
+            if isContentPopGesture(gestureRecognizer, in: navigation),
+               touchHitsBlockingControlOrHorizontalScroll(touch) {
                 return false
             }
             return true
         }
     }
 
-    override func responds(to aSelector: Selector!) -> Bool {
-        if super.responds(to: aSelector) { return true }
-        return snapshotOriginalDelegate()?.responds(to: aSelector) ?? false
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        MainActor.assumeIsolated {
+            guard let navigation = resolveNavigation(for: gestureRecognizer) else { return false }
+            return canPop(in: navigation)
+        }
     }
 
-    override func forwardingTarget(for aSelector: Selector!) -> Any? {
-        if let original = snapshotOriginalDelegate(), original.responds(to: aSelector) {
-            return original
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        MainActor.assumeIsolated {
+            guard let navigation = resolveNavigation(for: gestureRecognizer) else {
+                FilmlyLog.debug(.navigation, "侧滑返回手势被拦截", ["reason": "missingNavigationController"])
+                return false
+            }
+            guard canPop(in: navigation, logReason: true) else {
+                return false
+            }
+            let isContentPop = isContentPopGesture(gestureRecognizer, in: navigation)
+            if isContentPop, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                let velocity = pan.velocity(in: navigation.view)
+                let isRTL = navigation.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                let forwardX = isRTL ? -velocity.x : velocity.x
+                guard forwardX > 0, abs(velocity.x) > abs(velocity.y) * 1.25 else {
+                    return false
+                }
+            }
+            FilmlyLog.debug(.navigation, "侧滑返回手势开始", [
+                "kind": isContentPop ? "content" : "edge",
+                "navCount": "\(navigation.viewControllers.count)",
+            ])
+            return true
         }
-        return super.forwardingTarget(for: aSelector)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        MainActor.assumeIsolated {
+            guard let navigation = resolveNavigation(for: gestureRecognizer) else { return false }
+            guard canPop(in: navigation) else { return false }
+            if isContentPopGesture(gestureRecognizer, in: navigation) {
+                return false
+            }
+            if otherGestureRecognizer === navigation.interactivePopGestureRecognizer {
+                return false
+            }
+            if #available(iOS 26.0, *),
+               otherGestureRecognizer === navigation.interactiveContentPopGestureRecognizer {
+                return false
+            }
+            return otherGestureRecognizer is UIPanGestureRecognizer
+        }
     }
 }
 
