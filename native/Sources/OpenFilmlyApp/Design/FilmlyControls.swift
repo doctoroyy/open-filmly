@@ -404,7 +404,8 @@ public struct FilmlyLoadingIndicator: View {
 public enum FilmlyMetrics {
     public static func pageHorizontalPadding(isMobile: Bool) -> CGFloat { isMobile ? 16 : 28 }
 
-    public static func bottomScrollClearance(isMobile: Bool) -> CGFloat { isMobile ? 112 : 36 }
+    /// 系统原生 TabView 已自动插入底部安全区，移动端列表仅保留适度呼吸边距。
+    public static func bottomScrollClearance(isMobile: Bool) -> CGFloat { isMobile ? 28 : 36 }
 
     /// 当前编译平台是否为移动端（对应 Flutter `PlatformCapabilities.isMobile`，iPad 也算移动端）。
     public static var isMobilePlatform: Bool {

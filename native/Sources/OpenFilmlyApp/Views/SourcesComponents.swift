@@ -18,8 +18,8 @@ enum SourcesMetrics {
     /// `FilmlyMetrics.pageHorizontalPadding`
     static func pageHorizontalPadding(_ isMobile: Bool) -> CGFloat { isMobile ? 16 : 28 }
 
-    /// `FilmlyMetrics.bottomScrollClearance`：移动端要给悬浮底栏让出空间。
-    static func bottomScrollClearance(_ isMobile: Bool) -> CGFloat { isMobile ? 112 : 36 }
+    /// `FilmlyMetrics.bottomScrollClearance`：原生 TabView 已注入底部安全区。
+    static func bottomScrollClearance(_ isMobile: Bool) -> CGFloat { isMobile ? 28 : 36 }
 
     /// `PlatformCapabilities.isIOS`
     static var isIOS: Bool {

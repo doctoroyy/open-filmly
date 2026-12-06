@@ -166,77 +166,127 @@ public struct AppShellView: View {
         #endif
     }
 
-    // MARK: - 移动端：4 Tab + 悬浮胶囊坞站
+    // MARK: - 移动端：iOS 原生 Liquid Glass 4-Tab 底部导航栏（支持按住滑选）
 
     private func mobileShell(state: Bindable<AppState>) -> some View {
-        let showDock = isOnRootTabPage
-        return ZStack(alignment: .bottom) {
-            // Tab 切换不带转场（对应 iOS 上的 `NoTransitionPage`）。
-            Group {
-                switch appState.selectedDockTab {
-                case .home:
-                    NavigationStack(path: state.homeNavPath) {
-                        HomeView()
-                            .shellPageChrome(fadesIn: false)
-                            .navigationDestination(for: AppDestination.self) { destination in
-                                destinationView(destination).shellPageChrome(fadesIn: false)
-                            }
-                    }
-                case .sources:
-                    NavigationStack(path: state.sourcesNavPath) {
-                        SourcesView()
-                            .shellPageChrome(fadesIn: false)
-                            .navigationDestination(for: AppDestination.self) { destination in
-                                destinationView(destination).shellPageChrome(fadesIn: false)
-                            }
-                    }
-                case .search:
-                    NavigationStack(path: state.searchNavPath) {
-                        SearchAndAskView()
-                            .shellPageChrome(fadesIn: false)
-                            .navigationDestination(for: AppDestination.self) { destination in
-                                destinationView(destination).shellPageChrome(fadesIn: false)
-                            }
-                    }
-                case .me:
-                    NavigationStack(path: state.meNavPath) {
-                        MeView()
-                            .shellPageChrome(fadesIn: false)
-                            .navigationDestination(for: AppDestination.self) { destination in
-                                destinationView(destination).shellPageChrome(fadesIn: false)
-                            }
-                    }
+        #if os(iOS)
+        let tabSelection = Binding<FilmlyDockTab>(
+            get: { appState.selectedDockTab },
+            set: { newTab in
+                if appState.selectedDockTab != newTab {
+                    FilmlyHaptics.selectionClick()
                 }
+                appState.shellSelectDockTab(newTab)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // 仅在 4 个一级 Tab 根页面显示底部悬浮玻璃栏（模拟 iOS hidesBottomBarWhenPushed），
-            // 进入详情页、分类页、设置、SMB 浏览、Agent 对话等二级页面后自动隐藏。
-            // 键盘弹出时坞站留在屏幕底部被键盘遮住，而不是被顶到键盘上方（与 Flutter bottomNavigationBar 一致）。
-            if showDock {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    FilmlyFloatingDock(selection: state.selectedDockTab) { tab in
-                        appState.shellSelectDockTab(tab)
-                    }
-                }
-                .background(alignment: .bottom) {
-                    // 底部渐隐过渡层，避免滚动内容从半透明 Dock 下方生硬透字。
-                    LinearGradient(
-                        colors: [tokens.canvas.opacity(0), tokens.canvas.opacity(0.88), tokens.canvas.opacity(0.96)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 112)
-                    .ignoresSafeArea(edges: .bottom)
-                    .allowsHitTesting(false)
-                }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .transition(.opacity)
+        )
+        return Group {
+            if #available(iOS 26.0, *) {
+                modernTabView(state: state, selection: tabSelection)
+                    .tabBarMinimizeBehavior(.never)
+            } else if #available(iOS 18.0, *) {
+                modernTabView(state: state, selection: tabSelection)
+            } else {
+                legacyTabView(state: state, selection: tabSelection)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: showDock)
+        #else
+        EmptyView()
+        #endif
     }
+
+    #if os(iOS)
+    @available(iOS 18.0, *)
+    private func modernTabView(
+        state: Bindable<AppState>,
+        selection: Binding<FilmlyDockTab>
+    ) -> some View {
+        TabView(selection: selection) {
+            Tab(
+                FilmlyDockTab.home.label,
+                systemImage: appState.selectedDockTab == .home ? FilmlyDockTab.home.selectedSystemImage : FilmlyDockTab.home.systemImage,
+                value: FilmlyDockTab.home
+            ) {
+                tabRootNavigation(path: state.homeNavPath) { HomeView() }
+            }
+            Tab(
+                FilmlyDockTab.sources.label,
+                systemImage: appState.selectedDockTab == .sources ? FilmlyDockTab.sources.selectedSystemImage : FilmlyDockTab.sources.systemImage,
+                value: FilmlyDockTab.sources
+            ) {
+                tabRootNavigation(path: state.sourcesNavPath) { SourcesView() }
+            }
+            Tab(
+                FilmlyDockTab.search.label,
+                systemImage: appState.selectedDockTab == .search ? FilmlyDockTab.search.selectedSystemImage : FilmlyDockTab.search.systemImage,
+                value: FilmlyDockTab.search
+            ) {
+                tabRootNavigation(path: state.searchNavPath) { SearchAndAskView() }
+            }
+            Tab(
+                FilmlyDockTab.me.label,
+                systemImage: appState.selectedDockTab == .me ? FilmlyDockTab.me.selectedSystemImage : FilmlyDockTab.me.systemImage,
+                value: FilmlyDockTab.me
+            ) {
+                tabRootNavigation(path: state.meNavPath) { MeView() }
+            }
+        }
+    }
+
+    private func legacyTabView(
+        state: Bindable<AppState>,
+        selection: Binding<FilmlyDockTab>
+    ) -> some View {
+        TabView(selection: selection) {
+            tabRootNavigation(path: state.homeNavPath) { HomeView() }
+                .tabItem {
+                    Label(
+                        FilmlyDockTab.home.label,
+                        systemImage: appState.selectedDockTab == .home ? FilmlyDockTab.home.selectedSystemImage : FilmlyDockTab.home.systemImage
+                    )
+                }
+                .tag(FilmlyDockTab.home)
+            tabRootNavigation(path: state.sourcesNavPath) { SourcesView() }
+                .tabItem {
+                    Label(
+                        FilmlyDockTab.sources.label,
+                        systemImage: appState.selectedDockTab == .sources ? FilmlyDockTab.sources.selectedSystemImage : FilmlyDockTab.sources.systemImage
+                    )
+                }
+                .tag(FilmlyDockTab.sources)
+            tabRootNavigation(path: state.searchNavPath) { SearchAndAskView() }
+                .tabItem {
+                    Label(
+                        FilmlyDockTab.search.label,
+                        systemImage: appState.selectedDockTab == .search ? FilmlyDockTab.search.selectedSystemImage : FilmlyDockTab.search.systemImage
+                    )
+                }
+                .tag(FilmlyDockTab.search)
+            tabRootNavigation(path: state.meNavPath) { MeView() }
+                .tabItem {
+                    Label(
+                        FilmlyDockTab.me.label,
+                        systemImage: appState.selectedDockTab == .me ? FilmlyDockTab.me.selectedSystemImage : FilmlyDockTab.me.systemImage
+                    )
+                }
+                .tag(FilmlyDockTab.me)
+        }
+    }
+
+    private func tabRootNavigation<Root: View>(
+        path: Binding<[AppDestination]>,
+        @ViewBuilder root: () -> Root
+    ) -> some View {
+        NavigationStack(path: path) {
+            root()
+                .shellPageChrome(fadesIn: false)
+                .navigationDestination(for: AppDestination.self) { destination in
+                    destinationView(destination)
+                        .shellPageChrome(fadesIn: false)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+        }
+    }
+    #endif
 
     private var isOnRootTabPage: Bool {
         switch appState.selectedDockTab {
