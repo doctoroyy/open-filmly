@@ -150,6 +150,8 @@ data class DesktopUiState(
     val agentBusy: Boolean = false,
     val agentLiveText: String = "",
     val agentLiveThinking: String? = null,
+    val agentLiveReasoning: String = "",
+    val agentQueuedPrompts: List<String> = emptyList(),
     val agentLiveTraces: List<AgentToolTrace> = emptyList(),
     val agentLiveItems: List<AgentResultItem> = emptyList(),
     val agentLivePlan: AgentPlan? = null,
@@ -893,9 +895,49 @@ class DesktopAppState(
         }
     }
 
+    fun removeQueuedAgentPrompt(index: Int) {
+        val current = _ui.value.agentQueuedPrompts
+        if (index !in current.indices) return
+        _ui.value = _ui.value.copy(agentQueuedPrompts = current.filterIndexed { i, _ -> i != index })
+    }
+
+    fun clearQueuedAgentPrompts() {
+        _ui.value = _ui.value.copy(agentQueuedPrompts = emptyList())
+    }
+
+    fun regenerateAgentMessage(messageId: String) {
+        if (_ui.value.agentBusy) return
+        val convId = _ui.value.activeAgentConversationId ?: return
+        val msgs = _ui.value.agentMessages
+        val targetIdx = msgs.indexOfFirst { it.id == messageId }
+        if (targetIdx < 0) return
+        val precedingUser = msgs.subList(0, targetIdx)
+            .lastOrNull { it.role == AgentConversationRole.USER && it.content.trim().isNotEmpty() }
+            ?: return
+        val prompt = precedingUser.content.trim()
+        scope.launch {
+            runCatching {
+                agentConversationStore.truncateFrom(convId, precedingUser.id)
+                val reloaded = agentConversationStore.listMessages(convId)
+                val convs = agentConversationStore.list()
+                _ui.value = _ui.value.copy(agentMessages = reloaded, agentConversations = convs)
+            }.onSuccess {
+                sendAgentMessage(prompt)
+            }.onFailure { err ->
+                showToast("重新生成失败：${describeAgentError(err)}")
+            }
+        }
+    }
+
     fun sendAgentMessage(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || _ui.value.agentBusy) return
+        if (trimmed.isEmpty()) return
+        if (_ui.value.agentBusy) {
+            if (AgentSlashCommands.parse(trimmed)?.type != AgentSlashCommandType.CLEAR) {
+                _ui.value = _ui.value.copy(agentQueuedPrompts = _ui.value.agentQueuedPrompts + trimmed)
+            }
+            return
+        }
         if (AgentSlashCommands.parse(trimmed)?.type == AgentSlashCommandType.CLEAR) {
             newAgentConversation()
             return
@@ -919,7 +961,11 @@ class DesktopAppState(
                     content = trimmed
                 )
                 val fullMsgs = agentConversationStore.listMessages(convId)
-                val boundedHistory = buildAgentModelContext(fullMsgs.filter { it.id != userMsg.id })
+                val priorMsgs = fullMsgs.filter { it.id != userMsg.id }
+                val boundedHistory = buildAgentModelContext(priorMsgs)
+                val previousResults = priorMsgs.lastOrNull {
+                    it.role == AgentConversationRole.ASSISTANT && it.items.isNotEmpty()
+                }?.items.orEmpty()
                 val convs = agentConversationStore.list()
 
                 _ui.value = _ui.value.copy(
@@ -929,6 +975,7 @@ class DesktopAppState(
                     agentBusy = true,
                     agentLiveText = "",
                     agentLiveThinking = "正在准备…",
+                    agentLiveReasoning = "",
                     agentLiveTraces = emptyList(),
                     agentLiveItems = emptyList(),
                     agentLivePlan = null,
@@ -949,6 +996,7 @@ class DesktopAppState(
                 loop.runTurn(
                     prompt = trimmed,
                     history = boundedHistory,
+                    previousResults = previousResults,
                     cancelToken = token
                 ).collect { event ->
                     if (!token.isCancelled) {
@@ -963,13 +1011,25 @@ class DesktopAppState(
                     _ui.value = _ui.value.copy(
                         agentBusy = false,
                         agentLiveThinking = null,
+                        agentLiveReasoning = "",
                         agentError = errText
                     )
                     showToast(errText)
                 }
             } finally {
                 if (!token.isCancelled && _ui.value.agentBusy) {
-                    _ui.value = _ui.value.copy(agentBusy = false, agentLiveThinking = null)
+                    _ui.value = _ui.value.copy(
+                        agentBusy = false,
+                        agentLiveThinking = null,
+                        agentLiveReasoning = ""
+                    )
+                }
+                if (!token.isCancelled && !_ui.value.agentBusy && _ui.value.agentError == null) {
+                    val nextPrompt = _ui.value.agentQueuedPrompts.firstOrNull()
+                    if (nextPrompt != null) {
+                        _ui.value = _ui.value.copy(agentQueuedPrompts = _ui.value.agentQueuedPrompts.drop(1))
+                        sendAgentMessage(nextPrompt)
+                    }
                 }
             }
         }
@@ -985,6 +1045,9 @@ class DesktopAppState(
         when (event) {
             is AgentEvent.Thinking -> {
                 _ui.value = _ui.value.copy(agentLiveThinking = event.text)
+            }
+            is AgentEvent.ReasoningDelta -> {
+                _ui.value = _ui.value.copy(agentLiveReasoning = _ui.value.agentLiveReasoning + event.delta)
             }
             is AgentEvent.ToolCallStart -> {
                 val trace = AgentToolTrace(
@@ -1078,6 +1141,7 @@ class DesktopAppState(
                     agentBusy = false,
                     agentLiveText = "",
                     agentLiveThinking = null,
+                    agentLiveReasoning = "",
                     agentLiveTraces = emptyList(),
                     agentLiveItems = emptyList(),
                     agentLivePlan = null,
@@ -1111,6 +1175,7 @@ class DesktopAppState(
                     agentBusy = false,
                     agentLiveText = "",
                     agentLiveThinking = null,
+                    agentLiveReasoning = "",
                     agentLiveTraces = emptyList(),
                     agentLiveItems = emptyList(),
                     agentLivePlan = null,

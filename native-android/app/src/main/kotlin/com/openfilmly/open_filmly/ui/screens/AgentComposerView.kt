@@ -92,11 +92,10 @@ fun AgentComposer(
     val maxLines = if (compactHeight) 3 else 5
 
     fun handleSubmit() {
-        if (isRunning) return
         val trimmed = value.text.trim()
         if (trimmed.isEmpty()) return
         onValueChange(TextFieldValue(""))
-        if (trimmed == "/clear") {
+        if (!isRunning && trimmed == "/clear") {
             onClearSession()
             return
         }
@@ -233,6 +232,18 @@ fun AgentComposer(
                         )
                     }
                     if (isRunning) {
+                        if (hasText) {
+                            AgentActionCircleButton(
+                                contentDescription = "加入待发送队列",
+                                background = c.accent,
+                                foreground = c.onAccent,
+                                icon = Icons.Rounded.ArrowUpward,
+                                enabled = true,
+                                tag = "agent_queue_send_button",
+                                onClick = ::handleSubmit
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         AgentActionCircleButton(
                             contentDescription = "停止生成",
                             background = c.primary,

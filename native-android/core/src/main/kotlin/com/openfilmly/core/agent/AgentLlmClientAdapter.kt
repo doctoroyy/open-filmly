@@ -39,6 +39,7 @@ class AgentLlmClientGateway(
         client.streamEvents(request.toLlmRequest())
             .map { event ->
                 when (event) {
+                    is LlmStreamEvent.ReasoningDelta -> AgentModelStreamEvent.ReasoningDelta(event.delta)
                     is LlmStreamEvent.TextDelta -> AgentModelStreamEvent.TextDelta(event.delta)
                     is LlmStreamEvent.ToolCall -> AgentModelStreamEvent.ToolCall(event.call.toAgentCall())
                     is LlmStreamEvent.Done -> AgentModelStreamEvent.Done(event.response.toAgentResponse())

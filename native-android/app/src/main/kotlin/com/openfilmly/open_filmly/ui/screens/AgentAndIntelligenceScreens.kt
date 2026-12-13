@@ -392,6 +392,7 @@ fun AgentChatScreen(
                     onCancelPlan = { plan -> scope.launch { session.cancelPlan(plan) } },
                     onUndoPlan = { run -> scope.launch { session.undoPlan(run) } },
                     onOpenPlanDetail = { run -> openPlanDetail(run.id) },
+                    onRegenerateMessage = { msgId -> scope.launch { session.regenerateAssistantMessage(msgId) } },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -411,6 +412,14 @@ fun AgentChatScreen(
                                 dismissedErrorKey = currentErrorSignature
                             }
                         }
+                    )
+                }
+
+                if (session.queuedPrompts.isNotEmpty()) {
+                    AgentPromptQueueBar(
+                        prompts = session.queuedPrompts,
+                        onRemove = { session.removeQueuedPrompt(it) },
+                        onClear = { session.clearQueuedPrompts() }
                     )
                 }
 
@@ -995,6 +1004,7 @@ private fun AgentConversationCanvas(
     onCancelPlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onUndoPlan: (com.openfilmly.core.agent.AgentPlanRun) -> Unit,
     onOpenPlanDetail: (com.openfilmly.core.agent.AgentPlanRun) -> Unit,
+    onRegenerateMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val session = state.agentSession
@@ -1076,7 +1086,8 @@ private fun AgentConversationCanvas(
                 onApprovePlan = onApprovePlan,
                 onCancelPlan = onCancelPlan,
                 onUndoPlan = onUndoPlan,
-                onOpenPlanDetail = onOpenPlanDetail
+                onOpenPlanDetail = onOpenPlanDetail,
+                onRegenerate = { onRegenerateMessage(msg.id) }
             )
         }
 
@@ -1216,7 +1227,8 @@ private fun AgentPersistedMessageView(
     onApprovePlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onCancelPlan: (com.openfilmly.core.agent.AgentPlan) -> Unit,
     onUndoPlan: (com.openfilmly.core.agent.AgentPlanRun) -> Unit,
-    onOpenPlanDetail: (com.openfilmly.core.agent.AgentPlanRun) -> Unit
+    onOpenPlanDetail: (com.openfilmly.core.agent.AgentPlanRun) -> Unit,
+    onRegenerate: () -> Unit
 ) {
     val c = FilmlyTheme.colors
     val session = state.agentSession
@@ -1266,6 +1278,14 @@ private fun AgentPersistedMessageView(
                     text = "已停止生成",
                     color = c.textMuted,
                     style = filmlyTextStyle(11.5, letterSpacing = 0.0)
+                )
+            }
+            if (message.role == AgentConversationRole.ASSISTANT && content.isNotEmpty() && !isRedundantActiveError) {
+                Spacer(Modifier.height(6.dp))
+                AgentAssistantActionBar(
+                    content = content,
+                    canRegenerate = !session.isRunning,
+                    onRegenerate = onRegenerate
                 )
             }
             if (message.items.isNotEmpty()) {
@@ -1361,6 +1381,13 @@ private fun AgentLiveTurnView(
                 .padding(bottom = 22.dp)
                 .filmlyTag("agent_live_turn")
         ) {
+            if (session.liveReasoningText.isNotBlank()) {
+                AgentReasoningCard(
+                    text = session.liveReasoningText,
+                    isStreaming = session.isRunning && liveText.isEmpty()
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             if (traces.isNotEmpty()) {
                 AgentToolTraceBar(traces = traces, groupId = "live")
                 Spacer(Modifier.height(10.dp))

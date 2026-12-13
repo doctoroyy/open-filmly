@@ -105,6 +105,9 @@ data class LlmResponse(
 
 /** 模型流式输出事件协议（对应 Flutter `LlmStreamEvent` / Swift `LlmStreamEvent`）。 */
 sealed interface LlmStreamEvent {
+    /** 流式思考 / 推理过程增量（OpenAI `reasoning_content` / Anthropic `thinking_delta` / Gemini `thought`）。 */
+    data class ReasoningDelta(val delta: String) : LlmStreamEvent
+
     /** 流式文本增量片段。 */
     data class TextDelta(val delta: String) : LlmStreamEvent
 

@@ -55,8 +55,9 @@ data class AgentModelResponse(
     val toolCalls: List<AgentModelToolCall> = emptyList(),
 )
 
-/** 流式事件：实时文本增量、工具调用与完成。 */
+/** 流式事件：实时思考推理增量、文本增量、工具调用与完成。 */
 sealed interface AgentModelStreamEvent {
+    data class ReasoningDelta(val delta: String) : AgentModelStreamEvent
     data class TextDelta(val delta: String) : AgentModelStreamEvent
     data class ToolCall(val call: AgentModelToolCall) : AgentModelStreamEvent
     data class Done(val response: AgentModelResponse) : AgentModelStreamEvent

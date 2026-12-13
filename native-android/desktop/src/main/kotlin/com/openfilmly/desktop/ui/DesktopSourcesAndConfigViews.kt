@@ -36,7 +36,9 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -68,6 +70,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -726,6 +730,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
 
     val hasLiveTurn = ui.agentBusy ||
         ui.agentLiveText.isNotEmpty() ||
+        ui.agentLiveReasoning.isNotEmpty() ||
         ui.agentLiveTraces.isNotEmpty() ||
         ui.agentLiveItems.isNotEmpty() ||
         ui.agentLivePlan != null
@@ -733,6 +738,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
     val scrollSignature = ui.agentMessages.size * 17 +
         ui.agentLiveTraces.size * 3 +
         ui.agentLiveText.length / 48 +
+        ui.agentLiveReasoning.length / 64 +
         (if (ui.agentBusy) 1 else 0)
 
     LaunchedEffect(scrollSignature) {
@@ -743,7 +749,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
 
     fun submit(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || ui.agentBusy) return
+        if (trimmed.isEmpty()) return
         if (state.needsCloudAiConsent()) {
             pendingConsentText = trimmed
             return
@@ -980,7 +986,12 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                                     } else {
                                         emptyList()
                                     },
-                                    onSendPrompt = ::submit
+                                    onSendPrompt = ::submit,
+                                    onRegenerate = if (msg.role == AgentConversationRole.ASSISTANT && !ui.agentBusy) {
+                                        { state.regenerateAgentMessage(msg.id) }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
                         }
@@ -997,8 +1008,11 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                                 isError = false,
                                 isCancelled = false,
                                 thinkingText = ui.agentLiveThinking ?: if (ui.agentBusy && ui.agentLiveText.isBlank()) "正在思考…" else null,
+                                reasoningText = ui.agentLiveReasoning,
+                                isReasoningStreaming = ui.agentBusy && ui.agentLiveText.isBlank(),
                                 followUps = emptyList(),
-                                onSendPrompt = ::submit
+                                onSendPrompt = ::submit,
+                                onRegenerate = null
                             )
                         }
                     }
@@ -1030,6 +1044,72 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                     }
                 }
 
+                if (ui.agentQueuedPrompts.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface1, RoundedCornerShape(10.dp))
+                            .border(0.7.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "待发送队列（${ui.agentQueuedPrompts.size}）",
+                                color = c.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "清空",
+                                color = c.textMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { state.clearQueuedAgentPrompts() }
+                            )
+                        }
+                        ui.agentQueuedPrompts.forEachIndexed { idx, queued ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.surface2, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. $queued",
+                                    color = c.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移除排队消息",
+                                    tint = c.textMuted,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { state.removeQueuedAgentPrompt(idx) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1044,8 +1124,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                             .onPreviewKeyEvent { keyEvent ->
                                 if (keyEvent.type == KeyEventType.KeyDown &&
                                     keyEvent.key == Key.Enter &&
-                                    !keyEvent.isShiftPressed &&
-                                    !ui.agentBusy
+                                    !keyEvent.isShiftPressed
                                 ) {
                                     submit(input)
                                     true
@@ -1055,6 +1134,15 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                             }
                     )
                     if (ui.agentBusy) {
+                        if (input.isNotBlank()) {
+                            DesktopButton(
+                                text = "排队",
+                                icon = Icons.AutoMirrored.Rounded.Send,
+                                style = DesktopButtonStyle.SECONDARY
+                            ) {
+                                submit(input)
+                            }
+                        }
                         DesktopButton("停止", icon = Icons.Rounded.Stop, style = DesktopButtonStyle.DANGER) {
                             state.stopAgentGeneration()
                         }
@@ -1129,11 +1217,16 @@ private fun DesktopAssistantTurnBlock(
     isError: Boolean,
     isCancelled: Boolean,
     thinkingText: String? = null,
+    reasoningText: String = "",
+    isReasoningStreaming: Boolean = false,
     followUps: List<String>,
-    onSendPrompt: (String) -> Unit
+    onSendPrompt: (String) -> Unit,
+    onRegenerate: (() -> Unit)? = null
 ) {
     val c = LocalDesktopColors.current
+    val clipboard = LocalClipboardManager.current
     var tracesExpanded by remember { mutableStateOf(false) }
+    var reasoningExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1154,6 +1247,59 @@ private fun DesktopAssistantTurnBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+
+        if (reasoningText.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.surface2, RoundedCornerShape(8.dp))
+                    .border(0.6.dp, c.borderSubtle, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { reasoningExpanded = !reasoningExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isReasoningStreaming) "正在深度思考…" else "思考过程（${reasoningText.trim().length} 字）",
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (reasoningExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (reasoningExpanded) {
+                    Spacer(Modifier.height(6.dp))
+                    SelectionContainer {
+                        Text(
+                            text = reasoningText.trim(),
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
         }
 
         if (traces.isNotEmpty()) {
@@ -1230,6 +1376,42 @@ private fun DesktopAssistantTurnBlock(
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp
                 )
+            }
+            if (!isError && thinkingText == null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable {
+                                clipboard.setText(AnnotatedString(content))
+                                state.showToast("已复制回复内容")
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = c.textMuted, modifier = Modifier.size(13.dp))
+                        Text("复制", color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                    }
+                    if (onRegenerate != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = onRegenerate)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "重新生成", tint = c.textMuted, modifier = Modifier.size(13.dp))
+                            Text("重新生成", color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
         }
 

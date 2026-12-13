@@ -94,6 +94,10 @@ class OpenAiCompatibleLlmClient(
             choice.str("finish_reason")?.takeIf { it.isNotEmpty() && it != "null" }?.let { finishReason = it }
 
             val delta = choice.obj("delta") ?: continue
+            val reasoningDelta = (delta.str("reasoning_content") ?: delta.str("reasoning")).orEmpty()
+            if (reasoningDelta.isNotEmpty()) {
+                emit(LlmStreamEvent.ReasoningDelta(reasoningDelta))
+            }
             val contentDelta = delta.str("content").orEmpty()
             if (contentDelta.isNotEmpty()) {
                 text.append(contentDelta)

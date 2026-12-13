@@ -84,6 +84,10 @@ class AgentSessionController internal constructor(
         private set
     var liveThinkingText by mutableStateOf<String?>(null)
         private set
+    var liveReasoningText by mutableStateOf("")
+        private set
+    var queuedPrompts by mutableStateOf<List<String>>(emptyList())
+        private set
 
     /** 当前会话关联的审批计划最新执行态（按 planId 索引）。 */
     var planRuns by mutableStateOf<Map<String, AgentPlanRun>>(emptyMap())
@@ -128,7 +132,7 @@ class AgentSessionController internal constructor(
 
     val hasLiveTurn: Boolean
         get() = isRunning || liveToolTraces.isNotEmpty() || liveText.isNotEmpty() ||
-            liveResultItems.isNotEmpty() || livePlan != null
+            liveReasoningText.isNotEmpty() || liveResultItems.isNotEmpty() || livePlan != null
 
     // ───────────────────────────── 运行环境 ─────────────────────────────
 
@@ -295,12 +299,53 @@ class AgentSessionController internal constructor(
         sendMessage(prompt)
     }
 
+    /** 移除待发送队列中的指定项。 */
+    fun removeQueuedPrompt(index: Int) {
+        if (index !in queuedPrompts.indices) return
+        queuedPrompts = queuedPrompts.filterIndexed { i, _ -> i != index }
+    }
+
+    /** 清空待发送队列。 */
+    fun clearQueuedPrompts() {
+        queuedPrompts = emptyList()
+    }
+
+    /** 重新生成指定助手回复：截断其及之后消息并重发紧邻的上文用户提问。 */
+    suspend fun regenerateAssistantMessage(messageId: String) {
+        if (isRunning || isStartingTurn) return
+        val convId = conversationId ?: return
+        val targetIndex = messages.indexOfFirst { it.id == messageId }
+        if (targetIndex < 0) return
+        val precedingUser = messages.subList(0, targetIndex)
+            .lastOrNull { it.role == AgentConversationRole.USER && it.content.trim().isNotEmpty() }
+            ?: return
+        val prompt = precedingUser.content.trim()
+        val store = conversationStore()
+        runCatching {
+            store.truncateFrom(conversationId = convId, messageId = precedingUser.id)
+            messages = store.listMessages(convId)
+            conversations = store.list()
+        }.onFailure { error ->
+            errorMessage = "重新生成失败：${describe(error)}"
+            errorKind = null
+            return
+        }
+        sendMessage(prompt)
+    }
+
     // ───────────────────────────── 发送与流式消费 ─────────────────────────────
 
-    /** 发送一条自然语言或 `/` 斜杠命令消息并流式消费 [AgentEvent]。 */
+    /** 发送一条自然语言或 `/` 斜杠命令消息并流式消费 [AgentEvent]；运行中发送自动进入待发送队列。 */
     suspend fun sendMessage(text: String) {
         val prompt = text.trim()
-        if (prompt.isEmpty() || isRunning || isStartingTurn) return
+        if (prompt.isEmpty()) return
+
+        if (isRunning || isStartingTurn) {
+            if (AgentSlashCommands.parse(prompt)?.type != AgentSlashCommandType.CLEAR) {
+                queuedPrompts = queuedPrompts + prompt
+            }
+            return
+        }
 
         if (AgentSlashCommands.parse(prompt)?.type == AgentSlashCommandType.CLEAR) {
             newSession()
@@ -313,6 +358,7 @@ class AgentSessionController internal constructor(
         val store = conversationStore()
         val activeConversationId: String
         val boundedHistory: List<AgentModelContextMessage>
+        val previousResults: List<AgentResultItem>
         try {
             activeConversationId = conversationId ?: store.create(
                 id = newId("conversation"),
@@ -325,7 +371,9 @@ class AgentSessionController internal constructor(
                 content = prompt
             )
             val history = store.listMessages(activeConversationId)
-            boundedHistory = boundedContext(history.filter { it.id != userMessage.id })
+            val priorMessages = history.filter { it.id != userMessage.id }
+            boundedHistory = boundedContext(priorMessages)
+            previousResults = latestAssistantResultItems(priorMessages)
             val list = store.list()
 
             conversationId = activeConversationId
@@ -347,6 +395,7 @@ class AgentSessionController internal constructor(
         isStartingTurn = false
         liveToolTraces = emptyList()
         liveText = ""
+        liveReasoningText = ""
         livePlan = null
         liveResultItems = emptyList()
         liveThinkingText = "正在准备…"
@@ -355,7 +404,12 @@ class AgentSessionController internal constructor(
         val loop = makeLoop()
         val job = appState.appScope.launch {
             try {
-                loop.runTurn(prompt = prompt, history = boundedHistory, cancelToken = token).collect { event ->
+                loop.runTurn(
+                    prompt = prompt,
+                    history = boundedHistory,
+                    previousResults = previousResults,
+                    cancelToken = token
+                ).collect { event ->
                     if (!token.isCancelled) {
                         handle(event, conversationId = activeConversationId, token = token)
                     }
@@ -385,6 +439,13 @@ class AgentSessionController internal constructor(
         turnJob = job
         job.join()
         if (turnJob === job) turnJob = null
+
+        // 若本轮正常结束且待发送队列非空，自动消费下一条排队提示词
+        if (!token.isCancelled && !isRunning && queuedPrompts.isNotEmpty() && errorMessage == null) {
+            val next = queuedPrompts.first()
+            queuedPrompts = queuedPrompts.drop(1)
+            sendMessage(next)
+        }
     }
 
     /** 中途停止当前正在生成的 Turn，并把已产生的部分内容落库为「已停止生成」。 */
@@ -452,6 +513,10 @@ class AgentSessionController internal constructor(
         when (event) {
             is AgentEvent.Thinking -> {
                 liveThinkingText = event.text ?: "思考中…"
+            }
+
+            is AgentEvent.ReasoningDelta -> {
+                liveReasoningText += event.delta
             }
 
             is AgentEvent.ToolCallStart -> {
@@ -704,6 +769,7 @@ class AgentSessionController internal constructor(
     private fun resetLiveTurn() {
         liveToolTraces = emptyList()
         liveText = ""
+        liveReasoningText = ""
         livePlan = null
         liveResultItems = emptyList()
         liveThinkingText = null
@@ -750,6 +816,12 @@ class AgentSessionController internal constructor(
                 )
             }
         }
+
+        /** 获取最近一条带结果卡片的助手回复中的卡片列表，用于序号追问。 */
+        private fun latestAssistantResultItems(messages: List<AgentConversationMessage>): List<AgentResultItem> =
+            messages.lastOrNull {
+                it.role == AgentConversationRole.ASSISTANT && it.items.isNotEmpty()
+            }?.items.orEmpty()
 
         private fun mergeResultItems(
             existing: List<AgentResultItem>,

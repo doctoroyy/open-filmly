@@ -44,13 +44,14 @@ data class AgentToolDefinition(
     val description: String,
     val parametersSchema: JsonObject,
     val isWriteProposal: Boolean,
+    val isConcurrencySafe: Boolean = false,
 ) {
     val modelDeclaration: AgentModelToolDeclaration
         get() = AgentModelToolDeclaration(name = name, description = description, parametersJsonSchema = parametersSchema)
 }
 
 /**
- * Filmly Agent 正交工具注册表（7 只读工具 + 3 写操作提案工具），移植自 Flutter `AgentToolRegistry` v2。
+ * Filmly Agent 正交工具注册表（只读检索/体检 + 持久化记忆 + 播放/收藏动作 + 写操作审批提案）。
  * 复用底层媒体库与智能服务，绝不静默修改磁盘或数据库。
  */
 class AgentToolbox(
@@ -60,6 +61,7 @@ class AgentToolbox(
     val planService: AgentPlanService,
     val episodeRepository: EpisodeRepository? = null,
     private val configProvider: (() -> AppConfig)? = null,
+    val memoryStore: AgentMemoryStore = AgentMemoryStore(intelligenceStore.database),
 ) {
     val mediaRepository = MediaRepository(appDatabase)
     private val episodeStats = LibraryEpisodeStats(appDatabase)
@@ -85,6 +87,7 @@ class AgentToolbox(
                 "recommend_media" -> recommendMedia(arguments)
                 "search_dialogue" -> searchDialogue(arguments)
                 "list_collections" -> listCollections()
+                "remember_preference" -> rememberPreference(arguments)
                 "play_media" -> playMedia(arguments)
                 "toggle_favorite" -> toggleFavorite(arguments)
                 "list_sources" -> listSources()
@@ -893,7 +896,7 @@ class AgentToolbox(
         fallbackToRecent: Boolean,
     ): Media? {
         if (mediaId.isNotEmpty()) {
-            mediaRepository.findById(mediaId)?.let { return it }
+            return mediaRepository.findById(mediaId)
         }
         val dedup = deduplicated(rawMedia())
         if (query.isNotEmpty()) {
@@ -910,6 +913,68 @@ class AgentToolbox(
             return MediaLibraryBrowser.recentlyAdded(dedup, limit = 1).firstOrNull()
         }
         return null
+    }
+
+    // MARK: 7b. 长期观影偏好记忆
+
+    private suspend fun rememberPreference(args: JsonObject): AgentToolOutcome {
+        val action = trimmed(args["action"]).lowercase().ifEmpty { "save" }
+        return when (action) {
+            "save" -> {
+                val key = trimmed(args["key"])
+                val content = trimmed(args["content"])
+                if (key.isEmpty() || content.isEmpty()) {
+                    return AgentToolOutcome(
+                        success = false,
+                        summary = "保存长期偏好需要同时提供 key 与 content。",
+                        output = AgentJson.obj("error" to "invalid_arguments"),
+                    )
+                }
+                val category = trimmed(args["category"]).ifEmpty { "preference" }
+                val saved = memoryStore.upsert(key = key, content = content, category = category)
+                AgentToolOutcome(
+                    success = true,
+                    summary = "已记住你的长期偏好「${saved.key}」：${saved.content}",
+                    output = AgentJson.obj(
+                        "action" to "save",
+                        "key" to saved.key,
+                        "content" to saved.content,
+                        "category" to saved.category,
+                    ),
+                )
+            }
+
+            "delete" -> {
+                val key = trimmed(args["key"])
+                if (key.isEmpty()) {
+                    return AgentToolOutcome(
+                        success = false,
+                        summary = "删除偏好记忆需要提供 key。",
+                        output = AgentJson.obj("error" to "invalid_arguments"),
+                    )
+                }
+                val deleted = memoryStore.delete(key)
+                AgentToolOutcome(
+                    success = deleted,
+                    summary = if (deleted) "已删除偏好记忆「$key」" else "未找到名为「$key」的已保存记忆",
+                    output = AgentJson.obj("action" to "delete", "key" to key, "deleted" to deleted),
+                )
+            }
+
+            else -> {
+                val entries = memoryStore.listAll(limit = 30)
+                val payload = entries.map {
+                    mapOf("key" to it.key, "content" to it.content, "category" to it.category)
+                }
+                AgentToolOutcome(
+                    success = true,
+                    summary = if (entries.isEmpty()) "当前还没有手动保存的长期观影偏好" else "已保存 ${entries.size} 条长期观影偏好",
+                    output = AgentJson.wrap(
+                        mapOf("action" to "list", "count" to entries.size, "entries" to payload)
+                    ) as JsonObject,
+                )
+            }
+        }
     }
 
     companion object {
@@ -965,6 +1030,7 @@ class AgentToolbox(
                     )
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "get_media_detail",
@@ -988,6 +1054,7 @@ class AgentToolbox(
                     )
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "library_overview",
@@ -1003,6 +1070,7 @@ class AgentToolbox(
                     )
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "get_watch_memory",
@@ -1010,6 +1078,7 @@ class AgentToolbox(
                 description = "读取用户最近观看历史、继续播放进度、常看类型偏好与重看统计",
                 parametersSchema = schema(),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "recommend_media",
@@ -1022,6 +1091,7 @@ class AgentToolbox(
                     )
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "search_dialogue",
@@ -1035,6 +1105,7 @@ class AgentToolbox(
                     required = listOf("query"),
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "list_collections",
@@ -1042,6 +1113,30 @@ class AgentToolbox(
                 description = "列出当前已创建的智能影视合集及其包含的影片条目",
                 parametersSchema = schema(),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
+            ),
+            AgentToolDefinition(
+                name = "remember_preference",
+                displayName = "管理观影偏好记忆",
+                description = "保存、查看或删除用户的长期观影偏好（如喜欢的导演/题材、音轨字幕习惯、避雷类型），供后续跨会话复用",
+                parametersSchema = schema(
+                    linkedMapOf(
+                        "action" to property(
+                            "string",
+                            "操作类型：save（保存）/ list（查看全部）/ delete（删除）",
+                            enumValues = listOf("save", "list", "delete"),
+                        ),
+                        "key" to property("string", "偏好键名，如 preferred_genre / subtitle_lang / avoid_horror"),
+                        "content" to property("string", "偏好具体描述（action=save 时必填）"),
+                        "category" to property(
+                            "string",
+                            "偏好分类",
+                            enumValues = listOf("preference", "subtitle", "quality", "avoid", "other"),
+                        ),
+                    ),
+                ),
+                isWriteProposal = false,
+                isConcurrencySafe = false,
             ),
             AgentToolDefinition(
                 name = "play_media",
@@ -1057,6 +1152,7 @@ class AgentToolbox(
                     ),
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = false,
             ),
             AgentToolDefinition(
                 name = "toggle_favorite",
@@ -1070,6 +1166,7 @@ class AgentToolbox(
                     ),
                 ),
                 isWriteProposal = false,
+                isConcurrencySafe = false,
             ),
             AgentToolDefinition(
                 name = "list_sources",
@@ -1077,6 +1174,7 @@ class AgentToolbox(
                 description = "列出已配置的 SMB / WebDAV / OpenList / Emby / Jellyfin / 本地文件夹等数据源（已脱敏，不含任何密码或 Token）",
                 parametersSchema = schema(),
                 isWriteProposal = false,
+                isConcurrencySafe = true,
             ),
             AgentToolDefinition(
                 name = "propose_smart_collection",

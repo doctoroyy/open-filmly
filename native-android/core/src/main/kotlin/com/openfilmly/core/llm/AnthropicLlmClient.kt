@@ -148,6 +148,12 @@ class AnthropicLlmClient(
                     val index = root.int("index") ?: 0
                     val delta = root.obj("delta") ?: continue
                     when (delta.str("type")) {
+                        "thinking_delta" -> {
+                            val piece = delta.str("thinking").orEmpty()
+                            if (piece.isNotEmpty()) {
+                                emit(LlmStreamEvent.ReasoningDelta(piece))
+                            }
+                        }
                         "text_delta" -> {
                             val piece = delta.str("text").orEmpty()
                             if (piece.isNotEmpty()) {

@@ -357,6 +357,48 @@ class AgentConversationStore(private val database: IntelligenceDatabase) {
         }
     }
 
+    /** 截断指定会话中从 `messageId`（含）起的所有后续消息，用于编辑重发与重新生成。 */
+    suspend fun truncateFrom(conversationId: String, messageId: String) {
+        database.ensureInitialized()
+        val rows = database.driver.query(
+            """
+            SELECT id, content, created_at_ms
+            FROM agent_conversation_messages
+            WHERE conversation_id = ?
+            ORDER BY created_at_ms ASC, rowid ASC;
+            """.trimIndent(),
+            listOf(SqlValue.of(conversationId))
+        )
+        val targetIndex = rows.indexOfFirst { it.requiredString("id") == messageId }
+        if (targetIndex < 0) return
+        val idsToDelete = rows.subList(targetIndex, rows.size).map { it.requiredString("id") }
+        val remaining = rows.subList(0, targetIndex)
+        val lastRemaining = remaining.lastOrNull()
+        val nextPreview = lastRemaining?.let { previewFor(it.requiredString("content")) } ?: ""
+        val nextUpdated = lastRemaining?.requiredLong("created_at_ms") ?: System.currentTimeMillis()
+        database.driver.withTransaction { tx ->
+            for (id in idsToDelete) {
+                tx.execute(
+                    "DELETE FROM agent_conversation_messages WHERE conversation_id = ? AND id = ?;",
+                    listOf(SqlValue.of(conversationId), SqlValue.of(id))
+                )
+            }
+            tx.execute(
+                """
+                UPDATE agent_conversations
+                SET last_message_preview = ?, message_count = ?, updated_at_ms = ?
+                WHERE id = ?;
+                """.trimIndent(),
+                listOf(
+                    SqlValue.of(nextPreview),
+                    SqlValue.of(remaining.size.toLong()),
+                    SqlValue.of(nextUpdated),
+                    SqlValue.of(conversationId),
+                )
+            )
+        }
+    }
+
     private fun previewFor(content: String): String {
         val normalized = content.replace(Regex("""\s+"""), " ").trim()
         return if (normalized.length <= 96) normalized else normalized.take(96)

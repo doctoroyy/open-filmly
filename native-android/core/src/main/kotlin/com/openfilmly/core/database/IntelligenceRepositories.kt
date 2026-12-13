@@ -46,7 +46,7 @@ data class IntelligenceSummaryCounts(
 /**
  * AI 智能中枢数据仓库，封装 12 张表的统一增删改查接口。
  */
-class IntelligenceStore(private val database: IntelligenceDatabase) {
+class IntelligenceStore(val database: IntelligenceDatabase) {
 
     // 1. ai_jobs
     suspend fun upsertJob(job: AiJob) {

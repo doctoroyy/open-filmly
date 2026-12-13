@@ -3,7 +3,11 @@ package com.openfilmly.core.agent
 import com.openfilmly.core.models.AgentResultItem
 import com.openfilmly.core.models.AgentToolTrace
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -14,8 +18,10 @@ import kotlinx.serialization.json.JsonObject
  * Filmly Agent 统一 ReAct 运行时循环（移植自 Flutter `agent_loop.dart`，结构对应 Swift `AgentTurnLoop.swift`）。
  *
  * - 斜杠命令：无需模型 Key，直接调度正交工具并产出统一 [AgentEvent] 流。
- * - 在线模式（已解锁且配置了任意模型网关）：多轮 Function Calling ReAct 循环（最多 6 轮），
- *   优先走实时 SSE 流式输出，流失败且未产生输出前自动回退非流式补全。
+ * - 序号追问：针对上一轮结果卡片直接路由到 `play_media` / `toggle_favorite`，避免模型猜测 ID。
+ * - 在线模式（已解锁且配置了任意模型网关）：多轮 Function Calling ReAct 循环（最多 10 轮），
+ *   集成 OpenMinis Preflight 参数自愈、LoopDetector 死循环检测、ContextPolicy 预算裁剪、
+ *   并发只读工具调度、瞬态错误重试与流式思考增量。
  * - 本地模式（未配置远程模型或未解锁 Pro）：本地意图路由器，严格复用同一套工具与事件流协议。
  */
 class AgentTurnLoop(
@@ -25,7 +31,8 @@ class AgentTurnLoop(
     apiKeyForSanitize: String = "",
     /** 是否已解锁 AI Pro（未解锁时禁止调用云端大模型，并返回 `NOT_ENTITLED`）。 */
     val isEntitled: Boolean = true,
-    val maxSteps: Int = 6,
+    val maxSteps: Int = 10,
+    private val retryDelaysMs: List<Long> = listOf(1_500L, 3_000L),
 ) {
     private val explicitModeLabel = modeLabel?.trim().orEmpty()
     private val apiKeyForSanitize = apiKeyForSanitize.trim()
@@ -51,6 +58,7 @@ class AgentTurnLoop(
     fun runTurn(
         prompt: String,
         history: List<AgentModelContextMessage> = emptyList(),
+        previousResults: List<AgentResultItem> = emptyList(),
         cancelToken: AgentCancellationToken? = null,
     ): Flow<AgentEvent> = flow {
         val trimmed = prompt.trim()
@@ -66,6 +74,12 @@ class AgentTurnLoop(
             runSlashCommand(slash, cancelToken)
             return@flow
         }
+        // 1b. 仅针对上一条回复的结果卡片定位序号追问，不让模型猜测影片 ID
+        val selection = AgentResultSelection.parse(trimmed)
+        if (selection != null) {
+            runSelection(selection, previousResults, cancelToken)
+            return@flow
+        }
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         val client = model
         if (hasApiKey && client != null) {
@@ -74,6 +88,57 @@ class AgentTurnLoop(
         }
         // 3. 否则走本地规则执行器，严格输出同一事件流
         runLocalExecutor(trimmed, cancelToken)
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.runSelection(
+        selection: AgentResultSelection,
+        cards: List<AgentResultItem>,
+        cancelToken: AgentCancellationToken?,
+    ) {
+        if (cards.isEmpty()) {
+            val reply = "当前没有可直接选择的影片卡片，请先让我为你找片或推荐影片。"
+            emit(AgentEvent.TextDelta(reply))
+            emit(AgentEvent.TurnComplete(reply, emptyList(), emptyList(), null))
+            return
+        }
+        if (selection.ordinalIndex !in cards.indices) {
+            val reply = "上一轮结果只有 ${cards.size} 项，请指定第 1 到第 ${cards.size} 项。"
+            emit(AgentEvent.TextDelta(reply))
+            emit(AgentEvent.TurnComplete(reply, emptyList(), emptyList(), null))
+            return
+        }
+
+        val card = cards[selection.ordinalIndex]
+        val state = TurnState()
+        val args = LinkedHashMap<String, Any?>()
+        if (!card.mediaId.isNullOrBlank()) {
+            args["mediaId"] = card.mediaId
+        } else {
+            args["query"] = card.title
+        }
+        val toolName = when (selection.action) {
+            AgentResultSelectionAction.PLAY -> "play_media"
+            AgentResultSelectionAction.FAVORITE -> {
+                args["favorite"] = true
+                "toggle_favorite"
+            }
+            AgentResultSelectionAction.UNFAVORITE -> {
+                args["favorite"] = false
+                "toggle_favorite"
+            }
+        }
+        val outcome = executeToolStep(toolName, AgentJson.wrap(args) as JsonObject, state, cancelToken)
+        if (isCancelled(cancelToken)) return
+        val reply = formatLocalReply(toolName, outcome)
+        emit(AgentEvent.TextDelta(reply))
+        emit(
+            AgentEvent.TurnComplete(
+                finalText = reply,
+                toolTraces = state.traces.toList(),
+                resultItems = dedupeResultItems(state.resultItems),
+                plan = outcome.plan,
+            )
+        )
     }
 
     private suspend fun isCancelled(token: AgentCancellationToken?): Boolean =
@@ -179,7 +244,32 @@ class AgentTurnLoop(
         )
     }
 
-    // MARK: 在线 ReAct 循环
+    // MARK: 在线 ReAct 循环（融合 OpenMinis Preflight / LoopDetector / 并发只读工具 / 瞬态重试 / 思考流式）
+
+    private class StreamTurnOutput {
+        val text = StringBuilder()
+        val toolCalls = ArrayList<AgentModelToolCall>()
+    }
+
+    private data class ResolvedToolExecution(
+        val index: Int,
+        val call: AgentModelToolCall,
+        val callId: String,
+        val displayName: String,
+        val encodedArgs: String,
+        val outcome: AgentToolOutcome,
+        val durationMs: Int,
+        val warningNotice: String?,
+    ) {
+        fun toTrace(): AgentToolTrace = AgentToolTrace(
+            id = callId,
+            toolName = call.name,
+            argumentsJson = encodedArgs,
+            outputSummary = outcome.summary,
+            durationMs = durationMs,
+            succeeded = outcome.success,
+        )
+    }
 
     private suspend fun FlowCollector<AgentEvent>.runRemoteReactLoop(
         client: AgentModelGateway,
@@ -189,27 +279,28 @@ class AgentTurnLoop(
     ) {
         emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
 
-        val liveContext = toolbox.buildLiveLibraryContext()
-        val systemPrompt = if (liveContext.isEmpty()) SYSTEM_INSTRUCTION else "$SYSTEM_INSTRUCTION\n\n$liveContext"
+        val systemPrompt = AgentSystemPromptBuilder.build(toolbox)
+        val compactedHistory = AgentContextPolicy.compactHistory(history)
         val messages = ArrayList<AgentModelMessage>()
         messages += AgentModelMessage(AgentModelRole.SYSTEM, systemPrompt)
-        for (message in history) {
-            val content = message.content.trim()
-            if (content.isEmpty()) continue
+        for (message in compactedHistory) {
             messages += AgentModelMessage(
                 if (message.isModel) AgentModelRole.ASSISTANT else AgentModelRole.USER,
-                content,
+                message.content,
             )
         }
         messages += AgentModelMessage(AgentModelRole.USER, prompt)
 
         val tools = toolbox.modelToolDeclarations
+        val loopDetector = AgentToolLoopDetector()
         val state = TurnState()
         var latestPlan: AgentPlan? = null
         var finalReply = ""
+        var exhaustedSteps = false
 
         try {
-            for (step in 0 until maxSteps) {
+            val stepsLimit = maxOf(1, maxSteps)
+            for (step in 0 until stepsLimit) {
                 if (isCancelled(cancelToken)) return
 
                 val request = AgentModelRequest(
@@ -218,104 +309,75 @@ class AgentTurnLoop(
                     maxOutputTokens = 2048,
                     tools = tools,
                 )
-                val stepText = StringBuilder()
-                val stepToolCalls = ArrayList<AgentModelToolCall>()
-                var emittedOutput = false
-                var cancelledMidStream = false
-
-                try {
-                    client.streamEvents(request).collect { event ->
-                        if (cancelToken?.isCancelled == true) {
-                            cancelledMidStream = true
-                            throw StreamAborted()
-                        }
-                        when (event) {
-                            is AgentModelStreamEvent.TextDelta -> if (event.delta.isNotEmpty()) {
-                                emittedOutput = true
-                                stepText.append(event.delta)
-                                emit(AgentEvent.TextDelta(event.delta))
-                            }
-
-                            is AgentModelStreamEvent.ToolCall -> {
-                                emittedOutput = true
-                                stepToolCalls += event.call
-                            }
-
-                            is AgentModelStreamEvent.Done -> {
-                                if (stepText.isEmpty() && event.response.text.isNotEmpty()) {
-                                    emittedOutput = true
-                                    stepText.append(event.response.text)
-                                    emit(AgentEvent.TextDelta(event.response.text))
-                                }
-                                if (stepToolCalls.isEmpty() && event.response.toolCalls.isNotEmpty()) {
-                                    emittedOutput = true
-                                    stepToolCalls += event.response.toolCalls
-                                }
-                            }
-                        }
-                    }
-                } catch (aborted: StreamAborted) {
-                    return
-                } catch (error: Throwable) {
-                    if (AgentModelErrors.isCancellation(error)) throw error
-                    if (cancelledMidStream || isCancelled(cancelToken)) return
-                    val classified = AgentModelErrors.classify(error, apiKeyForSanitize)
-                    if (emittedOutput || classified.kind in NO_FALLBACK_KINDS) throw error
-                    // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
-                    val response = client.complete(request)
-                    if (isCancelled(cancelToken)) return
-                    if (response.text.isNotEmpty()) {
-                        stepText.append(response.text)
-                        for (chunk in chunkText(response.text)) {
-                            if (isCancelled(cancelToken)) return
-                            emit(AgentEvent.TextDelta(chunk))
-                        }
-                    }
-                    stepToolCalls += response.toolCalls
-                }
-
+                val output = streamStepWithRetry(client, request, cancelToken) ?: return
                 if (isCancelled(cancelToken)) return
 
-                if (stepToolCalls.isNotEmpty()) {
+                if (output.toolCalls.isNotEmpty()) {
                     messages += AgentModelMessage(
                         role = AgentModelRole.ASSISTANT,
-                        text = stepText.toString(),
-                        toolCalls = stepToolCalls.toList(),
+                        text = output.text.toString(),
+                        toolCalls = output.toolCalls.toList(),
                     )
 
-                    for (call in stepToolCalls) {
-                        if (isCancelled(cancelToken)) return
-                        val outcome = executeToolStep(
-                            call.name,
-                            AgentJson.decodeObject(call.argumentsJson),
-                            state,
-                            cancelToken,
-                        )
-                        if (isCancelled(cancelToken)) return
+                    val executed = executeToolBatch(
+                        calls = output.toolCalls,
+                        traceOffset = state.traces.size,
+                        loopDetector = loopDetector,
+                        cancelToken = cancelToken,
+                    )
+                    if (isCancelled(cancelToken)) return
 
-                        outcome.plan?.let { plan ->
+                    for (item in executed) {
+                        state.traces += item.toTrace()
+                        state.resultItems += item.outcome.resultItems
+                        item.outcome.plan?.let { plan ->
                             latestPlan = plan
                             emit(AgentEvent.PlanProposal(plan))
                         }
 
-                        val payload = outcome.output.agentWith(
-                            "success" to outcome.success,
-                            "summary" to outcome.summary,
+                        var payload = item.outcome.output.agentWith(
+                            "success" to item.outcome.success,
+                            "summary" to item.outcome.summary,
                         )
+                        if (item.warningNotice != null) {
+                            payload = payload.agentWith("loopWarning" to item.warningNotice)
+                        }
                         messages += AgentModelMessage(
                             role = AgentModelRole.TOOL,
-                            text = AgentJson.encode(payload),
-                            toolCallId = call.id,
-                            toolName = call.name,
+                            text = AgentContextPolicy.encodeToolResult(payload),
+                            toolCallId = item.call.id,
+                            toolName = item.call.name,
                         )
                     }
 
-                    emit(AgentEvent.Thinking("正在汇总工具结果…"))
+                    if (step == stepsLimit - 1) {
+                        exhaustedSteps = true
+                    } else {
+                        emit(AgentEvent.Thinking("正在汇总工具结果…"))
+                    }
                     continue
                 }
 
-                finalReply = stepText.toString().trim()
+                finalReply = output.text.toString().trim()
                 break
+            }
+
+            if (exhaustedSteps && finalReply.isEmpty() && !isCancelled(cancelToken)) {
+                emit(AgentEvent.Thinking("已收集工具结果，正在生成最终回复…"))
+                messages += AgentModelMessage(
+                    role = AgentModelRole.USER,
+                    text = "本轮工具调用次数已达上限，请直接基于已有工具结果为用户提供清晰、完整的最终中文回答，不要再调用工具。",
+                )
+                val synthesisReq = AgentModelRequest(
+                    messages = messages.toList(),
+                    temperature = 0.2,
+                    maxOutputTokens = 2048,
+                    tools = emptyList(),
+                )
+                val synthesis = runCatching { streamStepWithRetry(client, synthesisReq, cancelToken) }.getOrNull()
+                if (synthesis != null) {
+                    finalReply = synthesis.text.toString().trim()
+                }
             }
 
             if (isCancelled(cancelToken)) return
@@ -354,6 +416,314 @@ class AgentTurnLoop(
                 )
             )
         }
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.streamStepWithRetry(
+        client: AgentModelGateway,
+        request: AgentModelRequest,
+        cancelToken: AgentCancellationToken?,
+    ): StreamTurnOutput? {
+        val totalAttempts = retryDelaysMs.size + 1
+        var lastError: Throwable? = null
+
+        for (attempt in 0 until totalAttempts) {
+            if (isCancelled(cancelToken)) return null
+            if (attempt > 0) {
+                val delayMs = retryDelaysMs[attempt - 1]
+                emit(AgentEvent.Thinking("模型服务波动，正在进行第 $attempt 次自动重试…"))
+                if (delayMs > 0L) delay(delayMs)
+                if (isCancelled(cancelToken)) return null
+            }
+            try {
+                return streamSingleAttempt(client, request, cancelToken)
+            } catch (error: Throwable) {
+                if (AgentModelErrors.isCancellation(error)) throw error
+                if (isCancelled(cancelToken)) return null
+                lastError = error
+                val isLast = attempt == totalAttempts - 1
+                val classified = AgentModelErrors.classify(error, apiKeyForSanitize)
+                if (isLast || classified.kind !in RETRYABLE_KINDS) throw error
+            }
+        }
+        throw lastError ?: IllegalStateException("Unexpected retry exit")
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.streamSingleAttempt(
+        client: AgentModelGateway,
+        request: AgentModelRequest,
+        cancelToken: AgentCancellationToken?,
+    ): StreamTurnOutput? {
+        val output = StreamTurnOutput()
+        var emittedOutput = false
+        var cancelledMidStream = false
+
+        try {
+            client.streamEvents(request).collect { event ->
+                if (cancelToken?.isCancelled == true) {
+                    cancelledMidStream = true
+                    throw StreamAborted()
+                }
+                when (event) {
+                    is AgentModelStreamEvent.ReasoningDelta -> if (event.delta.isNotEmpty()) {
+                        emit(AgentEvent.ReasoningDelta(event.delta))
+                    }
+
+                    is AgentModelStreamEvent.TextDelta -> if (event.delta.isNotEmpty()) {
+                        emittedOutput = true
+                        output.text.append(event.delta)
+                        emit(AgentEvent.TextDelta(event.delta))
+                    }
+
+                    is AgentModelStreamEvent.ToolCall -> {
+                        emittedOutput = true
+                        output.toolCalls += event.call
+                    }
+
+                    is AgentModelStreamEvent.Done -> {
+                        if (output.text.isEmpty() && event.response.text.isNotEmpty()) {
+                            emittedOutput = true
+                            output.text.append(event.response.text)
+                            emit(AgentEvent.TextDelta(event.response.text))
+                        }
+                        if (output.toolCalls.isEmpty() && event.response.toolCalls.isNotEmpty()) {
+                            emittedOutput = true
+                            output.toolCalls += event.response.toolCalls
+                        }
+                    }
+                }
+            }
+            return output
+        } catch (_: StreamAborted) {
+            return null
+        } catch (error: Throwable) {
+            if (AgentModelErrors.isCancellation(error)) throw error
+            if (cancelledMidStream || isCancelled(cancelToken)) return null
+            val classified = AgentModelErrors.classify(error, apiKeyForSanitize)
+            if (emittedOutput || classified.kind in NO_FALLBACK_KINDS) throw error
+            // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
+            val response = client.complete(request)
+            if (isCancelled(cancelToken)) return null
+            if (response.text.isNotEmpty()) {
+                output.text.append(response.text)
+                for (chunk in chunkText(response.text)) {
+                    if (isCancelled(cancelToken)) return null
+                    emit(AgentEvent.TextDelta(chunk))
+                }
+            }
+            output.toolCalls += response.toolCalls
+            return output
+        }
+    }
+
+    /**
+     * 当批量调用均为并发安全只读工具时并发执行，并严格按原始顺序发送结果事件与回填历史；否则顺序执行。
+     */
+    private suspend fun FlowCollector<AgentEvent>.executeToolBatch(
+        calls: List<AgentModelToolCall>,
+        traceOffset: Int,
+        loopDetector: AgentToolLoopDetector,
+        cancelToken: AgentCancellationToken?,
+    ): List<ResolvedToolExecution> {
+        val allReadOnly = calls.size > 1 && calls.all { AgentToolbox.find(it.name)?.isConcurrencySafe == true }
+        if (!allReadOnly) {
+            val results = ArrayList<ResolvedToolExecution>(calls.size)
+            for ((offset, call) in calls.withIndex()) {
+                if (isCancelled(cancelToken)) return results
+                val item = runCheckedToolCallSequential(
+                    call = call,
+                    index = offset,
+                    traceSequence = traceOffset + offset,
+                    loopDetector = loopDetector,
+                    cancelToken = cancelToken,
+                )
+                results += item
+            }
+            return results
+        }
+
+        // 先顺序准备与 emit ToolCallStart（保证 FlowCollector 线程安全），再并发 invoke
+        data class PreparedCall(
+            val index: Int,
+            val call: AgentModelToolCall,
+            val callId: String,
+            val displayName: String,
+            val args: JsonObject,
+            val encodedArgs: String,
+            val immediateOutcome: AgentToolOutcome?,
+            val warningNotice: String?,
+        )
+
+        val prepared = calls.mapIndexed { offset, call ->
+            val repaired = AgentToolPreflight.repair(call.name, call.argumentsJson, AgentToolbox.definitions)
+            val args = repaired.arguments
+            val callId = "call-${System.nanoTime() / 1000}-${traceOffset + offset}"
+            val displayName = AgentToolbox.displayName(call.name)
+            val encodedArgs = AgentJson.encode(args)
+
+            emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
+
+            val validationError = AgentToolPreflight.validate(call.name, args, AgentToolbox.definitions)
+            if (validationError != null) {
+                val isUnknown = AgentToolbox.find(call.name) == null
+                loopDetector.record(call.name, args, validationError, isUnknown)
+                PreparedCall(
+                    index = offset,
+                    call = call,
+                    callId = callId,
+                    displayName = displayName,
+                    args = args,
+                    encodedArgs = encodedArgs,
+                    immediateOutcome = AgentToolOutcome(
+                        success = false,
+                        summary = validationError,
+                        output = AgentJson.obj("error" to "preflight_failed", "detail" to validationError),
+                    ),
+                    warningNotice = null,
+                )
+            } else {
+                val loopCheck = loopDetector.check(call.name, args)
+                if (loopCheck.level == AgentLoopSeverity.CRITICAL && loopCheck.message != null) {
+                    PreparedCall(
+                        index = offset,
+                        call = call,
+                        callId = callId,
+                        displayName = displayName,
+                        args = args,
+                        encodedArgs = encodedArgs,
+                        immediateOutcome = AgentToolOutcome(
+                            success = false,
+                            summary = loopCheck.message,
+                            output = AgentJson.obj("error" to "loop_blocked", "detail" to loopCheck.message),
+                        ),
+                        warningNotice = null,
+                    )
+                } else {
+                    PreparedCall(
+                        index = offset,
+                        call = call,
+                        callId = callId,
+                        displayName = displayName,
+                        args = args,
+                        encodedArgs = encodedArgs,
+                        immediateOutcome = null,
+                        warningNotice = if (loopCheck.level == AgentLoopSeverity.WARNING) loopCheck.message else null,
+                    )
+                }
+            }
+        }
+
+        val resolved = coroutineScope {
+            prepared.map { item ->
+                async {
+                    if (item.immediateOutcome != null) {
+                        ResolvedToolExecution(
+                            index = item.index,
+                            call = item.call,
+                            callId = item.callId,
+                            displayName = item.displayName,
+                            encodedArgs = item.encodedArgs,
+                            outcome = item.immediateOutcome,
+                            durationMs = 0,
+                            warningNotice = item.warningNotice,
+                        )
+                    } else {
+                        val started = System.nanoTime()
+                        val outcome = toolbox.invoke(item.call.name, item.args)
+                        val durationMs = ((System.nanoTime() - started) / 1_000_000).toInt()
+                        loopDetector.record(item.call.name, item.args, outcome.summary, isUnknown = false)
+                        ResolvedToolExecution(
+                            index = item.index,
+                            call = item.call,
+                            callId = item.callId,
+                            displayName = item.displayName,
+                            encodedArgs = item.encodedArgs,
+                            outcome = outcome,
+                            durationMs = durationMs,
+                            warningNotice = item.warningNotice,
+                        )
+                    }
+                }
+            }.awaitAll().sortedBy { it.index }
+        }
+
+        if (!isCancelled(cancelToken)) {
+            for (item in resolved) {
+                emit(
+                    AgentEvent.ToolCallResult(
+                        callId = item.callId,
+                        toolName = item.call.name,
+                        displayName = item.displayName,
+                        success = item.outcome.success,
+                        summary = item.outcome.summary,
+                        durationMs = item.durationMs,
+                        resultItems = item.outcome.resultItems,
+                    )
+                )
+            }
+        }
+        return resolved
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.runCheckedToolCallSequential(
+        call: AgentModelToolCall,
+        index: Int,
+        traceSequence: Int,
+        loopDetector: AgentToolLoopDetector,
+        cancelToken: AgentCancellationToken?,
+    ): ResolvedToolExecution {
+        val repaired = AgentToolPreflight.repair(call.name, call.argumentsJson, AgentToolbox.definitions)
+        val args = repaired.arguments
+        val callId = "call-${System.nanoTime() / 1000}-$traceSequence"
+        val displayName = AgentToolbox.displayName(call.name)
+        val encodedArgs = AgentJson.encode(args)
+
+        val validationError = AgentToolPreflight.validate(call.name, args, AgentToolbox.definitions)
+        if (validationError != null) {
+            val isUnknown = AgentToolbox.find(call.name) == null
+            loopDetector.record(call.name, args, validationError, isUnknown)
+            val outcome = AgentToolOutcome(
+                success = false,
+                summary = validationError,
+                output = AgentJson.obj("error" to "preflight_failed", "detail" to validationError),
+            )
+            emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
+            emit(AgentEvent.ToolCallResult(callId, call.name, displayName, false, outcome.summary, 0, emptyList()))
+            return ResolvedToolExecution(index, call, callId, displayName, encodedArgs, outcome, 0, null)
+        }
+
+        val loopCheck = loopDetector.check(call.name, args)
+        if (loopCheck.level == AgentLoopSeverity.CRITICAL && loopCheck.message != null) {
+            val outcome = AgentToolOutcome(
+                success = false,
+                summary = loopCheck.message,
+                output = AgentJson.obj("error" to "loop_blocked", "detail" to loopCheck.message),
+            )
+            emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
+            emit(AgentEvent.ToolCallResult(callId, call.name, displayName, false, outcome.summary, 0, emptyList()))
+            return ResolvedToolExecution(index, call, callId, displayName, encodedArgs, outcome, 0, null)
+        }
+
+        emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
+        val started = System.nanoTime()
+        val outcome = toolbox.invoke(call.name, args)
+        val durationMs = ((System.nanoTime() - started) / 1_000_000).toInt()
+        loopDetector.record(call.name, args, outcome.summary, isUnknown = false)
+
+        if (!isCancelled(cancelToken)) {
+            emit(
+                AgentEvent.ToolCallResult(
+                    callId = callId,
+                    toolName = call.name,
+                    displayName = displayName,
+                    success = outcome.success,
+                    summary = outcome.summary,
+                    durationMs = durationMs,
+                    resultItems = outcome.resultItems,
+                )
+            )
+        }
+        val warning = if (loopCheck.level == AgentLoopSeverity.WARNING) loopCheck.message else null
+        return ResolvedToolExecution(index, call, callId, displayName, encodedArgs, outcome, durationMs, warning)
     }
 
     /** 流式消费过程中用户点了停止：用它跳出 `collect`，不视为错误。 */
@@ -584,6 +954,14 @@ class AgentTurnLoop(
             AgentErrorKind.TIMEOUT,
             AgentErrorKind.NOT_CONFIGURED,
             AgentErrorKind.NOT_ENTITLED,
+            AgentErrorKind.SERVER,
+        )
+
+        private val RETRYABLE_KINDS = setOf(
+            AgentErrorKind.NETWORK,
+            AgentErrorKind.TIMEOUT,
+            AgentErrorKind.SERVER,
+            AgentErrorKind.RATE_LIMIT,
         )
 
         private val regexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()

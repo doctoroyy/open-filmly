@@ -74,6 +74,9 @@ class GeminiLlmClient(
             val root = caller.decodeJsonPayload(raw) as? JsonObject ?: return
             throwIfUpstreamError(root)
             val parsed = parseChunk(root)
+            if (parsed.thoughts.isNotEmpty()) {
+                emit(LlmStreamEvent.ReasoningDelta(parsed.thoughts))
+            }
             if (parsed.text.isNotEmpty()) {
                 text.append(parsed.text)
                 emit(LlmStreamEvent.TextDelta(parsed.text))
@@ -267,12 +270,17 @@ class GeminiLlmClient(
         val parts = candidate.obj("content")?.arr("parts").orEmpty()
 
         val text = StringBuilder()
+        val thoughts = StringBuilder()
         val calls = mutableListOf<LlmToolCall>()
         for (rawPart in parts) {
             val part = rawPart as? JsonObject ?: continue
-            // 思考摘要 part（`thought: true`）不属于最终回答文本
+            // 思考摘要 part（`thought: true`）走独立 ReasoningDelta，不混入最终回答文本
             val isThought = (part["thought"] as? JsonPrimitive)?.booleanOrNull == true
-            if (!isThought) part.str("text")?.let { text.append(it) }
+            if (isThought) {
+                part.str("text")?.let { thoughts.append(it) }
+            } else {
+                part.str("text")?.let { text.append(it) }
+            }
 
             val functionCall = part.obj("functionCall") ?: continue
             val name = functionCall.str("name").orEmpty()
@@ -295,6 +303,7 @@ class GeminiLlmClient(
         }
         return ParsedChunk(
             text = text.toString(),
+            thoughts = thoughts.toString(),
             toolCalls = calls,
             finishReason = candidate.str("finishReason"),
             usage = usage
@@ -313,6 +322,7 @@ class GeminiLlmClient(
 
     private class ParsedChunk(
         val text: String,
+        val thoughts: String,
         val toolCalls: List<LlmToolCall>,
         val finishReason: String?,
         val usage: LlmUsage?,

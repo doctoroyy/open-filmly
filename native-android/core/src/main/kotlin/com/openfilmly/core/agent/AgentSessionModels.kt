@@ -395,6 +395,9 @@ sealed interface AgentEvent {
     /** 思考 / 规划阶段状态提示（轻量文案，不暴露内部隐藏提示词）。 */
     data class Thinking(val text: String?) : AgentEvent
 
+    /** 推理型模型流式思考过程增量（不混入最终正文）。 */
+    data class ReasoningDelta(val delta: String) : AgentEvent
+
     /** 工具开始调用。 */
     data class ToolCallStart(
         val callId: String,
