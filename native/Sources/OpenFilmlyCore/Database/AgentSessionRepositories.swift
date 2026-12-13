@@ -286,4 +286,26 @@ public struct AgentConversationStore: Sendable {
             try tx.execute("DELETE FROM agent_conversations WHERE id = ?;", arguments: [.text(id)])
         }
     }
+
+    /// 截断指定会话中从 `messageId`（含）起的所有后续消息，用于编辑重发与重新生成。
+    public func truncateFrom(conversationId: String, messageId: String) async throws {
+        let rows = try await store.database.db.query(
+            """
+            SELECT rowid, id FROM agent_conversation_messages
+            WHERE conversation_id = ?
+            ORDER BY created_at ASC, rowid ASC;
+            """,
+            arguments: [.text(conversationId)]
+        )
+        guard let targetIndex = rows.firstIndex(where: { $0.string("id") == messageId }) else { return }
+        let idsToDelete = rows[targetIndex...].map { $0.string("id") }
+        try await store.database.db.inTransaction { tx in
+            for id in idsToDelete {
+                try tx.execute(
+                    "DELETE FROM agent_conversation_messages WHERE conversation_id = ? AND id = ?;",
+                    arguments: [.text(conversationId), .text(id)]
+                )
+            }
+        }
+    }
 }

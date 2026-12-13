@@ -3,6 +3,15 @@ import XCTest
 @testable import OpenFilmlyCore
 
 final class AgentRuntimeTests: XCTestCase {
+    func testEveryShortcutHasMatchingTitleAndUsageHint() {
+        let expected = ["片库体检", "规范标题", "创建智能合集", "兼容性巡检", "构建 AI 索引", "观影记忆画像", "指令帮助"]
+        let keywords = ["重复", "回滚", "/collection", "HDR", "字幕", "偏好", "指令"]
+        XCTAssertEqual(AgentSlashCommand.allCases.map(\.title), expected)
+        for (command, keyword) in zip(AgentSlashCommand.allCases, keywords) {
+            XCTAssertTrue(command.usageHint.contains(keyword), command.rawValue)
+        }
+    }
+
     func testSlashCommandsAndPlanner() {
         let parsedCollection = AgentSlashCommand.parse("/collection 科幻经典 科幻")
         XCTAssertEqual(parsedCollection.command, .collection)

@@ -14,6 +14,7 @@ public final class AgentLoop: Sendable {
     public let maxSteps: Int
     private let explicitModeLabel: String
     private let apiKeyForSanitize: String
+    private let retryDelaysNanoseconds: [UInt64]
 
     public init(
         toolbox: AgentToolbox,
@@ -21,14 +22,16 @@ public final class AgentLoop: Sendable {
         modeLabel: String? = nil,
         apiKeyForSanitize: String = "",
         isEntitled: Bool = true,
-        maxSteps: Int = 6
+        maxSteps: Int = 10,
+        retryDelaysNanoseconds: [UInt64] = [1_500_000_000, 3_000_000_000]
     ) {
         self.toolbox = toolbox
         self.llmClient = llmClient
         self.explicitModeLabel = modeLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.apiKeyForSanitize = apiKeyForSanitize.trimmingCharacters(in: .whitespacesAndNewlines)
         self.isEntitled = isEntitled
-        self.maxSteps = maxSteps
+        self.maxSteps = max(1, maxSteps)
+        self.retryDelaysNanoseconds = retryDelaysNanoseconds
     }
 
     /// 当前是否具备可用的在线大模型客户端（且已解锁权限）。
@@ -49,11 +52,12 @@ public final class AgentLoop: Sendable {
     public func runTurn(
         prompt: String,
         history: [AgentModelContextMessage] = [],
+        previousResults: [AgentResultItem] = [],
         cancelToken: AgentCancellationToken? = nil
     ) -> AsyncStream<AgentEvent> {
         AsyncStream { continuation in
             let task = Task {
-                await self.run(prompt: prompt, history: history, cancelToken: cancelToken) { event in
+                await self.run(prompt: prompt, history: history, previousResults: previousResults, cancelToken: cancelToken) { event in
                     continuation.yield(event)
                 }
                 continuation.finish()
@@ -66,8 +70,9 @@ public final class AgentLoop: Sendable {
     private func run(
         prompt: String,
         history: [AgentModelContextMessage],
+        previousResults: [AgentResultItem],
         cancelToken: AgentCancellationToken?,
-        emit: Emit
+        emit: @escaping Emit
     ) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -79,6 +84,11 @@ public final class AgentLoop: Sendable {
         // 1. 优先解析斜杠命令（离线/在线一致）
         if let slash = AgentSlashCommands.parse(trimmed) {
             await runSlashCommand(slash, cancelToken: cancelToken, emit: emit)
+            return
+        }
+        // 只在当前会话上一条回复的卡片中定位，不让模型猜测影片 ID。
+        if let selection = AgentResultSelection(trimmed) {
+            await runSelection(selection, cards: previousResults, cancelToken: cancelToken, emit: emit)
             return
         }
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
@@ -195,37 +205,48 @@ public final class AgentLoop: Sendable {
         )
     }
 
-    // MARK: 在线 ReAct 循环
+    // MARK: 在线 ReAct 循环（融合 OpenMinis Preflight / LoopDetector / 并发只读工具 / 瞬态重试 / 思考流式）
+
+    private struct StreamTurnOutput {
+        var text: String = ""
+        var toolCalls: [LlmToolCall] = []
+    }
+
+    private struct ResolvedToolExecution: Sendable {
+        let index: Int
+        let call: LlmToolCall
+        let outcome: AgentToolOutcome
+        let trace: AgentToolTrace
+        let warningNotice: String?
+    }
 
     private func runRemoteReactLoop(
         client: LlmClient,
         prompt: String,
         history: [AgentModelContextMessage],
         cancelToken: AgentCancellationToken?,
-        emit: Emit
+        emit: @escaping Emit
     ) async {
         emit(.thinking("正在思考并规划工具调用…"))
 
-        let liveContext = await toolbox.buildLiveLibraryContext()
-        let systemPrompt = liveContext.isEmpty
-            ? Self.systemInstruction
-            : "\(Self.systemInstruction)\n\n\(liveContext)"
+        let systemPrompt = await AgentSystemPromptBuilder.build(toolbox: toolbox)
+        let compactedHistory = AgentContextPolicy.compactHistory(history)
         var messages: [LlmMessage] = [LlmMessage(role: .system, text: systemPrompt)]
-        for message in history {
-            let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if content.isEmpty { continue }
-            messages.append(LlmMessage(role: message.isModel ? .assistant : .user, text: content))
+        for message in compactedHistory {
+            messages.append(LlmMessage(role: message.isModel ? .assistant : .user, text: message.content))
         }
         messages.append(LlmMessage(role: .user, text: prompt))
 
         let tools = toolbox.llmToolDeclarations
+        let loopDetector = AgentToolLoopDetector()
         var traces: [AgentToolTrace] = []
         var resultItems: [AgentResultItem] = []
         var latestPlan: AgentPlan?
         var finalReply = ""
+        var exhaustedSteps = false
 
         do {
-            for _ in 0..<maxSteps {
+            for step in 0..<maxSteps {
                 if isCancelled(cancelToken) { return }
 
                 let request = LlmRequest(
@@ -234,93 +255,77 @@ public final class AgentLoop: Sendable {
                     maxOutputTokens: 2048,
                     tools: tools
                 )
-                var stepText = ""
-                var stepToolCalls: [LlmToolCall] = []
-                var emittedOutput = false
-
-                do {
-                    let stream = try await client.streamEvents(request)
-                    for try await event in stream {
-                        if isCancelled(cancelToken) { return }
-                        switch event {
-                        case .textDelta(let delta):
-                            if !delta.isEmpty {
-                                emittedOutput = true
-                                stepText += delta
-                                emit(.textDelta(delta))
-                            }
-                        case .toolCall(let call):
-                            emittedOutput = true
-                            stepToolCalls.append(call)
-                        case .done(let response):
-                            if stepText.isEmpty && !response.text.isEmpty {
-                                emittedOutput = true
-                                stepText += response.text
-                                emit(.textDelta(response.text))
-                            }
-                            if stepToolCalls.isEmpty && !response.toolCalls.isEmpty {
-                                emittedOutput = true
-                                stepToolCalls.append(contentsOf: response.toolCalls)
-                            }
-                        }
-                    }
-                } catch {
-                    if isCancelled(cancelToken) { return }
-                    let noFallbackKinds: Set<LlmErrorKind> = [.auth, .rateLimit, .timeout, .notConfigured, .notEntitled]
-                    let classified = LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize)
-                    if emittedOutput || noFallbackKinds.contains(classified.kind) {
-                        throw error
-                    }
-                    // 流式端点失败且尚未输出任何内容时，平滑回退至非流式 complete()
-                    let response = try await client.complete(request)
-                    if isCancelled(cancelToken) { return }
-                    if !response.text.isEmpty {
-                        stepText += response.text
-                        for chunk in Self.chunkText(response.text) {
-                            if isCancelled(cancelToken) { return }
-                            emit(.textDelta(chunk))
-                        }
-                    }
-                    stepToolCalls.append(contentsOf: response.toolCalls)
-                }
-
+                let output = try await streamStepWithRetry(
+                    client: client,
+                    request: request,
+                    cancelToken: cancelToken,
+                    emit: emit
+                )
                 if isCancelled(cancelToken) { return }
 
-                if !stepToolCalls.isEmpty {
-                    messages.append(LlmMessage(role: .assistant, text: stepText, toolCalls: stepToolCalls))
+                if !output.toolCalls.isEmpty {
+                    messages.append(LlmMessage(role: .assistant, text: output.text, toolCalls: output.toolCalls))
+                    let executed = await executeToolBatch(
+                        output.toolCalls,
+                        traceOffset: traces.count,
+                        loopDetector: loopDetector,
+                        cancelToken: cancelToken,
+                        emit: emit
+                    )
+                    if isCancelled(cancelToken) { return }
 
-                    for call in stepToolCalls {
-                        if isCancelled(cancelToken) { return }
-                        let outcome = await executeToolStep(
-                            call.name, AgentJson.decodeObject(call.argumentsJson),
-                            traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
-                        )
-                        if isCancelled(cancelToken) { return }
-
-                        if let plan = outcome.plan {
+                    for item in executed {
+                        traces.append(item.trace)
+                        resultItems.append(contentsOf: item.outcome.resultItems)
+                        if let plan = item.outcome.plan {
                             latestPlan = plan
                             emit(.planProposal(plan))
                         }
-
-                        var payload = outcome.output
-                        payload["success"] = .bool(outcome.success)
-                        payload["summary"] = .string(outcome.summary)
+                        var payload = item.outcome.output
+                        payload["success"] = .bool(item.outcome.success)
+                        payload["summary"] = .string(item.outcome.summary)
+                        if let warning = item.warningNotice {
+                            payload["loopWarning"] = .string(warning)
+                        }
                         messages.append(
                             LlmMessage(
                                 role: .tool,
-                                text: AgentJson.encode(payload),
-                                toolCallId: call.id,
-                                toolName: call.name
+                                text: AgentContextPolicy.encodeToolResult(payload),
+                                toolCallId: item.call.id,
+                                toolName: item.call.name
                             )
                         )
                     }
 
-                    emit(.thinking("正在汇总工具结果…"))
+                    if step == maxSteps - 1 {
+                        exhaustedSteps = true
+                    } else {
+                        emit(.thinking("正在汇总工具结果…"))
+                    }
                     continue
                 }
 
-                finalReply = stepText.trimmingCharacters(in: .whitespacesAndNewlines)
+                finalReply = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 break
+            }
+
+            if exhaustedSteps && finalReply.isEmpty && !isCancelled(cancelToken) {
+                emit(.thinking("已收集工具结果，正在生成最终回复…"))
+                messages.append(
+                    LlmMessage(
+                        role: .user,
+                        text: "本轮工具调用次数已达上限，请直接基于已有工具结果为用户提供清晰、完整的最终中文回答，不要再调用工具。"
+                    )
+                )
+                let synthesisReq = LlmRequest(messages: messages, temperature: 0.2, maxOutputTokens: 2048, tools: [])
+                if let synthesis = try? await streamStepWithRetry(
+                    client: client,
+                    request: synthesisReq,
+                    cancelToken: cancelToken,
+                    emit: emit
+                ) {
+                    finalReply = synthesis.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
 
             if isCancelled(cancelToken) { return }
@@ -343,23 +348,295 @@ public final class AgentLoop: Sendable {
                 )
             )
         } catch {
-            if isCancelled(cancelToken) || error is CancellationError { return }
-            if let known = error as? LlmException {
-                let kind = AgentErrorKind(known.kind)
-                emit(.error(message: known.message, isMissingKey: kind == .notConfigured, kind: kind))
-                return
+            emitMappedError(error, cancelToken: cancelToken, emit: emit)
+        }
+    }
+
+    private func streamStepWithRetry(
+        client: LlmClient,
+        request: LlmRequest,
+        cancelToken: AgentCancellationToken?,
+        emit: @escaping Emit
+    ) async throws -> StreamTurnOutput {
+        let totalAttempts = retryDelaysNanoseconds.count + 1
+        var lastError: Error?
+
+        for attempt in 0..<totalAttempts {
+            if isCancelled(cancelToken) { throw CancellationError() }
+            if attempt > 0 {
+                let delayNs = retryDelaysNanoseconds[attempt - 1]
+                emit(.thinking("模型服务波动，正在进行第 \(attempt) 次自动重试…"))
+                if delayNs > 0 {
+                    try await Task.sleep(nanoseconds: delayNs)
+                }
+                if isCancelled(cancelToken) { throw CancellationError() }
             }
-            let mapped = LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize)
-            let sanitizedInput = LlmHttpSupport.sanitizeErrorText(error.localizedDescription, apiKey: apiKeyForSanitize)
-            let kind = AgentErrorKind(mapped.kind)
+            do {
+                return try await streamSingleAttempt(
+                    client: client,
+                    request: request,
+                    cancelToken: cancelToken,
+                    emit: emit
+                )
+            } catch {
+                if isCancelled(cancelToken) || error is CancellationError { throw CancellationError() }
+                lastError = error
+                let isLast = attempt == totalAttempts - 1
+                guard !isLast && shouldAutoRetry(error) else { throw error }
+            }
+        }
+        throw lastError ?? CancellationError()
+    }
+
+    private func streamSingleAttempt(
+        client: LlmClient,
+        request: LlmRequest,
+        cancelToken: AgentCancellationToken?,
+        emit: @escaping Emit
+    ) async throws -> StreamTurnOutput {
+        var output = StreamTurnOutput()
+        var emittedOutput = false
+
+        do {
+            let stream = try await client.streamEvents(request)
+            for try await event in stream {
+                if isCancelled(cancelToken) { throw CancellationError() }
+                switch event {
+                case .reasoningDelta(let delta):
+                    if !delta.isEmpty { emit(.reasoningDelta(delta)) }
+                case .textDelta(let delta):
+                    if !delta.isEmpty {
+                        emittedOutput = true
+                        output.text += delta
+                        emit(.textDelta(delta))
+                    }
+                case .toolCall(let call):
+                    emittedOutput = true
+                    output.toolCalls.append(call)
+                case .done(let response):
+                    if output.text.isEmpty && !response.text.isEmpty {
+                        emittedOutput = true
+                        output.text += response.text
+                        emit(.textDelta(response.text))
+                    }
+                    if output.toolCalls.isEmpty && !response.toolCalls.isEmpty {
+                        emittedOutput = true
+                        output.toolCalls.append(contentsOf: response.toolCalls)
+                    }
+                }
+            }
+            return output
+        } catch {
+            if isCancelled(cancelToken) || error is CancellationError { throw CancellationError() }
+            let noFallbackKinds: Set<LlmErrorKind> = [.auth, .rateLimit, .timeout, .notConfigured, .notEntitled, .server]
+            let classified = classifyErrorKind(error)
+            if emittedOutput || noFallbackKinds.contains(classified) {
+                throw error
+            }
+            // 流式端点不支持时平滑回退非流式 complete()
+            let response = try await client.complete(request)
+            if isCancelled(cancelToken) { throw CancellationError() }
+            if !response.text.isEmpty {
+                output.text += response.text
+                for chunk in Self.chunkText(response.text) {
+                    if isCancelled(cancelToken) { throw CancellationError() }
+                    emit(.textDelta(chunk))
+                }
+            }
+            output.toolCalls.append(contentsOf: response.toolCalls)
+            return output
+        }
+    }
+
+    private func shouldAutoRetry(_ error: Error) -> Bool {
+        let retryable: Set<LlmErrorKind> = [.network, .timeout, .server, .rateLimit]
+        return retryable.contains(classifyErrorKind(error))
+    }
+
+    private func classifyErrorKind(_ error: Error) -> LlmErrorKind {
+        if let known = error as? LlmException { return known.kind }
+        return LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize).kind
+    }
+
+    private func emitMappedError(_ error: Error, cancelToken: AgentCancellationToken?, emit: Emit) {
+        if isCancelled(cancelToken) || error is CancellationError { return }
+        if let known = error as? LlmException {
+            let kind = AgentErrorKind(known.kind)
+            emit(.error(message: known.message, isMissingKey: kind == .notConfigured, kind: kind))
+            return
+        }
+        let mapped = LlmHttpSupport.mapTransportError(error, apiKey: apiKeyForSanitize)
+        let sanitizedInput = LlmHttpSupport.sanitizeErrorText(error.localizedDescription, apiKey: apiKeyForSanitize)
+        let kind = AgentErrorKind(mapped.kind)
+        emit(
+            .error(
+                message: mapped.kind == .unknown ? "Agent 执行失败：\(sanitizedInput)" : mapped.message,
+                isMissingKey: kind == .notConfigured,
+                kind: kind
+            )
+        )
+    }
+
+    /// 当批量调用均为并发安全只读工具时通过 `TaskGroup` 并发执行，并严格按原始顺序回填结果；否则顺序执行。
+    private func executeToolBatch(
+        _ calls: [LlmToolCall],
+        traceOffset: Int,
+        loopDetector: AgentToolLoopDetector,
+        cancelToken: AgentCancellationToken?,
+        emit: @escaping Emit
+    ) async -> [ResolvedToolExecution] {
+        let allReadOnly = calls.count > 1 && calls.allSatisfy { AgentToolbox.find($0.name)?.isConcurrencySafe == true }
+        guard allReadOnly else {
+            var results: [ResolvedToolExecution] = []
+            for (offset, call) in calls.enumerated() {
+                if isCancelled(cancelToken) { return results }
+                let item = await runCheckedToolCall(
+                    call,
+                    index: offset,
+                    traceSequence: traceOffset + offset,
+                    loopDetector: loopDetector,
+                    cancelToken: cancelToken,
+                    emit: emit
+                )
+                results.append(item)
+            }
+            return results
+        }
+
+        return await withTaskGroup(of: ResolvedToolExecution.self, returning: [ResolvedToolExecution].self) { group in
+            for (offset, call) in calls.enumerated() {
+                group.addTask {
+                    await self.runCheckedToolCall(
+                        call,
+                        index: offset,
+                        traceSequence: traceOffset + offset,
+                        loopDetector: loopDetector,
+                        cancelToken: cancelToken,
+                        emit: emit
+                    )
+                }
+            }
+            var collected: [ResolvedToolExecution] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected.sorted { $0.index < $1.index }
+        }
+    }
+
+    private func runCheckedToolCall(
+        _ call: LlmToolCall,
+        index: Int,
+        traceSequence: Int,
+        loopDetector: AgentToolLoopDetector,
+        cancelToken: AgentCancellationToken?,
+        emit: Emit
+    ) async -> ResolvedToolExecution {
+        let repaired = AgentToolPreflight.repair(
+            toolName: call.name,
+            rawArgumentsJson: call.argumentsJson,
+            definitions: AgentToolbox.definitions
+        )
+        let args = repaired.arguments
+        let callId = "call-\(Int64(Date().timeIntervalSince1970 * 1_000_000))-\(traceSequence)"
+        let displayName = AgentToolbox.displayName(for: call.name)
+        let encodedArgs = AgentJson.encode(args)
+
+        if let validationError = AgentToolPreflight.validate(
+            toolName: call.name,
+            arguments: args,
+            definitions: AgentToolbox.definitions
+        ) {
+            let isUnknown = AgentToolbox.find(call.name) == nil
+            loopDetector.record(toolName: call.name, arguments: args, resultSummary: validationError, isUnknown: isUnknown)
+            let outcome = AgentToolOutcome(
+                success: false,
+                summary: validationError,
+                output: ["error": .string("preflight_failed"), "detail": .string(validationError)]
+            )
+            return emitSingleOutcome(
+                call: call, index: index, callId: callId, displayName: displayName,
+                encodedArgs: encodedArgs, durationMs: 0, outcome: outcome, warningNotice: nil, emit: emit
+            )
+        }
+
+        let loopCheck = loopDetector.check(toolName: call.name, arguments: args)
+        if loopCheck.level == .critical, let message = loopCheck.message {
+            let outcome = AgentToolOutcome(
+                success: false,
+                summary: message,
+                output: ["error": .string("loop_blocked"), "detail": .string(message)]
+            )
+            return emitSingleOutcome(
+                call: call, index: index, callId: callId, displayName: displayName,
+                encodedArgs: encodedArgs, durationMs: 0, outcome: outcome, warningNotice: nil, emit: emit
+            )
+        }
+
+        emit(.toolCallStart(callId: callId, toolName: call.name, displayName: displayName, argumentsJson: encodedArgs))
+        let started = DispatchTime.now().uptimeNanoseconds
+        let outcome = await toolbox.invoke(call.name, arguments: args)
+        let durationMs = Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000)
+
+        loopDetector.record(toolName: call.name, arguments: args, resultSummary: outcome.summary, isUnknown: false)
+
+        if !isCancelled(cancelToken) {
             emit(
-                .error(
-                    message: mapped.kind == .unknown ? "Agent 执行失败：\(sanitizedInput)" : mapped.message,
-                    isMissingKey: kind == .notConfigured,
-                    kind: kind
+                .toolCallResult(
+                    callId: callId,
+                    toolName: call.name,
+                    displayName: displayName,
+                    success: outcome.success,
+                    summary: outcome.summary,
+                    durationMs: durationMs,
+                    resultItems: outcome.resultItems
                 )
             )
         }
+        let trace = AgentToolTrace(
+            id: callId,
+            toolName: call.name,
+            argumentsJson: encodedArgs,
+            outputSummary: outcome.summary,
+            durationMs: durationMs,
+            succeeded: outcome.success
+        )
+        let warning = loopCheck.level == .warning ? loopCheck.message : nil
+        return ResolvedToolExecution(index: index, call: call, outcome: outcome, trace: trace, warningNotice: warning)
+    }
+
+    private func emitSingleOutcome(
+        call: LlmToolCall,
+        index: Int,
+        callId: String,
+        displayName: String,
+        encodedArgs: String,
+        durationMs: Int,
+        outcome: AgentToolOutcome,
+        warningNotice: String?,
+        emit: Emit
+    ) -> ResolvedToolExecution {
+        emit(.toolCallStart(callId: callId, toolName: call.name, displayName: displayName, argumentsJson: encodedArgs))
+        emit(
+            .toolCallResult(
+                callId: callId,
+                toolName: call.name,
+                displayName: displayName,
+                success: outcome.success,
+                summary: outcome.summary,
+                durationMs: durationMs,
+                resultItems: outcome.resultItems
+            )
+        )
+        let trace = AgentToolTrace(
+            id: callId,
+            toolName: call.name,
+            argumentsJson: encodedArgs,
+            outputSummary: outcome.summary,
+            durationMs: durationMs,
+            succeeded: outcome.success
+        )
+        return ResolvedToolExecution(index: index, call: call, outcome: outcome, trace: trace, warningNotice: warningNotice)
     }
 
     // MARK: 本地规则执行器
@@ -393,6 +670,25 @@ public final class AgentLoop: Sendable {
             return
         }
 
+        await executeRoute(route, cancelToken: cancelToken, emit: emit)
+    }
+
+    private func runSelection(
+        _ selection: AgentResultSelection, cards: [AgentResultItem],
+        cancelToken: AgentCancellationToken?, emit: Emit
+    ) async {
+        guard let route = selection.route(in: cards) else {
+            let text = "上一条回复里没有这个位置的影片。请告诉我片名，或重新搜索后再选。"
+            emit(.textDelta(text))
+            emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
+            return
+        }
+        await executeRoute(route, cancelToken: cancelToken, emit: emit)
+    }
+
+    private func executeRoute(
+        _ route: LocalToolRoute, cancelToken: AgentCancellationToken?, emit: Emit
+    ) async {
         var traces: [AgentToolTrace] = []
         var resultItems: [AgentResultItem] = []
         let outcome = await executeToolStep(
@@ -592,6 +888,17 @@ public final class AgentLoop: Sendable {
             return LocalToolRoute(toolName: "list_collections", arguments: [:])
         }
 
+        // 动作：记住长期观影偏好
+        if has(#"^(?:记住|帮我记住|请记住|记一下|保存偏好)"#, lower) {
+            let content = strip(prompt, #"^(?:请|帮我)?(?:记住|记一下|保存偏好)[：:，,\s]*"#, caseInsensitive: false)
+            if !content.isEmpty {
+                return LocalToolRoute(
+                    toolName: "remember_preference",
+                    arguments: ["action": .string("save"), "key": .string("观影偏好"), "content": .string(content)]
+                )
+            }
+        }
+
         // 只读：观看记忆 / 继续观看 / 观看习惯
         if has(#"观看记忆|记忆|继续观看|继续看|接着看|观看习惯|最近看过|memory|continue\s*watching"#, lower) {
             return LocalToolRoute(toolName: "get_watch_memory", arguments: [:])
@@ -694,10 +1001,20 @@ public final class AgentLoop: Sendable {
         case "get_watch_memory":
             let topGenres = out["topGenres"]?.stringListValue ?? []
             let genreText = topGenres.isEmpty ? "暂无明显偏好" : topGenres.prefix(4).joined(separator: "、")
-            return "观看记忆摘要：\n"
+            let saved = out["savedPreferences"]?.objectListValue ?? []
+            var text = "观看记忆摘要：\n"
                 + "· 正在追看 / 可继续播放：\(int("continueWatchingCount")) 部\n"
-                + "· 常看类型：\(genreText)\n"
-                + "点击下方条目可直接续播。"
+                + "· 常看类型：\(genreText)"
+            if !saved.isEmpty {
+                let prefLines = saved.prefix(5).map {
+                    "  - \($0["key"]?.stringValue ?? "偏好")：\($0["content"]?.stringValue ?? "")"
+                }.joined(separator: "\n")
+                text += "\n· 已保存长期偏好（\(saved.count) 条）：\n\(prefLines)"
+            }
+            return text + "\n点击下方条目可直接续播。"
+
+        case "remember_preference":
+            return result.summary
 
         case "recommend_media":
             let count = int("count")
@@ -773,14 +1090,4 @@ public final class AgentLoop: Sendable {
             String(characters[$0..<min($0 + 48, characters.count)])
         }
     }
-
-    private static let systemInstruction = """
-    你是 Open Filmly 的内置影视库 Agent（Filmly Agent）。
-    你拥有一组精简正交的本地媒体库工具，请遵循以下原则：
-    1. 回答简洁、克制、专业，使用简体中文。
-    2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。
-    3. 当用户明确要求播放某部影片/剧集、切换收藏状态或查看数据源时，优先调用 `play_media`、`toggle_favorite` 或 `list_sources` 直接响应。
-    4. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。
-    5. 涉及批量写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。
-    """
 }

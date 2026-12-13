@@ -26,12 +26,17 @@ final class AgentSessionController {
     private(set) var isRunning = false
     private(set) var liveToolTraces: [AgentLiveToolTrace] = []
     private(set) var liveText = ""
+    private(set) var liveReasoningText = ""
     private(set) var livePlan: AgentPlan?
     private(set) var liveResultItems: [AgentResultItem] = []
     private(set) var errorMessage: String?
     private(set) var errorKind: AgentErrorKind?
     private(set) var isErrorMissingKey = false
     private(set) var liveThinkingText: String?
+    /// 运行中追加的待发消息队列（借鉴 OpenMinis PromptQueue，当前轮次完成后自动接续发送）。
+    private(set) var queuedPrompts: [String] = []
+    /// 对应已落库助手消息的思考过程文本（按 messageId 索引，轻量内存缓存）。
+    private(set) var reasoningByMessageId: [String: String] = [:]
     /// 当前会话关联的审批计划最新执行态（按 `planId` 索引）。
     private(set) var planRuns: [String: AgentPlanRun] = [:]
     /// 正在审批/取消中的计划 ID 集合，用于按钮防连点。
@@ -46,6 +51,7 @@ final class AgentSessionController {
     @ObservationIgnored private var didLoadConversations = false
     @ObservationIgnored private var isStartingTurn = false
     @ObservationIgnored private var idCounter = 0
+    @ObservationIgnored private var titledConversationIds: Set<String> = []
 
     init(appState: AppState) {
         self.appState = appState
@@ -77,7 +83,12 @@ final class AgentSessionController {
     }
 
     var hasLiveTurn: Bool {
-        isRunning || !liveToolTraces.isEmpty || !liveText.isEmpty || !liveResultItems.isEmpty || livePlan != nil
+        isRunning
+            || !liveToolTraces.isEmpty
+            || !liveText.isEmpty
+            || !liveReasoningText.isEmpty
+            || !liveResultItems.isEmpty
+            || livePlan != nil
     }
 
     // MARK: 运行环境
@@ -187,13 +198,21 @@ final class AgentSessionController {
         await sendMessage(trimmed)
     }
 
+    private func leaveConversation() {
+        queuedPrompts.removeAll()
+        lastUserPrompt = nil
+        reasoningByMessageId.removeAll()
+        stopGeneration()
+    }
+
     /// 开启一段新对话（不删除历史会话）。
     func newSession() async {
-        stopGeneration()
+        leaveConversation()
         let list = (try? await environment()?.conversations.list()) ?? conversations
         conversationId = nil
         conversations = list
         messages = []
+        reasoningByMessageId = [:]
         resetLiveTurn()
         clearError()
         planRuns = [:]
@@ -201,7 +220,7 @@ final class AgentSessionController {
 
     /// 切换到指定历史会话并加载消息与关联的审批计划状态。
     func selectSession(_ id: String) async {
-        stopGeneration()
+        leaveConversation()
         guard let env = environment() else { return }
         do {
             let loaded = try await env.conversations.listMessages(id)
@@ -216,6 +235,7 @@ final class AgentSessionController {
             conversationId = id
             conversations = list
             messages = loaded
+            reasoningByMessageId = [:]
             resetLiveTurn()
             clearError()
             planRuns = runsMap
@@ -238,7 +258,7 @@ final class AgentSessionController {
     /// 删除指定会话；若删除的是当前会话则回到空态。
     func deleteSession(_ id: String) async {
         let isCurrent = conversationId == id
-        if isCurrent { stopGeneration() }
+        if isCurrent { leaveConversation() }
         guard let env = environment() else { return }
         try? await env.conversations.deleteById(id)
         let list = (try? await env.conversations.list()) ?? conversations.filter { $0.id != id }
@@ -263,6 +283,66 @@ final class AgentSessionController {
 
     // MARK: 发送与流式消费
 
+    /// 发送消息：空闲时立即发送，运行中则加入待发队列（借鉴 OpenMinis PromptQueue）。
+    func enqueueOrSend(_ text: String) async {
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        if isRunning || isStartingTurn {
+            if AgentSlashCommands.parse(prompt)?.type == .clear {
+                await newSession()
+                return
+            }
+            queuedPrompts.append(prompt)
+            return
+        }
+        await sendMessage(prompt)
+    }
+
+    func removeQueuedPrompt(at index: Int) {
+        guard queuedPrompts.indices.contains(index) else { return }
+        queuedPrompts.remove(at: index)
+    }
+
+    func clearQueuedPrompts() {
+        queuedPrompts.removeAll()
+    }
+
+    /// 一键重新生成最近一条助手回复（截断该助手回复并按最近用户问题重跑）。
+    func regenerateLastReply() async {
+        guard !isRunning, !isStartingTurn, let cid = conversationId, let env = environment() else { return }
+        guard let lastUserIndex = messages.lastIndex(where: {
+            $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else {
+            return
+        }
+        let targetUser = messages[lastUserIndex]
+        do {
+            try await env.conversations.truncateFrom(conversationId: cid, messageId: targetUser.id)
+            messages = try await env.conversations.listMessages(cid)
+            await sendMessage(targetUser.content)
+        } catch {
+            errorMessage = "重新生成失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
+    /// 从指定用户消息处截断并用修改后的文本重跑。
+    func editAndResend(messageId: String, newPrompt: String) async {
+        let trimmed = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRunning, !isStartingTurn,
+              let cid = conversationId, let env = environment() else {
+            return
+        }
+        do {
+            try await env.conversations.truncateFrom(conversationId: cid, messageId: messageId)
+            messages = try await env.conversations.listMessages(cid)
+            await sendMessage(trimmed)
+        } catch {
+            errorMessage = "编辑重发失败：\(Self.describe(error))"
+            errorKind = nil
+        }
+    }
+
     /// 发送一条自然语言或 `/` 斜杠命令消息并流式消费 `AgentEvent`。
     func sendMessage(_ text: String) async {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -279,11 +359,18 @@ final class AgentSessionController {
             return
         }
 
+        await startTurn(prompt, env: env)
+    }
+
+    private func startTurn(_ prompt: String, env: Environment) async {
+        let token = AgentCancellationToken()
+        cancelToken = token
         isStartingTurn = true
         lastUserPrompt = prompt
 
         let activeConversationId: String
         let boundedHistory: [AgentModelContextMessage]
+        let previousResults: [AgentResultItem]
         do {
             if let existing = conversationId {
                 activeConversationId = existing
@@ -294,6 +381,7 @@ final class AgentSessionController {
                 )
                 activeConversationId = created.id
             }
+            guard !token.isCancelled else { return }
             let userMessage = try await env.conversations.appendMessage(
                 conversationId: activeConversationId,
                 id: newId("message"),
@@ -301,32 +389,40 @@ final class AgentSessionController {
                 content: prompt
             )
             let history = try await env.conversations.listMessages(activeConversationId)
-            boundedHistory = Self.boundedContext(history.filter { $0.id != userMessage.id })
+            let prior = history.filter { $0.id != userMessage.id }
+            boundedHistory = Self.boundedContext(prior)
+            previousResults = Self.previousResults(prior.last)
             let list = try await env.conversations.list()
 
+            guard !token.isCancelled else { return }
             conversationId = activeConversationId
             conversations = list
             messages = history
         } catch {
+            guard !token.isCancelled else { return }
+            cancelToken = nil
             isStartingTurn = false
             errorMessage = "保存对话失败：\(Self.describe(error))"
             errorKind = nil
             return
         }
 
-        let token = AgentCancellationToken()
-        cancelToken = token
+        await streamReply(prompt, in: activeConversationId, history: boundedHistory,
+                          previousResults: previousResults, env: env, token: token)
+    }
+
+    private func streamReply(
+        _ prompt: String, in activeConversationId: String, history boundedHistory: [AgentModelContextMessage],
+        previousResults: [AgentResultItem], env: Environment, token: AgentCancellationToken
+    ) async {
         isRunning = true
         isStartingTurn = false
-        liveToolTraces = []
-        liveText = ""
-        livePlan = nil
-        liveResultItems = []
+        resetLiveTurn()
         liveThinkingText = "正在准备…"
         clearError()
 
         let loop = makeLoop(env)
-        let stream = loop.runTurn(prompt: prompt, history: boundedHistory, cancelToken: token)
+        let stream = loop.runTurn(prompt: prompt, history: boundedHistory, previousResults: previousResults, cancelToken: token)
         let task = Task { [weak self] in
             for await event in stream {
                 guard let self, !token.isCancelled else { break }
@@ -335,16 +431,22 @@ final class AgentSessionController {
         }
         turnTask = task
         await task.value
-        if turnTask == task { turnTask = nil }
+        guard cancelToken === token, !token.isCancelled else { return }
+        cancelToken = nil
+        turnTask = nil
+        isRunning = false
+        liveThinkingText = nil
+        await sendNextIfReady()
+    }
 
-        if isRunning && !token.isCancelled {
-            isRunning = false
-            liveThinkingText = nil
-        }
+    private func sendNextIfReady() async {
+        guard errorMessage == nil, !queuedPrompts.isEmpty else { return }
+        await sendMessage(queuedPrompts.removeFirst())
     }
 
     /// 中途停止当前正在生成的 Turn，并把已产生的部分内容落库为「已停止生成」。
     func stopGeneration() {
+        isStartingTurn = false
         guard let token = cancelToken, !token.isCancelled else {
             if isRunning {
                 isRunning = false
@@ -410,6 +512,12 @@ final class AgentSessionController {
         case .thinking(let text):
             liveThinkingText = text ?? "思考中…"
 
+        case .reasoningDelta(let delta):
+            liveReasoningText += delta
+            if liveText.isEmpty {
+                liveThinkingText = "深度思考中…"
+            }
+
         case .toolCallStart(let callId, let toolName, let displayName, let argumentsJson):
             liveToolTraces.append(
                 AgentLiveToolTrace(
@@ -463,13 +571,15 @@ final class AgentSessionController {
 
         case .turnComplete(let finalText, let toolTraces, let resultItems, let plan):
             let planId = plan?.id
+            let capturedReasoning = liveReasoningText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let assistantMessageId = newId("message")
             do {
                 if let planId, !planId.isEmpty {
                     try await env.runs.assignConversation(planId, conversationId: conversationId)
                 }
                 try await env.conversations.appendMessage(
                     conversationId: conversationId,
-                    id: newId("message"),
+                    id: assistantMessageId,
                     role: .assistant,
                     content: finalText,
                     toolTraces: toolTraces,
@@ -483,12 +593,16 @@ final class AgentSessionController {
                     latestRun = try await env.runs.getById(planId)
                 }
                 guard !token.isCancelled else { return }
+                if !capturedReasoning.isEmpty {
+                    reasoningByMessageId[assistantMessageId] = capturedReasoning
+                }
                 conversations = list
                 messages = loaded
                 isRunning = false
                 resetLiveTurn()
                 clearError()
                 if let planId, let latestRun { planRuns[planId] = latestRun }
+                scheduleAutoTitleIfNeeded(conversationId: conversationId, messages: loaded, env: env)
             } catch {
                 guard !token.isCancelled else { return }
                 await finishWithError(
@@ -496,7 +610,7 @@ final class AgentSessionController {
                     message: "保存回复失败：\(Self.describe(error))",
                     isMissingKey: false,
                     kind: .unknown,
-                    env: env
+                    env: env, token: token
                 )
             }
 
@@ -508,7 +622,7 @@ final class AgentSessionController {
                 message: message,
                 isMissingKey: isMissingKey || effectiveKind == .notConfigured,
                 kind: effectiveKind,
-                env: env
+                env: env, token: token
             )
         }
     }
@@ -518,7 +632,7 @@ final class AgentSessionController {
         message: String,
         isMissingKey: Bool,
         kind: AgentErrorKind,
-        env: Environment
+        env: Environment, token: AgentCancellationToken
     ) async {
         let traces = liveToolTraces.map(\.trace)
         _ = try? await env.conversations.appendMessage(
@@ -529,8 +643,11 @@ final class AgentSessionController {
             toolTraces: traces,
             status: .error
         )
-        if let loaded = try? await env.conversations.listMessages(conversationId) { messages = loaded }
-        if let list = try? await env.conversations.list() { conversations = list }
+        let loaded = try? await env.conversations.listMessages(conversationId)
+        let list = try? await env.conversations.list()
+        guard self.conversationId == conversationId, cancelToken === token else { return }
+        if let loaded { messages = loaded }
+        if let list { conversations = list }
         isRunning = false
         resetLiveTurn()
         errorMessage = message
@@ -646,11 +763,59 @@ final class AgentSessionController {
         appState.openPlayer(media: media, episode: targetEpisode, offsetMs: item.startMs)
     }
 
+    // MARK: 自动会话标题生成（借鉴 OpenMinis TitleGeneration）
+
+    private func scheduleAutoTitleIfNeeded(
+        conversationId: String,
+        messages: [AgentConversationMessage],
+        env: Environment
+    ) {
+        guard !titledConversationIds.contains(conversationId),
+              let client = activeLlmClient else {
+            return
+        }
+        let userMsgs = messages.filter { $0.role == .user }
+        let assistantMsgs = messages.filter { $0.role == .assistant && $0.status == .completed }
+        guard userMsgs.count == 1, let firstUser = userMsgs.first, let firstReply = assistantMsgs.first else {
+            return
+        }
+        titledConversationIds.insert(conversationId)
+
+        let promptSummary = """
+        用户：\(String(firstUser.content.prefix(160)))
+        助手：\(String(firstReply.content.prefix(200)))
+        """
+        Task { [weak self] in
+            let req = LlmRequest(
+                messages: [
+                    LlmMessage(
+                        role: .system,
+                        text: "请用不超过 12 个字的简体中文概括这段对话的主题，作为会话标题。只输出标题本身，不要加引号、句号或前缀。"
+                    ),
+                    LlmMessage(role: .user, text: promptSummary),
+                ],
+                temperature: 0.1,
+                maxOutputTokens: 32,
+                tools: []
+            )
+            guard let response = try? await client.complete(req) else { return }
+            let cleaned = response.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’《》「」。.：:"))
+            guard !cleaned.isEmpty, cleaned.count <= 24 else { return }
+            try? await env.conversations.rename(conversationId, title: cleaned)
+            if let list = try? await env.conversations.list() {
+                self?.conversations = list
+            }
+        }
+    }
+
     // MARK: 辅助
 
     private func resetLiveTurn() {
         liveToolTraces = []
         liveText = ""
+        liveReasoningText = ""
         livePlan = nil
         liveResultItems = []
         liveThinkingText = nil
@@ -672,14 +837,19 @@ final class AgentSessionController {
         return LlmHttpSupport.sanitizeErrorText(error.localizedDescription)
     }
 
-    /// 只把最近 12 条已完成的用户 / 助手可见文本回传给模型。
+    /// 传给 AgentLoop 的可见历史文本（由 `AgentContextPolicy.compactHistory` 按 token 预算智能压缩）。
+    private static func previousResults(_ message: AgentConversationMessage?) -> [AgentResultItem] {
+        guard let message, message.role == .assistant, message.status == .completed else { return [] }
+        return message.items
+    }
+
     private static func boundedContext(_ messages: [AgentConversationMessage]) -> [AgentModelContextMessage] {
         let visible = messages.filter {
             $0.status == .completed
                 && ($0.role == .user || $0.role == .assistant)
                 && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return visible.suffix(12).map {
+        return visible.suffix(32).map {
             AgentModelContextMessage(isModel: $0.role == .assistant, content: $0.content)
         }
     }

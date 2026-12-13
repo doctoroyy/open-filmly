@@ -39,16 +39,17 @@ public struct AgentWorkbenchView: View {
     /// 针对当前最后一条助手回复，推导下一步可点的上下文追问建议。
     private func followUpSuggestions(for message: AgentConversationMessage, hasPlan: Bool) -> [String] {
         if hasPlan {
-            return ["先只清理最高优先级几项", "说明这批修改的影响"]
+            return session.hasApiKey ? ["说明这批修改的影响"] : []
         }
-        if !message.items.isEmpty {
-            let firstTitle = message.items.first?.title ?? ""
-            if message.items.first?.isPlayable == true, !firstTitle.isEmpty {
-                return ["直接播放《\(firstTitle)》", "从里面挑最值得看的一部", "按相同风格再找几部"]
-            }
-            return ["从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集"]
+        guard let first = message.items.first, let id = first.mediaId, !id.isEmpty else {
+            return ["查看已接入片源", "查看我的观看记忆与口味"]
         }
-        return ["查看已接入片源", "查看我的观看记忆与口味"]
+        let saved = appState.allMedia.first { $0.id == id }?.isFavorite ?? (first.metadata["isFavorite"] == "true")
+        var choices = ["播放第一部", saved ? "取消收藏第一部" : "收藏第一部"]
+        if message.items.count > 1, message.items[1].mediaId != nil {
+            choices.append("播放第二部")
+        }
+        return choices
     }
 
     /// 仅供没有经过壳层 `openAgent(prompt:)` 的入口使用（如 `IntelligenceHubView`）。
@@ -67,6 +68,8 @@ public struct AgentWorkbenchView: View {
     @State private var renameTarget: AgentConversation?
     @State private var renameText = ""
     @State private var deleteTarget: AgentConversation?
+    @State private var editingMessageTarget: AgentConversationMessage?
+    @State private var editingMessageText = ""
     @State private var didSendInitialPrompt = false
     @State private var layoutWidth: CGFloat = 0
     @State private var pendingConsentPrompt: String?
@@ -134,10 +137,12 @@ public struct AgentWorkbenchView: View {
                         isRunning: session.isRunning,
                         hasApiKey: session.hasApiKey,
                         compactHeight: compactHeight,
+                        queuedPrompts: session.queuedPrompts,
                         onSend: sendPrompt,
                         onStop: { session.stopGeneration() },
                         onTapModeBadge: openAiSettings,
-                        onClearSession: startNewConversation
+                        onClearSession: startNewConversation,
+                        onRemoveQueued: { idx in session.removeQueuedPrompt(at: idx) }
                     )
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -216,13 +221,15 @@ public struct AgentWorkbenchView: View {
     }
 
     private var hasBlockingOverlay: Bool {
-        showProviderDialog || renameTarget != nil || deleteTarget != nil
+        showProviderDialog || renameTarget != nil || deleteTarget != nil || editingMessageTarget != nil
             || showHistorySheet || showProviderSheet || sheetPlanId != nil
     }
 
     /// Esc：优先关闭最上层的对话框 / 面板，其次停止生成。
     private func handleEscape() {
-        if renameTarget != nil {
+        if editingMessageTarget != nil {
+            editingMessageTarget = nil
+        } else if renameTarget != nil {
             renameTarget = nil
         } else if deleteTarget != nil {
             deleteTarget = nil
@@ -271,7 +278,7 @@ public struct AgentWorkbenchView: View {
         }
         dismissedErrorKey = nil
         let controller = session
-        Task { await controller.sendMessage(trimmed) }
+        Task { await controller.enqueueOrSend(trimmed) }
     }
 
     private func startNewConversation() {
@@ -636,7 +643,12 @@ public struct AgentWorkbenchView: View {
             let run = message.runId.flatMap { session.planRuns[$0] }
 
             if !(isRedundantActiveError && message.toolTraces.isEmpty && message.items.isEmpty && message.runId == nil) {
+                let savedReasoning = session.reasoningByMessageId[message.id] ?? ""
                 VStack(alignment: .leading, spacing: 0) {
+                    if !savedReasoning.isEmpty {
+                        AgentReasoningCard(reasoningText: savedReasoning, isStreaming: false, identifier: message.id)
+                            .padding(.bottom, 10)
+                    }
                     if !message.toolTraces.isEmpty {
                         AgentToolTraceBar(
                             traces: message.toolTraces.map(AgentToolTraceViewModel.init(trace:)),
@@ -652,6 +664,17 @@ public struct AgentWorkbenchView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(t.textMuted)
                             .padding(.top, 6)
+                    }
+                    if message.role == .assistant && !content.isEmpty && !isRedundantActiveError {
+                        AgentAssistantActionBar(
+                            content: content,
+                            canRegenerate: !session.isRunning && isLastMessage,
+                            onRegenerate: {
+                                let controller = session
+                                Task { await controller.regenerateLastReply() }
+                            }
+                        )
+                        .padding(.top, 6)
                     }
                     if !message.items.isEmpty {
                         posterStrip(messageId: message.id, items: message.items)
@@ -694,6 +717,14 @@ public struct AgentWorkbenchView: View {
         let liveRun = session.livePlan.flatMap { session.planRuns[$0.id] }
 
         return VStack(alignment: .leading, spacing: 0) {
+            if !session.liveReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                AgentReasoningCard(
+                    reasoningText: session.liveReasoningText,
+                    isStreaming: session.isRunning && liveText.isEmpty,
+                    identifier: "live"
+                )
+                .padding(.bottom, 10)
+            }
             if !traces.isEmpty {
                 AgentToolTraceBar(traces: traces, groupId: "live")
                     .padding(.bottom, 10)
@@ -740,6 +771,17 @@ public struct AgentWorkbenchView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(t.accent))
+            .contextMenu {
+                Button("复制") {
+                    AgentAssistantActionBar.copyToPasteboard(message.content)
+                }
+                if !session.isRunning {
+                    Button("编辑并重发") {
+                        editingMessageText = message.content
+                        editingMessageTarget = message
+                    }
+                }
+            }
             .frame(maxWidth: 540, alignment: .trailing)
             .frame(maxWidth: Self.maxContentWidth, alignment: .trailing)
             .frame(maxWidth: .infinity)
@@ -958,6 +1000,25 @@ public struct AgentWorkbenchView: View {
                 .padding(.vertical, 28)
             }
         }
+        if let target = editingMessageTarget {
+            AgentDialogScrim(opacity: 0.54, onDismiss: { editingMessageTarget = nil }) {
+                AgentAlertCard(title: "编辑并重发") {
+                    FilmlyTextField(
+                        text: $editingMessageText,
+                        placeholder: "修改后将从此处重新生成后续对话",
+                        fieldIdentifier: "agent_edit_message_field",
+                        onSubmit: { commitEditMessage(target) }
+                    )
+                } actions: {
+                    FilmlyButton("取消", variant: .ghost, height: 36, horizontalPadding: 14) {
+                        editingMessageTarget = nil
+                    }
+                    FilmlyButton("重新发送", variant: .primary, height: 36, horizontalPadding: 16) {
+                        commitEditMessage(target)
+                    }
+                }
+            }
+        }
         if let target = renameTarget {
             AgentDialogScrim(opacity: 0.54, onDismiss: { renameTarget = nil }) {
                 AgentAlertCard(title: "重命名对话") {
@@ -999,6 +1060,15 @@ public struct AgentWorkbenchView: View {
                 }
             }
         }
+    }
+
+    private func commitEditMessage(_ target: AgentConversationMessage) {
+        let updated = editingMessageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        editingMessageTarget = nil
+        guard !updated.isEmpty else { return }
+        dismissedErrorKey = nil
+        let controller = session
+        Task { await controller.editAndResend(messageId: target.id, newPrompt: updated) }
     }
 
     private func commitRename(_ target: AgentConversation) {

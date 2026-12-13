@@ -390,6 +390,20 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         XCTAssertTrue(["", "输入问题，或键入 / 使用快捷指令…"].contains(fieldValue("agent_prompt_field")))
     }
 
+    func testAgentFollowUpRefersToSearchCard() throws {
+        openAgent()
+        send("/find 沙丘")
+        waitForTurnIdle(expectedFragment: "共找到 1 部")
+        let chip = require("agent_followup_1")
+        XCTAssertEqual(chip.label, "取消收藏第一部")
+        guard chip.label == "取消收藏第一部" else { return }
+        chip.tap()
+        waitForTurnIdle(expectedFragment: "已取消收藏《沙丘2》")
+        send("收藏第1个")
+        waitForTurnIdle(expectedFragment: "已将《沙丘2》加入收藏")
+        shot("ios_agent_follow_up")
+    }
+
     func testAgentSuggestionChipAndSlashMenu() throws {
         openAgent()
 

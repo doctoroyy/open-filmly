@@ -18,10 +18,12 @@ struct AgentComposer: View {
     let isRunning: Bool
     let hasApiKey: Bool
     let compactHeight: Bool
+    var queuedPrompts: [String] = []
     let onSend: (String) -> Void
     let onStop: () -> Void
     let onTapModeBadge: () -> Void
     let onClearSession: () -> Void
+    var onRemoveQueued: ((Int) -> Void)? = nil
 
     @FocusState private var inputFocused: Bool
     @State private var focusRequest = 0
@@ -39,6 +41,12 @@ struct AgentComposer: View {
         let matches = slashMatches
 
         VStack(spacing: 0) {
+            if !queuedPrompts.isEmpty {
+                AgentPromptQueueBar(prompts: queuedPrompts) { idx in
+                    onRemoveQueued?(idx)
+                }
+                .padding(.bottom, 8)
+            }
             if !matches.isEmpty && !isRunning {
                 AgentSlashMenu(commands: matches, onSelect: handleSelectSlash)
                     .padding(.bottom, 8)
@@ -76,6 +84,19 @@ struct AgentComposer: View {
                     .padding(.trailing, 10)
             }
             if isRunning {
+                if hasText {
+                    AgentActionCircleButton(
+                        tooltip: "加入待发队列",
+                        background: t.accent,
+                        foreground: t.onAccent,
+                        systemName: "text.badge.plus",
+                        iconSize: 13,
+                        isEnabled: true,
+                        action: handleSubmit
+                    )
+                    .padding(.trailing, 8)
+                    .accessibilityIdentifier("agent_queue_send_button")
+                }
                 AgentActionCircleButton(
                     tooltip: "停止生成 (Esc)",
                     background: t.primary,
@@ -193,7 +214,6 @@ struct AgentComposer: View {
     // MARK: 行为
 
     private func handleSubmit() {
-        guard !isRunning else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         text = ""

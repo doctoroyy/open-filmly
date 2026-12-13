@@ -30,13 +30,30 @@ public struct AgentToolDefinition: Sendable {
     public let description: String
     public let parametersSchema: [String: AnyCodableValue]
     public let isWriteProposal: Bool
+    public let isConcurrencySafe: Bool
+
+    public init(
+        name: String,
+        displayName: String,
+        description: String,
+        parametersSchema: [String: AnyCodableValue],
+        isWriteProposal: Bool,
+        isConcurrencySafe: Bool = false
+    ) {
+        self.name = name
+        self.displayName = displayName
+        self.description = description
+        self.parametersSchema = parametersSchema
+        self.isWriteProposal = isWriteProposal
+        self.isConcurrencySafe = isConcurrencySafe
+    }
 
     public var llmDeclaration: LlmToolDeclaration {
         LlmToolDeclaration(name: name, description: description, parametersJsonSchema: parametersSchema)
     }
 }
 
-/// Filmly Agent 正交工具注册表（7 只读工具 + 3 写操作提案工具），移植自 Flutter `AgentToolRegistry` v2。
+/// Filmly Agent 正交工具注册表（只读检索/体检 + 持久化记忆 + 播放/收藏动作 + 写操作审批提案）。
 /// 复用底层媒体库与智能服务，绝不静默修改磁盘或数据库。
 public final class AgentToolbox: Sendable {
     public let mediaRepository: MediaRepository
@@ -44,6 +61,7 @@ public final class AgentToolbox: Sendable {
     public let intelligenceStore: IntelligenceStore
     public let planService: AgentPlanService
     public let episodeRepository: EpisodeRepository?
+    public let memoryStore: AgentMemoryStore
     private let configProvider: (@Sendable () -> AppConfig)?
     private let episodeStats: LibraryEpisodeStats
     private let semanticSearch: SemanticSearchService
@@ -62,6 +80,7 @@ public final class AgentToolbox: Sendable {
         self.intelligenceStore = intelligenceStore
         self.planService = planService
         self.episodeRepository = episodeRepository
+        self.memoryStore = AgentMemoryStore(database: intelligenceStore.database)
         self.configProvider = configProvider
         self.episodeStats = LibraryEpisodeStats(appDatabase: appDatabase)
         self.semanticSearch = SemanticSearchService(
@@ -127,7 +146,8 @@ public final class AgentToolbox: Sendable {
                 ),
                 "limit": property("integer", "最多返回条目数，默认 12"),
             ]),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "get_media_detail",
@@ -148,7 +168,8 @@ public final class AgentToolbox: Sendable {
                     enumValues: ["stutter", "washedOut", "noAudio", "subtitleRendering"]
                 ),
             ]),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "library_overview",
@@ -161,14 +182,16 @@ public final class AgentToolbox: Sendable {
                     enumValues: ["health", "stats", "duplicates", "lowQuality", "subtitles"]
                 ),
             ]),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "get_watch_memory",
             displayName: "读取观看记忆",
-            description: "读取用户最近观看历史、继续播放进度、常看类型偏好与重看统计",
+            description: "读取用户最近观看历史、继续播放进度、常看类型偏好、重看统计以及已保存的长期观影偏好",
             parametersSchema: schema(),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "recommend_media",
@@ -178,7 +201,8 @@ public final class AgentToolbox: Sendable {
                 "preference": property("string", "可选偏好关键词，如 科幻、轻松、悬疑、高分"),
                 "limit": property("integer", "推荐数量，默认 6"),
             ]),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "search_dialogue",
@@ -191,14 +215,32 @@ public final class AgentToolbox: Sendable {
                 ],
                 required: ["query"]
             ),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "list_collections",
             displayName: "查看智能合集",
             description: "列出当前已创建的智能影视合集及其包含的影片条目",
             parametersSchema: schema(),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
+        ),
+        AgentToolDefinition(
+            name: "remember_preference",
+            displayName: "管理观影记忆",
+            description: "跨会话保存、查看或删除用户的长期观影偏好、排除类型、设备或整理习惯（不修改任何媒体文件）",
+            parametersSchema: schema(
+                [
+                    "action": property("string", "操作类型：save / list / delete", enumValues: ["save", "list", "delete"]),
+                    "key": property("string", "偏好键名，如 偏好类型、排除类型、字幕语言、设备习惯"),
+                    "content": property("string", "要保存的具体偏好描述（action 为 save 时必填）"),
+                    "category": property("string", "可选分类，如 preference / device / rule"),
+                ],
+                required: ["action"]
+            ),
+            isWriteProposal: false,
+            isConcurrencySafe: false
         ),
         AgentToolDefinition(
             name: "play_media",
@@ -229,7 +271,8 @@ public final class AgentToolbox: Sendable {
             displayName: "查看已接入片源",
             description: "列出已配置的 SMB / WebDAV / OpenList / Emby / Jellyfin / 本地文件夹等数据源（已脱敏，不含任何密码或 Token）",
             parametersSchema: schema(),
-            isWriteProposal: false
+            isWriteProposal: false,
+            isConcurrencySafe: true
         ),
         AgentToolDefinition(
             name: "propose_smart_collection",
@@ -314,6 +357,7 @@ public final class AgentToolbox: Sendable {
             case "recommend_media": return try await recommendMedia(arguments)
             case "search_dialogue": return try await searchDialogue(arguments)
             case "list_collections": return try await listCollections()
+            case "remember_preference": return try await rememberPreference(arguments)
             case "play_media": return try await playMedia(arguments)
             case "toggle_favorite": return try await toggleFavorite(arguments)
             case "list_sources": return await listSources()
@@ -371,7 +415,7 @@ public final class AgentToolbox: Sendable {
         if let rating = media.rating, !rating.isEmpty { parts.append("★ \(rating)") }
         if !media.genres.isEmpty { parts.append(media.genres.prefix(2).joined(separator: "/")) }
         if hasWatched { parts.append("已看") }
-        return AgentResultItem(
+        var item = AgentResultItem(
             action: .openMedia,
             mediaId: media.id,
             title: media.title,
@@ -379,6 +423,8 @@ public final class AgentToolbox: Sendable {
             category: categoryOverride ?? (media.type == .tv ? "剧集" : "电影"),
             posterPath: media.posterPath
         )
+        item.metadata["isFavorite"] = String(media.isFavorite)
+        return item
     }
 
     // MARK: 1. 检索媒体库
@@ -713,9 +759,18 @@ public final class AgentToolbox: Sendable {
                 .map(\.element)
         }
 
+        let savedEntries = (try? await memoryStore.listAll(limit: 20)) ?? []
+        let savedPayload: [[String: Any]] = savedEntries.map { entry in
+            [
+                "key": entry.key,
+                "content": entry.content,
+                "category": entry.category,
+            ]
+        }
+
         let summaryText = !continuePayload.isEmpty
             ? "读取到 \(continuePayload.count) 部继续观看记录，常看类型：\(topGenres.isEmpty ? "暂无" : topGenres.prefix(3).joined(separator: "、"))"
-            : "已读取观看记忆（累计观看 \(memory.watchedAssets) 部，看完 \(memory.completedAssets) 部）"
+            : "已读取观看记忆（累计观看 \(memory.watchedAssets) 部，看完 \(memory.completedAssets) 部，长期偏好 \(savedEntries.count) 条）"
 
         return AgentToolOutcome(
             success: true,
@@ -725,6 +780,7 @@ public final class AgentToolbox: Sendable {
                 "continueWatching": continuePayload,
                 "topGenres": topGenres,
                 "memory": memoryPayload,
+                "savedPreferences": savedPayload,
             ]),
             resultItems: resultItems
         )
@@ -909,6 +965,68 @@ public final class AgentToolbox: Sendable {
         )
     }
 
+    // MARK: 7.5. 持久化观影记忆
+
+    private func rememberPreference(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
+        let action = Self.trimmed(args["action"]).lowercased()
+        let key = Self.trimmed(args["key"])
+        let content = Self.trimmed(args["content"])
+        let category = Self.trimmed(args["category"])
+
+        switch action {
+        case "save":
+            let resolvedKey = key.isEmpty ? "观影偏好" : key
+            guard !content.isEmpty else {
+                return AgentToolOutcome(
+                    success: false,
+                    summary: "请提供要记住的偏好内容（content）",
+                    output: ["error": .string("missing_content")]
+                )
+            }
+            let saved = try await memoryStore.save(
+                key: resolvedKey,
+                content: content,
+                category: category.isEmpty ? "preference" : category
+            )
+            return AgentToolOutcome(
+                success: true,
+                summary: "已记住「\(saved.key)」：\(saved.content)",
+                output: AnyCodableValue.wrappingObject([
+                    "action": "save",
+                    "key": saved.key,
+                    "content": saved.content,
+                    "category": saved.category,
+                ])
+            )
+
+        case "delete":
+            guard !key.isEmpty else {
+                return AgentToolOutcome(
+                    success: false,
+                    summary: "请指定要删除的记忆键名（key）",
+                    output: ["error": .string("missing_key")]
+                )
+            }
+            let deleted = try await memoryStore.delete(key: key)
+            return AgentToolOutcome(
+                success: true,
+                summary: deleted ? "已忘记记忆「\(key)」" : "未找到名为「\(key)」的已保存记忆",
+                output: AnyCodableValue.wrappingObject(["action": "delete", "key": key, "deleted": deleted])
+            )
+
+        default:
+            let entries = try await memoryStore.listAll(limit: 30)
+            let payload: [[String: Any]] = entries.map {
+                ["key": $0.key, "content": $0.content, "category": $0.category]
+            }
+            return AgentToolOutcome(
+                success: true,
+                summary: entries.isEmpty ? "当前还没有手动保存的长期观影偏好" : "已保存 \(entries.count) 条长期观影偏好",
+                output: AnyCodableValue.wrappingObject(["action": "list", "count": entries.count, "entries": payload])
+            )
+        }
+    }
+
     // MARK: 8–10. 写操作提案
 
     private static func proposalOutput(_ plan: AgentPlan) -> [String: AnyCodableValue] {
@@ -976,7 +1094,7 @@ public final class AgentToolbox: Sendable {
         guard let media = targetMedia else {
             return AgentToolOutcome(
                 success: false,
-                summary: query.isEmpty ? "当前没有找到可续播或可播放的影片" : "未在媒体库中找到《\(query)》",
+                summary: Self.missingMedia(mediaId, query, fallback: "当前没有找到可续播或可播放的影片"),
                 output: ["error": .string("not_found"), "query": .string(query)]
             )
         }
@@ -1028,6 +1146,7 @@ public final class AgentToolbox: Sendable {
         )
         var meta = item.metadata
         meta["autoPlay"] = "true"
+        meta["isFavorite"] = String(media.isFavorite)
         if let ep = chosenEpisode {
             meta["episodeId"] = ep.id
             meta["seasonNumber"] = String(ep.seasonNumber)
@@ -1062,7 +1181,7 @@ public final class AgentToolbox: Sendable {
         guard let media = try await resolveTargetMedia(mediaId: mediaId, query: query, fallbackToRecent: false) else {
             return AgentToolOutcome(
                 success: false,
-                summary: query.isEmpty ? "请告诉我要收藏或取消收藏哪部影片" : "未在媒体库中找到《\(query)》",
+                summary: Self.missingMedia(mediaId, query, fallback: "请告诉我要收藏或取消收藏哪部影片"),
                 output: ["error": .string("not_found"), "query": .string(query)]
             )
         }
@@ -1208,13 +1327,18 @@ public final class AgentToolbox: Sendable {
         return lines.joined(separator: "\n")
     }
 
+    private static func missingMedia(_ id: String, _ query: String, fallback: String) -> String {
+        guard id.isEmpty else { return "这部影片已不在片库中，请重新搜索。" }
+        return query.isEmpty ? fallback : "未在媒体库中找到《\(query)》"
+    }
+
     private func resolveTargetMedia(
         mediaId: String,
         query: String,
         fallbackToRecent: Bool
     ) async throws -> Media? {
-        if !mediaId.isEmpty, let found = try await mediaRepository.findById(mediaId) {
-            return found
+        if !mediaId.isEmpty {
+            return try await mediaRepository.findById(mediaId)
         }
         let dedup = await deduplicated(try await rawMedia())
         if !query.isEmpty {

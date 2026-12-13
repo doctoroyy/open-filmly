@@ -196,4 +196,17 @@ public final class GeminiLlmClient: LlmClient, Sendable {
             finishReason: first["finishReason"] as? String
         )
     }
+
+    func extractGeminiThoughts(_ data: Data) -> String {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let first = (obj["candidates"] as? [[String: Any]])?.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            return ""
+        }
+        return parts.compactMap { part -> String? in
+            guard (part["thought"] as? Bool) == true, let text = part["text"] as? String else { return nil }
+            return text
+        }.joined()
+    }
 }

@@ -22,6 +22,35 @@ final class OpenFilmlyAppTests: XCTestCase {
     }
 
     @MainActor
+    func testAgentFollowUpAndRetryStayInTheirConversation() async throws {
+        let suite = "agent.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let entitlement = ProEntitlementStore(userDefaults: defaults, defaultDebugUnlock: false)
+        let state = AppState(entitlementStore: entitlement, inMemory: true)
+        await state.bootstrap()
+        await state.loadDemoLibraryManually()
+        let session = AgentSessionController(appState: state)
+        await session.sendMessage("/find 沙丘")
+        let original = try XCTUnwrap(session.conversationId)
+        XCTAssertEqual(session.messages.last?.items.first?.mediaId, "demo-dune2")
+        await session.newSession()
+        await session.retryLastMessage()
+        XCTAssertNil(session.conversationId)
+        XCTAssertTrue(session.messages.isEmpty)
+        await session.sendMessage("取消收藏第一部")
+        XCTAssertTrue(session.messages.last?.toolTraces.isEmpty == true)
+        XCTAssertTrue(state.allMedia.contains { $0.id == "demo-dune2" && $0.isFavorite })
+        await session.selectSession(original)
+        await session.sendMessage("取消收藏第一部")
+        XCTAssertEqual(session.messages.last?.items.first?.mediaId, "demo-dune2")
+        XCTAssertTrue(state.allMedia.contains { $0.id == "demo-dune2" && !$0.isFavorite })
+        await session.deleteSession(original)
+        await session.retryLastMessage()
+        XCTAssertNil(session.conversationId)
+    }
+
+    @MainActor
     func testAppStateSeededDemoWorkflowEndToEnd() async throws {
         let suite = "app.test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

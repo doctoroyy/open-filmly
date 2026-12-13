@@ -12,27 +12,18 @@ public enum AgentSlashCommand: String, CaseIterable, Codable, Sendable, Identifi
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .audit: return "片库体检"
-        case .rename: return "规范标题"
-        case .collection: return "创建智能合集"
-        case .compat: return "兼容性巡检"
-        case .index: return "构建 AI 索引"
-        case .memory: return "观影记忆画像"
-        case .help: return "指令帮助"
-        }
-    }
+    public var title: String { descriptionText.title }
+    public var usageHint: String { descriptionText.hint }
 
-    public var usageHint: String {
+    private var descriptionText: (title: String, hint: String) {
         switch self {
-        case .audit: return "检查重复入库、缺少海报和脏文件名"
-        case .rename: return "生成可审批与一键回滚的命名清理方案"
-        case .collection: return "示例：/collection 4K科幻 hdr 4k"
-        case .compat: return "分析 HDR / MKV / TrueHD 硬解直放兼容性"
-        case .index: return "提取外挂字幕与元数据构建语义检索索引"
-        case .memory: return "根据最近观影与收藏生成个人偏好记忆"
-        case .help: return "查看所有斜杠指令及功能说明"
+        case .audit: return ("片库体检", "检查重复入库、缺少海报和脏文件名")
+        case .rename: return ("规范标题", "生成可审批与一键回滚的命名清理方案")
+        case .collection: return ("创建智能合集", "示例：/collection 4K科幻 hdr 4k")
+        case .compat: return ("兼容性巡检", "分析 HDR / MKV / TrueHD 硬解直放兼容性")
+        case .index: return ("构建 AI 索引", "提取外挂字幕与元数据构建语义检索索引")
+        case .memory: return ("观影记忆画像", "根据最近观影与收藏生成个人偏好记忆")
+        case .help: return ("指令帮助", "查看所有斜杠指令及功能说明")
         }
     }
 

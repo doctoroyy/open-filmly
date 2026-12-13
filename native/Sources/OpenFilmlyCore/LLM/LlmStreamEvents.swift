@@ -4,6 +4,8 @@ import Foundation
 
 /// 模型流式输出事件，对应 Flutter `LlmStreamEvent`（`LlmTextDelta` / `LlmToolCallEvent` / `LlmDone`）。
 public enum LlmStreamEvent: Sendable {
+    /// 流式思考 / 推理过程增量（OpenAI `reasoning_content` / Anthropic `thinking_delta` / Gemini `thought`）。
+    case reasoningDelta(String)
     /// 流式文本增量片段。
     case textDelta(String)
     /// 流式解析完成的一次完整工具调用。

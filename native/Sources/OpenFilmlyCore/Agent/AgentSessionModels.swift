@@ -400,6 +400,8 @@ public enum AgentErrorKind: String, Sendable {
 public enum AgentEvent: Sendable {
     /// 思考 / 规划阶段状态提示（轻量文案，不暴露内部隐藏提示词）。
     case thinking(String?)
+    /// 模型原生思考 / 推理文本增量（用于可折叠思考块流式展示）。
+    case reasoningDelta(String)
     /// 工具开始调用。
     case toolCallStart(callId: String, toolName: String, displayName: String, argumentsJson: String)
     /// 工具调用完成。

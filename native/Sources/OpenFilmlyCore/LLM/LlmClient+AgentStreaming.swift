@@ -75,6 +75,10 @@ public extension OpenAICompatibleLlmClient {
                             finishReason = reason
                         }
                         guard let delta = first["delta"] as? [String: Any] else { continue }
+                        if let reasoning = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String),
+                           !reasoning.isEmpty {
+                            continuation.yield(.reasoningDelta(reasoning))
+                        }
                         if let content = delta["content"] as? String, !content.isEmpty {
                             text += content
                             continuation.yield(.textDelta(content))
@@ -164,6 +168,10 @@ public extension AnthropicLlmClient {
                             let index = (obj["index"] as? NSNumber)?.intValue ?? 0
                             guard let delta = obj["delta"] as? [String: Any] else { continue }
                             switch delta["type"] as? String {
+                            case "thinking_delta":
+                                if let piece = delta["thinking"] as? String, !piece.isEmpty {
+                                    continuation.yield(.reasoningDelta(piece))
+                                }
                             case "text_delta":
                                 if let piece = delta["text"] as? String, !piece.isEmpty {
                                     text += piece
@@ -244,6 +252,10 @@ public extension GeminiLlmClient {
                         }
                         if let upstream = LlmHttpSupport.upstreamErrorPayload(in: data, apiKey: key) {
                             throw upstream
+                        }
+                        let thoughtPiece = self.extractGeminiThoughts(data)
+                        if !thoughtPiece.isEmpty {
+                            continuation.yield(.reasoningDelta(thoughtPiece))
                         }
                         guard let parsed = try? self.parseGeminiResponse(data) else { continue }
                         if !parsed.text.isEmpty {

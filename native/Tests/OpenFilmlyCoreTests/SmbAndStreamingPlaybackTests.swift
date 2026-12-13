@@ -212,8 +212,8 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
         XCTAssertEqual(playable.path, "smb://192.168.31.252/wd/电视剧/风骚律师/S01/E02.mkv")
     }
 
-    func testStreamingRangeProxyMultiChunkOver512KB() async throws {
-        let totalSize = 1_310_720 // 1.25 MiB (> 2x 512KB chunks)
+    func testStreamingRangeProxyReusesChunksForOverlappingRange() async throws {
+        let totalSize = 1_310_720 // 1.25 MiB
         let source = MultiChunkMockRangeSource(sizeBytes: totalSize)
         let proxy = LocalHttpRangeProxyServer(source: source)
         try await proxy.start()
@@ -225,12 +225,15 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
             return
         }
 
-        // 1) 验证完整流式下载超过 1MB 且单次块读取不超过 512KB。
+        // 1) 完整下载需要一个 1 MiB 分块和一个尾块。
         let (fullData, fullResp) = try await URLSession.shared.data(from: url)
         XCTAssertEqual((fullResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(fullData, source.payload)
 
-        // 2) 验证跨 512KB 边界的 206 Range 请求。
+        let initialCalls = await source.readCallCount
+        XCTAssertEqual(initialCalls, 2)
+
+        // 2) 跨越 1 MiB 边界的 206 请求应完整命中这两个缓存块。
         var rangeReq = URLRequest(url: url)
         rangeReq.setValue("bytes=500000-1150000", forHTTPHeaderField: "Range")
         let (rangeData, rangeResp) = try await URLSession.shared.data(for: rangeReq)
@@ -242,7 +245,7 @@ final class SmbAndStreamingPlaybackTests: XCTestCase {
         let maxRead = await source.maxSingleReadBytes
         XCTAssertLessThanOrEqual(maxRead, LocalHttpRangeProxyServer.streamChunkSize)
         let calls = await source.readCallCount
-        XCTAssertGreaterThanOrEqual(calls, 4)
+        XCTAssertEqual(calls, initialCalls)
     }
 
     func testProxyStopCancelsActiveSlowStreamingConnectionImmediately() async throws {

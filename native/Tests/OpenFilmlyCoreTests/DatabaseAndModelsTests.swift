@@ -69,8 +69,12 @@ final class DatabaseAndModelsTests: XCTestCase {
     }
 
     func testConfigModelsPresetsAndLegacyMigration() throws {
-        XCTAssertEqual(LlmProviderPresets.all.count, 11)
-        XCTAssertEqual(Set(LlmProviderPresets.all.map(\.id)).count, 11)
+        let ids = LlmProviderPresets.all.map(\.id)
+        XCTAssertEqual(Set(ids), [
+            "gemini", "openai", "anthropic", "deepseek", "openrouter", "qwen",
+            "moonshot", "zhipu", "siliconflow", "ollama", "llamacpp", "custom",
+        ])
+        XCTAssertEqual(ids.count, Set(ids).count)
         XCTAssertFalse(LlmProviderPresets.ollama.requiresApiKey)
         XCTAssertTrue(LlmProviderPresets.openai.requiresApiKey)
 
