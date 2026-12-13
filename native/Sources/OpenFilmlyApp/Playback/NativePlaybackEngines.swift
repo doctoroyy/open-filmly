@@ -1048,7 +1048,10 @@ public final class VLCKitPlaybackEngine: NSObject, PlaybackEngineProtocol {
 
         var next = state
         if duration > 0 { next.durationMs = duration }
-        if position > 0 || (playing && didApplyStartPosition) { next.positionMs = max(0, position) }
+        // VLC 暂停时仍会回报定位前的旧时间，保留 seek 写入的位置，直到恢复播放。
+        if !userPaused, position > 0 || (playing && didApplyStartPosition) {
+            next.positionMs = max(0, position)
+        }
         next.isPlaying = playing
 
         if playing {

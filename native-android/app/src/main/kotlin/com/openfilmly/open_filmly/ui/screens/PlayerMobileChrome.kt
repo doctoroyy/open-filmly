@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -57,9 +58,12 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -67,18 +71,22 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -232,33 +240,38 @@ internal fun PlayerMobileChrome(
             }
         }
 
-        // 8. 顶底控制栏
+        // 8. 控制层（竖屏仅在 16:9 画面上保留简洁居中播控与单行时间轴；横屏展示完整顶底栏）
         if (!model.screenLocked && (isPortraitInline || !model.anySidePanelOpen) && chromeAlpha > 0.01f) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(chromeAlpha)
-                    .then(
-                        if (isPortraitInline) Modifier
-                        else Modifier.windowInsetsPadding(
+            if (isPortraitInline) {
+                PlayerPortraitVideoControls(
+                    model = model,
+                    alpha = chromeAlpha,
+                    onToggleFullscreen = onToggleFullscreen
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(chromeAlpha)
+                        .windowInsetsPadding(
                             WindowInsets.displayCutout
                                 .union(WindowInsets.statusBars)
                                 .union(WindowInsets.navigationBars)
                         )
+                ) {
+                    PlayerMobileTopBar(
+                        model = model,
+                        isPhoneLandscapeFullscreen = isPhone,
+                        onExitFullscreen = onToggleFullscreen
                     )
-            ) {
-                PlayerMobileTopBar(
-                    model = model,
-                    isPhoneLandscapeFullscreen = isPhone && !isPortraitInline,
-                    onExitFullscreen = onToggleFullscreen
-                )
-                Spacer(Modifier.weight(1f))
-                PlayerMobileBottomBar(
-                    model = model,
-                    isPhone = isPhone,
-                    isPortraitInline = isPortraitInline,
-                    onToggleFullscreen = onToggleFullscreen
-                )
+                    Spacer(Modifier.weight(1f))
+                    PlayerMobileBottomBar(
+                        model = model,
+                        isPhone = isPhone,
+                        isPortraitInline = false,
+                        onToggleFullscreen = onToggleFullscreen
+                    )
+                }
             }
         }
 
@@ -1313,7 +1326,141 @@ private fun PlayerMobileEpisodeRow(
     }
 }
 
-/** 竖屏 16:9 下方影片详情、单手操控条与内联选集面板（对齐网易爆米花 / B站）。 */
+/** 竖屏 16:9 画面内极简控制层：左上返回、右上静音、居中播控、底行进度与全屏（对齐主流播放 App）。 */
+@Composable
+private fun PlayerPortraitVideoControls(
+    model: PlayerSessionModel,
+    alpha: Float,
+    onToggleFullscreen: () -> Unit
+) {
+    val view = LocalView.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .alpha(alpha)
+            .padding(horizontal = 4.dp)
+    ) {
+        // 顶行：返回 + 静音
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlayerBarIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "返回",
+                iconSize = 20.dp,
+                tag = "player_close_btn",
+                onClick = { model.handleBack() }
+            )
+            Spacer(Modifier.weight(1f))
+            if (model.error == null) {
+                PlayerBarIconButton(
+                    icon = if (model.muted || model.volume <= 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = if (model.muted || model.volume <= 0f) "取消静音" else "静音",
+                    iconSize = 21.dp,
+                    onClick = { model.toggleMute() }
+                )
+            }
+        }
+
+        // 居中播控：上一集 / 播放暂停 / 下一集
+        if (model.error == null && !model.showsBufferingOverlay) {
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                    if (model.hasPrevEpisode) {
+                        PlayerBarIconButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "上一集",
+                            iconSize = 24.dp,
+                            tag = "player_prev_episode",
+                            onClick = { model.playAdjacentEpisode(-1) }
+                        )
+                    }
+                }
+                PlayerBarIconButton(
+                    icon = if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (model.playing) "暂停" else "播放",
+                    iconSize = 26.dp,
+                    touchSize = 52.dp,
+                    pillSize = 48.dp,
+                    tag = "player_play_pause_button",
+                    onClick = { model.togglePlay() }
+                )
+                Box(modifier = Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                    if (model.hasNextEpisode) {
+                        PlayerBarIconButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "下一集",
+                            iconSize = 24.dp,
+                            tag = "player_next_episode",
+                            onClick = { model.playAdjacentEpisode(1) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 底行：单行时间码 + 52dp 大热区进度条 + 全屏按钮
+        if (model.error == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { model.showControls() }
+                    )
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = PlayerFormatting.formatDuration(model.positionMs),
+                    color = Color.White,
+                    style = filmlyTextStyle(12, FontWeight.SemiBold, tabularFigures = true),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                PlayerProgressSlider(
+                    valueMs = model.positionMs,
+                    bufferedMs = model.bufferMs,
+                    durationMs = model.durationMs,
+                    onDragBegan = { model.sliderDragBegan() },
+                    onDragChanged = { model.sliderDragChanged(it) },
+                    onDragEnded = { model.sliderDragEnded(it) },
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = PlayerFormatting.formatDuration(model.durationMs),
+                    color = Color.White,
+                    style = filmlyTextStyle(12, FontWeight.SemiBold, tabularFigures = true),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                PlayerBarIconButton(
+                    icon = Icons.Rounded.Fullscreen,
+                    contentDescription = "全屏播放",
+                    iconSize = 22.dp,
+                    tint = Color.White,
+                    tag = "player_fullscreen_button",
+                    onClick = {
+                        FilmlyHaptics.selectionClick(view)
+                        onToggleFullscreen()
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** 竖屏 16:9 下方影片详情、5 键等宽工具条与选集面板（对齐 iOS PlayerPortraitDetails 与主流播放 App）。 */
 @Composable
 internal fun PlayerPortraitInfoPanel(
     model: PlayerSessionModel,
@@ -1324,7 +1471,8 @@ internal fun PlayerPortraitInfoPanel(
     val media = model.media
     val currentEp = model.currentEpisode
     val overview = media.overview?.trim().orEmpty()
-    val pathText = media.fullPath ?: media.path
+    val pathText = currentEp?.fullPath ?: currentEp?.path ?: media.fullPath ?: media.path
+    var showSource by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -1335,80 +1483,103 @@ internal fun PlayerPortraitInfoPanel(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
+            // 标题与评分元信息
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = media.title.ifEmpty { model.title },
                     color = Color.White,
-                    style = filmlyTextStyle(19, FontWeight.Bold, letterSpacing = -0.2),
+                    style = filmlyTextStyle(21, FontWeight.Bold, letterSpacing = -0.3),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (currentEp != null) {
-                    Text(
-                        text = "正在播放：${PlayerFormatting.episodeLabel(currentEp)}",
-                        color = PlayerPalette.activeBlue,
-                        style = filmlyTextStyle(13, FontWeight.Medium),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (media.year.isNotEmpty()) PortraitMetaChip(media.year)
-                    val rating = media.rating?.trim().orEmpty()
-                    if (rating.isNotEmpty()) PortraitMetaChip("★ $rating")
-                    media.genres.take(3).forEach { PortraitMetaChip(it) }
-                    if (model.isNetworkSource && model.transferRateLabel.isNotEmpty()) {
-                        PortraitMetaChip(model.transferRateLabel)
+                val rating = media.rating?.trim().orEmpty()
+                val metaParts = (listOf(media.year) + media.genres.take(3)).filter { it.isNotEmpty() }
+                if (rating.isNotEmpty() || metaParts.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (rating.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = PlayerPalette.hudAmber,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = rating,
+                                    color = PlayerPalette.hudAmber,
+                                    style = filmlyTextStyle(13.5, FontWeight.SemiBold, tabularFigures = true),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString("  ·  "),
+                                color = PlayerPalette.white60,
+                                style = filmlyTextStyle(13.5, FontWeight.Normal),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
+            // 5 键等宽图标工具栏（倍速 / 音轨 / 字幕 / AI 伴看 / 内核）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PlayerMobilePill(
-                    label = "倍速 ${PlayerFormatting.formatRate(model.rate)}",
+                PortraitToolAction(
                     icon = Icons.Rounded.Speed,
+                    label = if (abs(model.rate - 1.0) < 0.01) "倍速" else PlayerFormatting.formatRate(model.rate),
                     active = model.sidePanel == PlayerSidePanel.SPEED || abs(model.rate - 1.0) > 0.01,
                     tag = "player_portrait_speed_button",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         FilmlyHaptics.selectionClick(view)
                         model.openMobileSpeedPanel()
                     }
                 )
-                PlayerMobilePill(
-                    label = "音轨",
+                PortraitToolAction(
                     icon = Icons.Rounded.GraphicEq,
+                    label = "音轨",
                     active = model.sidePanel == PlayerSidePanel.AUDIO,
                     tag = "player_portrait_audio_button",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         FilmlyHaptics.selectionClick(view)
                         model.openAudioPanel()
                     }
                 )
-                PlayerMobilePill(
-                    label = "字幕",
+                PortraitToolAction(
                     icon = Icons.Rounded.Subtitles,
+                    label = "字幕",
                     active = model.sidePanel == PlayerSidePanel.SUBTITLE,
                     tag = "player_portrait_subtitle_button",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         FilmlyHaptics.selectionClick(view)
                         model.openSubtitlePanel()
                     }
                 )
-                PlayerMobilePill(
-                    label = "AI 伴看",
+                PortraitToolAction(
                     icon = Icons.Rounded.AutoAwesome,
+                    label = "AI 伴看",
+                    active = false,
                     tag = "player_portrait_companion_button",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         FilmlyHaptics.selectionClick(view)
                         model.openCompanion()
@@ -1419,11 +1590,12 @@ internal fun PlayerPortraitInfoPanel(
                 } else {
                     PlaybackEngineKind.EXOPLAYER
                 }
-                PlayerMobilePill(
-                    label = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) "内核: Exo" else "内核: VLC",
+                PortraitToolAction(
                     icon = Icons.Rounded.Tune,
+                    label = if (model.currentEngineKind == PlaybackEngineKind.EXOPLAYER) "Exo" else "VLC",
                     active = model.currentEngineKind == PlaybackEngineKind.LIBVLC,
                     tag = "player_portrait_engine_button",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         FilmlyHaptics.selectionClick(view)
                         model.switchEngine(nextKind)
@@ -1431,32 +1603,49 @@ internal fun PlayerPortraitInfoPanel(
                 )
             }
 
+            HorizontalDivider(color = PlayerPalette.white10, thickness = 0.8.dp)
+
             if (model.episodes.isNotEmpty()) {
                 val layout = model.episodePanelLayout
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "选集（共 ${layout.seasonEpisodes.size} 集）",
-                        color = Color.White,
-                        style = filmlyTextStyle(14.5, FontWeight.Bold),
-                        maxLines = 1
-                    )
+                Column(
+                    modifier = Modifier.padding(top = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "选集",
+                            color = Color.White,
+                            style = filmlyTextStyle(16, FontWeight.SemiBold),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "共 ${layout.seasonEpisodes.size} 集",
+                            color = PlayerPalette.white54,
+                            style = filmlyTextStyle(13.5, FontWeight.Normal),
+                            maxLines = 1
+                        )
+                    }
                     if (layout.seasonNumbers.size > 1) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(layout.seasonNumbers) { season ->
                                 val selected = season == layout.panelSeason
                                 Box(
                                     modifier = Modifier
-                                        .height(32.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) PlayerPalette.accent else PlayerPalette.white10)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) PlayerPalette.accent.copy(alpha = 0.20f) else PlayerPalette.white08)
                                         .clickable { model.selectPanelSeason(season, keepPlayingPage = false) }
                                         .padding(horizontal = 12.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = "第 $season 季",
-                                        color = if (selected) Color.White else PlayerPalette.white70,
-                                        style = filmlyTextStyle(12, FontWeight.SemiBold),
+                                        color = if (selected) PlayerPalette.activeBlue else PlayerPalette.white70,
+                                        style = filmlyTextStyle(12.5, FontWeight.SemiBold),
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -1464,54 +1653,52 @@ internal fun PlayerPortraitInfoPanel(
                             }
                         }
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(layout.seasonEpisodes, key = { it.id }) { ep ->
                             val idx = model.globalIndex(ep)
                             val isCurrent = idx == model.episodeIndex
-                            val epTag = String.format(java.util.Locale.ROOT, "E%02d", ep.episodeNumber)
                             val epTitle = model.displayEpisodeTitle(ep)
+                            val tint = if (isCurrent) PlayerPalette.activeBlue else Color.White
                             Column(
                                 modifier = Modifier
-                                    .widthIn(min = 96.dp, max = 168.dp)
+                                    .widthIn(min = 104.dp, max = 148.dp)
+                                    .heightIn(min = 66.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isCurrent) PlayerPalette.accent.copy(alpha = 0.24f) else PlayerPalette.white08)
-                                    .border(
-                                        1.dp,
-                                        if (isCurrent) PlayerPalette.accent else PlayerPalette.white10,
-                                        RoundedCornerShape(12.dp)
-                                    )
+                                    .background(if (isCurrent) PlayerPalette.accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.065f))
                                     .clickable {
                                         if (idx >= 0 && idx != model.episodeIndex) {
                                             model.playEpisodeAt(idx)
                                         }
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = epTag,
-                                        color = if (isCurrent) PlayerPalette.activeBlue else Color.White,
-                                        style = filmlyTextStyle(13, FontWeight.Bold, tabularFigures = true),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
                                     if (isCurrent) {
                                         Icon(
                                             imageVector = Icons.Rounded.GraphicEq,
                                             contentDescription = "正在播放",
-                                            tint = PlayerPalette.activeBlue,
-                                            modifier = Modifier.size(13.dp)
+                                            tint = tint,
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
+                                    Text(
+                                        text = "第 ${ep.episodeNumber} 集",
+                                        color = tint,
+                                        style = filmlyTextStyle(13.5, FontWeight.SemiBold, tabularFigures = true),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
-                                Text(
-                                    text = epTitle,
-                                    color = if (isCurrent) Color.White else PlayerPalette.white60,
-                                    style = filmlyTextStyle(11.5),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (epTitle != "第${ep.episodeNumber}集") {
+                                    Text(
+                                        text = epTitle,
+                                        color = if (isCurrent) tint else PlayerPalette.white60,
+                                        style = filmlyTextStyle(12),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -1519,28 +1706,62 @@ internal fun PlayerPortraitInfoPanel(
             }
 
             if (overview.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.padding(top = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "剧情简介",
                         color = Color.White,
-                        style = filmlyTextStyle(14, FontWeight.Bold),
+                        style = filmlyTextStyle(16, FontWeight.SemiBold),
                         maxLines = 1
                     )
                     Text(
                         text = overview,
                         color = PlayerPalette.white70,
-                        style = filmlyTextStyle(13, lineHeight = 1.5)
+                        style = filmlyTextStyle(14, lineHeight = 1.55)
                     )
                 }
             }
+
             if (pathText.isNotEmpty()) {
-                Text(
-                    text = "片源路径：$pathText",
-                    color = PlayerPalette.white54,
-                    style = filmlyTextStyle(11.5),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(modifier = Modifier.padding(top = 14.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clickable { showSource = !showSource },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = PlayerPalette.white60,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "片源信息",
+                            color = PlayerPalette.white60,
+                            style = filmlyTextStyle(13.5, FontWeight.Normal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (showSource) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = PlayerPalette.white54,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (showSource) {
+                        Text(
+                            text = pathText,
+                            color = PlayerPalette.white60,
+                            style = filmlyTextStyle(12, lineHeight = 1.45),
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -1571,16 +1792,34 @@ internal fun PlayerPortraitInfoPanel(
 }
 
 @Composable
-private fun PortraitMetaChip(text: String) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(PlayerPalette.white08)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+private fun PortraitToolAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val tint = if (active) PlayerPalette.activeBlue else Color(0xFFEEECE7)
+    Column(
+        modifier = modifier
+            .semantics { testTag = tag }
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
+        )
         Text(
-            text = text,
-            color = PlayerPalette.white70,
+            text = label,
+            color = tint,
             style = filmlyTextStyle(11.5, FontWeight.Medium),
             maxLines = 1,
             softWrap = false

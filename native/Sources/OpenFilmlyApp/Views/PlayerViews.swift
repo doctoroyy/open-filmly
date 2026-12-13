@@ -271,12 +271,29 @@ struct PlayerBufferingOverlay: View {
 
 struct PlayerErrorOverlay: View {
     let model: PlayerSessionModel
+    var inline = false
 
     var body: some View {
+        if inline {
+            errorContent
+                .padding(.horizontal, 24)
+                .padding(.top, 24)
+        } else {
+            VStack(spacing: 0) {
+                PlayerIcon(systemName: "exclamationmark.circle", size: 26, color: PlayerPalette.errorTint, weight: .regular)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Color.white.opacity(0.1)))
+                errorContent
+            }
+            .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
+            .frame(maxWidth: 360)
+            .playerGlass(radius: 20, tintOpacity: 0.84, borderOpacity: 0.14)
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private var errorContent: some View {
         VStack(spacing: 0) {
-            PlayerIcon(systemName: "exclamationmark.circle", size: 26, color: PlayerPalette.errorTint, weight: .regular)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(Color.white.opacity(0.1)))
             Text(model.error ?? "播放出错，请检查网络或片源")
                 .filmlyText(size: 14.5, weight: .medium, lineHeight: 1.4)
                 .foregroundStyle(.white)
@@ -318,10 +335,6 @@ struct PlayerErrorOverlay: View {
             }
             .padding(.top, 18)
         }
-        .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
-        .frame(maxWidth: 360)
-        .playerGlass(radius: 20, tintOpacity: 0.84, borderOpacity: 0.14)
-        .padding(.horizontal, 28)
     }
 }
 

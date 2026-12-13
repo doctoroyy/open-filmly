@@ -8,10 +8,97 @@ import XCTest
 /// 演示库条目的路径是假的，真实播放由 `PlayerLiveUITests` 覆盖。
 @MainActor
 final class DetailUITests: FilmlyUITestCase {
+    func testPortraitMovie() throws {
+        launch(route: "play:demo-opp")
+        requirePlayerErrorState()
+        XCTAssertFalse(el("player_play_pause_button").exists, "错误态不应叠加播放按钮")
+        XCTAssertFalse(el("player_companion_button").exists)
+        XCTAssertFalse(text(containing: "/NAS/").exists)
+        let tools = ["speed", "audio", "subtitle", "companion", "aspect"]
+        for tool in tools {
+            let button = require("player_portrait_\(tool)_button")
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(windowFrame.contains(button.frame))
+        }
+        XCTAssertFalse(el("player_portrait_season").exists)
+        require("player_portrait_source").tap()
+        requireText("Oppenheimer.2023")
+        button(labelled: "片源信息").tap()
+        requireTextGone("Oppenheimer.2023")
+        for (tool, title) in [("audio", "音轨选择"), ("subtitle", "字幕选择"), ("speed", "播放倍速")] {
+            el("player_portrait_\(tool)_button").tap()
+            requireText(title)
+            XCTAssertTrue(el("player_error_retry_button").isHittable)
+            button(labelled: "关闭").tap()
+            requireTextGone(title)
+        }
+    }
+
+    func testPortraitSeries() throws {
+        launch(route: "playep:demo-severance||1x2")
+        requirePlayerErrorState()
+        let second = require("player_portrait_episode_ep-sev-2")
+        XCTAssertTrue(second.isSelected)
+        for id in ["ep-sev-1", "ep-sev-2", "ep-sev-3"] {
+            XCTAssertTrue(windowFrame.contains(el("player_portrait_episode_\(id)").frame))
+        }
+        XCTAssertTrue(second.label.contains("半环路"))
+        require("player_portrait_season").tap()
+        button(labelled: "第 2 季").tap()
+        requireGone("player_portrait_episode_ep-sev-2")
+        require("player_portrait_episode_ep-sev-s2-1").tap()
+        waitUntil("切集后应更新当前选中项") { self.el("player_portrait_episode_ep-sev-s2-1").isSelected }
+        require("player_portrait_source").tap()
+        requireText("S02E01.mkv")
+    }
+
+    // 使用含本地可播放片段的独立演示库，避免访问真实 NAS 或修改观看记录。
+    func testPortraitVideo() throws {
+        guard let store = ProcessInfo.processInfo.environment["FILMLY_PORTRAIT_STORE"] else {
+            throw XCTSkip("需要给演示库 demo-severance 的第 1 季第 2 集配置 180 秒本地视频")
+        }
+        launch(route: "playep:demo-severance||1x2@@47000", store: store, extra: ["--player-probe"])
+        let play = require("player_play_pause_button")
+        play.tap()
+        waitUntil("暂停后按钮应切换为播放") { play.label == "播放" }
+        let slider = el("player_progress_slider")
+        let fullscreen = el("player_fullscreen_button")
+        XCTAssertEqual(play.frame.midX, windowFrame.midX, accuracy: 1)
+        XCTAssertEqual(slider.frame.midY, fullscreen.frame.midY, accuracy: 2)
+        XCTAssertEqual(slider.frame.height, 52, accuracy: 0.01)
+        XCTAssertFalse(el("player_companion_button").exists)
+        shot("ios_portrait_paused")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        waitUntil("点击进度条中间应定位到视频中点") {
+            (slider.value as? String)?.hasPrefix("01:30") == true
+        }
+        // 等待 350 毫秒的拖动保护期过去，确保内核上报没有让进度回跳。
+        Thread.sleep(forTimeInterval: 0.9)
+        XCTAssertTrue((slider.value as? String)?.hasPrefix("01:30") == true, "暂停定位后进度回跳")
+        fullscreen.tap()
+        waitUntil("横屏后应隐藏工具栏") { !self.el("player_portrait_speed_button").exists }
+        XCTAssertGreaterThan(windowFrame.width, windowFrame.height)
+        if !fullscreen.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        }
+        el("player_mobile_episodes_button").tap()
+        require("player_mobile_episode_drawer")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        waitUntil("收起全屏选集后可退出全屏") { fullscreen.isHittable }
+        fullscreen.tap()
+        waitUntil("退出全屏后应恢复工具栏") { self.el("player_portrait_speed_button").exists }
+        XCTAssertTrue((slider.value as? String)?.hasPrefix("01:30") == true)
+        play.tap()
+        waitUntil("恢复播放后应从定位处向前播放") {
+            (slider.value as? String)?.hasPrefix("01:31") == true
+        }
+    }
+
     // MARK: 播放按钮
 
     func testMovieWithProgressShowsResumeAndRestartThenOpensPlayer() throws {
-        launch(route: "media:demo-dune2")
+        launch(route: "media:demo-dune2", extra: ["--player-probe"])
         XCTAssertEqual(require("detail_play_button").label, "继续播放")
         XCTAssertEqual(require("detail_restart_button").label, "从头播放")
         requireText("上次播放到 39:00 / 2:46:00")
@@ -20,7 +107,7 @@ final class DetailUITests: FilmlyUITestCase {
         // 继续播放 → 播放器从断点打开 → 错误态 → 返回。
         el("detail_play_button").tap()
         require("player_close_button", timeout: 12, "继续播放应打开播放器")
-        XCTAssertTrue(playerProgressValue().hasPrefix("39:00"), "应从断点 39:00 打开，实际 \(playerProgressValue())")
+        XCTAssertEqual(playerPosition(), "pos=2340000", "应从 39:00 打开")
         requirePlayerErrorState()
         shot("ios_dark_player_error")
         el("player_error_back_button").tap()
@@ -30,7 +117,7 @@ final class DetailUITests: FilmlyUITestCase {
         // 从头播放 → 播放器从 0 打开。
         el("detail_restart_button").tap()
         require("player_close_button", timeout: 12, "从头播放应打开播放器")
-        XCTAssertTrue(playerProgressValue().hasPrefix("00:00"), "从头播放不应带断点，实际 \(playerProgressValue())")
+        XCTAssertEqual(playerPosition(), "pos=0", "应从 00:00 打开")
         requirePlayerErrorState()
         // 用左上角关闭键退出。
         el("player_close_button").tap()
@@ -154,7 +241,7 @@ final class DetailUITests: FilmlyUITestCase {
     }
 
     func testEpisodeInfoSheetAndEpisodePlayback() throws {
-        launch(route: "media:demo-severance")
+        launch(route: "media:demo-severance", extra: ["--player-probe"])
         require("episode_info_ep-sev-1").tap()
         let sheetPlay = require("episode_sheet_play_button", "ⓘ 应打开本集详情弹层")
         requireText("S01E01")
@@ -178,7 +265,7 @@ final class DetailUITests: FilmlyUITestCase {
         // 直接点分集卡播放（带分集断点）。
         require("episode_card_ep-sev-2").tap()
         require("player_close_button", timeout: 12, "点分集卡应打开播放器")
-        XCTAssertTrue(playerProgressValue().hasPrefix("18:40"), "应从分集断点打开，实际 \(playerProgressValue())")
+        XCTAssertEqual(playerPosition(), "pos=1120000", "应从 18:40 打开")
         requirePlayerErrorState()
         el("player_error_back_button").tap()
         requireGone("player_close_button", timeout: 10)
@@ -308,9 +395,10 @@ final class DetailUITests: FilmlyUITestCase {
 
     // MARK: 辅助
 
-    /// 播放器进度条的无障碍值，形如 `39:00 / 00:00`。
-    private func playerProgressValue() -> String {
-        (require("player_progress_slider").value as? String) ?? ""
+    /// 片源不可用时不展示进度条，直接校验播放器收到的起播位置。
+    private func playerPosition() -> String? {
+        let state = require("player_debug_state").value as? String
+        return state?.components(separatedBy: ";").first { $0.hasPrefix("pos=") }
     }
 
     private func requirePlayerErrorState(file: StaticString = #filePath, line: UInt = #line) {
