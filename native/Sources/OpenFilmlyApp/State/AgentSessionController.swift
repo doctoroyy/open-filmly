@@ -61,10 +61,7 @@ final class AgentSessionController {
 
     /// 已解锁 AI Pro 且当前激活服务商配置完整时的在线客户端；否则为 nil（本地模式）。
     private var activeLlmClient: LlmClient? {
-        guard appState.entitlementStore.isEntitled else { return nil }
-        let settings = appState.config.effectiveLlmSettings
-        guard settings.isProviderConfigured(settings.activeProviderId) else { return nil }
-        return try? LlmClientFactory.buildActiveClient(settings: settings)
+        appState.contentAccess.client
     }
 
     var hasApiKey: Bool { activeLlmClient != nil }

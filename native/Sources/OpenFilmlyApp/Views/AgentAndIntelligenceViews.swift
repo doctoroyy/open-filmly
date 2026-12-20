@@ -72,7 +72,7 @@ public struct AgentWorkbenchView: View {
     @State private var editingMessageText = ""
     @State private var didSendInitialPrompt = false
     @State private var layoutWidth: CGFloat = 0
-    @State private var pendingConsentPrompt: String?
+    @State private var pendingConsentPrompt: (text: String, initial: Bool)?
 
     public init() {
         self.initialPrompt = nil
@@ -176,13 +176,19 @@ public struct AgentWorkbenchView: View {
             .overlay {
                 if let consentPrompt = pendingConsentPrompt {
                     AiPrivacyConsentModal(
-                        providerName: AiPrivacyConsent.activeProviderDisplayName(appState: appState),
+                        access: appState.contentAccess,
                         onDecline: { pendingConsentPrompt = nil },
                         onAccept: {
                             pendingConsentPrompt = nil
                             let controller = session
                             dismissedErrorKey = nil
-                            Task { await controller.sendMessage(consentPrompt) }
+                            Task {
+                                if consentPrompt.initial {
+                                    await controller.loadInitialPrompt(consentPrompt.text)
+                                } else {
+                                    await controller.enqueueOrSend(consentPrompt.text)
+                                }
+                            }
                         }
                     )
                 }
@@ -262,6 +268,10 @@ public struct AgentWorkbenchView: View {
         detailPlanId = nil
         dismissedErrorKey = nil
         let controller = session
+        if appState.contentAccess.needsConsent {
+            pendingConsentPrompt = (prompt, true)
+            return
+        }
         // 不绑定页面生命周期：离开页面后本轮对话继续在后台完成
         Task { await controller.loadInitialPrompt(prompt) }
     }
@@ -271,9 +281,9 @@ public struct AgentWorkbenchView: View {
     private func sendPrompt(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if AiPrivacyConsent.needsCloudConsent(appState: appState),
+        if appState.contentAccess.needsConsent,
            AgentSlashCommands.parse(trimmed)?.type != .clear {
-            pendingConsentPrompt = trimmed
+            pendingConsentPrompt = (trimmed, false)
             return
         }
         dismissedErrorKey = nil

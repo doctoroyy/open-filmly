@@ -2,53 +2,13 @@ import Foundation
 import OpenFilmlyCore
 import SwiftUI
 
-/// AI 第三方服务传输知情同意管理（App Store 5.1.2(i) 合规）：
-/// 当用户使用自带的云端 AI 服务（非本地 Ollama）进行 Agent 对话、语义检索或播放器伴看时，
-/// 在首次向第三方大模型服务商发送请求前，必须明确披露数据去向并获得用户同意。
-@MainActor
-enum AiPrivacyConsent {
-    private static let storageKey = "filmly.ai_third_party_consent.v1"
-
-    /// 当前配置是否即将向第三方云端 LLM 发送数据且尚未获得用户同意。
-    static func needsCloudConsent(appState: AppState) -> Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-            return false
-        }
-        #endif
-        guard appState.entitlementStore.isEntitled else { return false }
-        let llm = appState.config.effectiveLlmSettings
-        let activeId = llm.activeProviderId
-        guard llm.isProviderConfigured(activeId) else { return false }
-        // 本地 Ollama / llama.cpp 服务不上传数据到第三方，免弹窗。
-        if LlmProviderPresets.isLocalProvider(activeId) {
-            return false
-        }
-        return !UserDefaults.standard.bool(forKey: storageKey)
-    }
-
-    static func markConsented() {
-        UserDefaults.standard.set(true, forKey: storageKey)
-    }
-
-    #if DEBUG
-    static func resetConsentForDebug() {
-        UserDefaults.standard.removeObject(forKey: storageKey)
-    }
-    #endif
-
-    static func activeProviderDisplayName(appState: AppState) -> String {
-        let activeId = appState.config.effectiveLlmSettings.activeProviderId
-        return LlmProviderPresets.byIdOrCustom(activeId).displayName
-    }
-}
-
 /// 首次使用第三方 AI 服务的知情同意弹窗（支持亮/暗双主题）。
 struct AiPrivacyConsentModal: View {
     @Environment(\.filmlyTokens) private var t
     @Environment(\.openURL) private var openURL
 
-    let providerName: String
+    let access: LlmContentAccess
+    private var providerName: String { access.recipient }
     let onDecline: () -> Void
     let onAccept: () -> Void
 
@@ -78,9 +38,9 @@ struct AiPrivacyConsentModal: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    bullet("传输内容：仅包含您的提问文本，以及回答所需的片名、简介或当前进度前的字幕摘录。")
-                    bullet("直连机制：请求直接使用您填写的 API Key 发往「\(providerName)」，Open Filmly 不设中转服务器，也不保存聊天与观影隐私。")
-                    bullet("拒绝影响：如不同意，您仍可正常使用完整本地、SMB/WebDAV/Emby 播放与库管理功能，或在 AI 设置中切换本地 Ollama 模型。")
+                    bullet("根据所用功能，可能发送问题、必要的对话上下文、媒体文件名、片库资料或当前进度前的字幕摘录，用于回答、生成会话标题或补全片库信息。")
+                    bullet("请求由本机直接发往「\(providerName)」。会话和观看记录保存在设备上。")
+                    bullet("不同意也可继续播放和管理片库，或在 AI 设置中切换至本机模型。")
                 }
                 .padding(.top, 14)
 
@@ -101,7 +61,7 @@ struct AiPrivacyConsentModal: View {
                     FilmlyButton("暂不开启", variant: .ghost, height: 38, horizontalPadding: 16, action: onDecline)
                         .accessibilityIdentifier("ai_consent_decline_button")
                     FilmlyButton("同意并继续", variant: .primary, height: 38, horizontalPadding: 18) {
-                        AiPrivacyConsent.markConsented()
+                        access.accept()
                         onAccept()
                     }
                     .accessibilityIdentifier("ai_consent_accept_button")

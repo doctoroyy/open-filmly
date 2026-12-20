@@ -14,6 +14,14 @@ public enum ConfigAiAccess: Equatable, Sendable {
 public extension AppState {
     // MARK: - AI 能力可用性（对应 Flutter `aiAccessProvider`）
 
+    internal var contentAccess: LlmContentAccess {
+        contentAccess(for: config.effectiveLlmSettings)
+    }
+
+    internal func contentAccess(for settings: LlmSettings) -> LlmContentAccess {
+        LlmContentAccess(settings: settings, entitled: entitlementStore.isEntitled)
+    }
+
     var configAiAccess: ConfigAiAccess {
         guard entitlementStore.isEntitled else { return .locked }
         let client = try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings)

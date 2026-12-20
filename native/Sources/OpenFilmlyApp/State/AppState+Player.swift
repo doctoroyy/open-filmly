@@ -171,9 +171,7 @@ extension AppState {
         guard let intelligenceStore else {
             throw LlmException(kind: .unknown, message: "智能索引尚未就绪，请稍后重试。")
         }
-        let client: LlmClient? = configAiAccess == .ready
-            ? (try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings))
-            : nil
+        let client = contentAccess.client
         return try await PlayerCompanionService(intelligenceStore: intelligenceStore).answer(
             assetId: assetId,
             question: question,

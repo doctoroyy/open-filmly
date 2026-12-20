@@ -76,12 +76,6 @@ public extension AppState {
 
     // MARK: - 元数据补全
 
-    /// 当前是否可用 AI（已解锁且已配置模型），对应 Flutter `aiAccessProvider == AiAccess.ready`。
-    private var sourcesReadyLlmClient: LlmClient? {
-        guard entitlementStore.isEntitled else { return nil }
-        return try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings)
-    }
-
     private var sourcesTmdbApiKey: String {
         config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -109,7 +103,7 @@ public extension AppState {
     func sourcesEnrichMetadata(mediaIds: [String]) async throws -> LibraryMetadataSyncResult? {
         let apiKey = sourcesTmdbApiKey
         guard !mediaIds.isEmpty, let mediaRepo, let appDatabase else { return nil }
-        let llmClient = sourcesReadyLlmClient
+        let llmClient = contentAccess.client
         let service = LibraryMetadataSyncService(
             mediaRepository: mediaRepo,
             episodeRepository: episodeRepo,

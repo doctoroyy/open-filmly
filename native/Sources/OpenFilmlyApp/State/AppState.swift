@@ -602,9 +602,7 @@ public final class AppState {
         guard let searchService else {
             return AskFilmlyResult(query: query, answer: "引擎尚未就绪")
         }
-        let llmClient = entitlementStore.isEntitled
-            ? (try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings))
-            : nil
+        let llmClient = contentAccess.client
         return (try? await searchService.ask(query: query, llmClient: llmClient, isEntitled: entitlementStore.isEntitled))
             ?? AskFilmlyResult(query: query, answer: "检索遇到异常")
     }
@@ -619,9 +617,7 @@ public final class AppState {
         guard let spoilerGuard else {
             return CompanionResponse(mediaId: media.id, question: question, answer: "伴看引擎未初始化")
         }
-        let llmClient = entitlementStore.isEntitled
-            ? (try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings))
-            : nil
+        let llmClient = contentAccess.client
         return (try? await spoilerGuard.askCompanion(
             media: media,
             question: question,
@@ -657,9 +653,7 @@ public final class AppState {
             activeConversationId = convId
         }
 
-        let llmClient = entitlementStore.isEntitled
-            ? (try? LlmClientFactory.buildActiveClient(settings: config.effectiveLlmSettings))
-            : nil
+        let llmClient = contentAccess.client
         _ = try? await agentService.sendMessage(
             conversationId: convId,
             prompt: prompt,

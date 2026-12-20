@@ -75,7 +75,14 @@ class FilmlyUITestCase: XCTestCase {
     // MARK: - 元素查找
 
     func el(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        #if os(iOS)
+        let tabLabels = ["dock_tab_home": "媒体库", "dock_tab_sources": "资源",
+                         "dock_tab_search": "搜索", "dock_tab_me": "我的"]
+        if let label = tabLabels[identifier] {
+            return app.tabBars.buttons[label].firstMatch
+        }
+        #endif
+        return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
     func text(containing fragment: String) -> XCUIElement {

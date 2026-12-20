@@ -251,7 +251,7 @@ public extension AppState {
         libraryEnrichment.reloadedUpdatedCount = 0
         libraryEnrichment.tmdbSettings = tmdbSettings
         let generation = libraryEnrichment.generation
-        let aiEntitled = entitlementStore.isEntitled
+        let aiEntitled = contentAccess(for: cfg.effectiveLlmSettings).client != nil
         let onBatch: @Sendable (MetadataEnrichProgress) async -> Void = { [weak self] progress in
             await self?.libraryEnrichmentDidProgress(progress, generation: generation)
         }

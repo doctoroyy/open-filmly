@@ -10,6 +10,27 @@ import AppKit
 @testable import OpenFilmlyApp
 
 final class OpenFilmlyAppTests: XCTestCase {
+    @MainActor
+    func testModelAccessChecksConsentEvenForBackgroundWorkAndQueuedPrompts() async throws {
+        let state = AppState(inMemory: true)
+        let oldSettings = LlmSettings(activeProviderId: "ollama", providers: ["ollama": .init()])
+        state.config.llm = oldSettings
+        let session = AgentSessionController(appState: state)
+        XCTAssertTrue(session.hasApiKey)
+        state.config.llm = LlmSettings(activeProviderId: "gemini", providers: [
+            "gemini": .init(apiKey: "test-only", baseUrl: "https://\(UUID().uuidString).invalid")
+        ])
+        XCTAssertEqual(state.configAiAccess, .ready)
+        XCTAssertTrue(state.contentAccess.needsConsent)
+        XCTAssertNil(state.contentAccess.client)
+        XCTAssertFalse(session.hasApiKey)
+        XCTAssertEqual(session.modeLabel, "本地模式")
+        state.entitlementStore.setSimulateLocked(true)
+        XCTAssertFalse(state.contentAccess.needsConsent)
+        XCTAssertNil(state.contentAccess.client)
+        XCTAssertNil(state.contentAccess(for: oldSettings).client)
+    }
+
     func testThemeTokensAndPreferencesMatchDesignSpec() {
         XCTAssertEqual(FilmlyThemePreference.fromStorage(nil), .dark)
         XCTAssertEqual(FilmlyThemePreference.fromStorage("light"), .light)

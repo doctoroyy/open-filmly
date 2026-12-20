@@ -76,7 +76,7 @@ public struct CompanionSheetView: View {
         .overlay {
             if let pendingQuestion = pendingConsentQuestion {
                 AiPrivacyConsentModal(
-                    providerName: AiPrivacyConsent.activeProviderDisplayName(appState: appState),
+                    access: appState.contentAccess,
                     onDecline: { pendingConsentQuestion = nil },
                     onAccept: {
                         pendingConsentQuestion = nil
@@ -301,7 +301,7 @@ public struct CompanionSheetView: View {
     private func ask(_ override: String?) {
         let text = (override ?? question).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !loading else { return }
-        if AiPrivacyConsent.needsCloudConsent(appState: appState) {
+        if appState.contentAccess.needsConsent {
             pendingConsentQuestion = text
             return
         }

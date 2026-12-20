@@ -1,9 +1,11 @@
 # Open Filmly — App Store Connect 提审交付清单（iOS & macOS）
 
-> **适用版本**：v2.0.0（Build 5）  
+> **适用版本**：v2.0.0（Build 9）  
+> **App Store Connect Apple ID**：`6836397538`（IAP `Filmly AI Pro`：`6849837241`）  
+> **当前提审状态**：iOS `2.0.0 (9)`、macOS `2.0.0 (9)` 与 IAP `Filmly AI Pro` 均已提交审核（`正在等待审核`，首发 174 个国家/地区，暂不含中国大陆）  
 > **Bundle ID**：`com.openfilmly.openFilmly`  
 > **Team ID**：`JM3HNWA799`  
-> **应用分类**：主分类「娱乐（Entertainment）」或「视频（Video）」；macOS `LSApplicationCategoryType` 为 `public.app-category.video`  
+> **应用分类**：主分类「娱乐（Entertainment）」（App Store Connect 分类下拉无「Video」项）；macOS `LSApplicationCategoryType` 为 `public.app-category.video`  
 > **隐私政策 URL**：`https://filmly.doctoroyy.net/privacy`  
 > **使用条款 / EULA URL**：`https://filmly.doctoroyy.net/terms`  
 > **技术支持 URL**：`https://filmly.doctoroyy.net/support`  
@@ -120,12 +122,14 @@ Open Filmly 2.0 arrives with a ground-up native SwiftUI experience:
 在 App Store Connect → **App 隐私（App Privacy）** 中：
 
 1. **隐私政策链接**：`https://filmly.doctoroyy.net/privacy`
-2. **「您或您的第三方合作伙伴是否从此 App 收集数据？」**：
-   - 选择：**否，我们不从此 App 收集数据（No, we do not collect data from this app）**
+2. **「您或您的第三方合作伙伴是否从此 App 收集数据？」（与 `PrivacyInfo.xcprivacy` 保持一致）**：
+   - **代码与清单核对**：iOS 与 macOS 的 `PrivacyInfo.xcprivacy` 均声明了 `NSPrivacyCollectedDataTypeCrashData`（崩溃数据）与 `NSPrivacyCollectedDataTypePerformanceData`（性能数据），且均为 `Linked = false`、`Tracking = false`、`Purpose = AppFunctionality`。
+   - **实际数据流**：`FilmlyMetricKitReporter` 仅将系统诊断载荷保存在设备本地 `Diagnostics/MetricKit/`；`FilmlySentryClient` 默认 `sentryDsn` 为空（且 `Info.plist` 未内置 `FilmlySentryDSN`），默认情况下不会自动向外网上传。仅当用户在设置中自行填入 Sentry DSN 或构建时显式注入 `FILMLY_SENTRY_DSN` / `FilmlySentryDSN` 时，错误/崩溃/卡顿摘要才会发送至对应 Sentry 端点。
+   - **后台勾选建议**：正式包不内置开发者 DSN；为避免 App Store 审核核对 `PrivacyInfo.xcprivacy` 时产生问卷冲突，建议在 **App 隐私** 中勾选「崩溃数据」与「性能数据」（用途：App 功能；不与用户身份关联；不用于追踪），并保持「不进行追踪」。
 3. **合规依据与 `PrivacyInfo.xcprivacy` 核对**：
    - `NSPrivacyTracking` = `false`（无任何广告归因、跨 App 追踪或 IDFA 使用）。
-   - `NSPrivacyCollectedDataTypes` = `[]`（开发者不运营后端账号、遥测、崩溃上报或代理中转服务器；媒体库 SQLite 数据库、SMB/WebDAV/Emby 凭据及 BYOK API Key 均仅保存在用户本机）。
-   - **第三方 AI 服务披露（Guideline 5.1.2(i)）**：当用户主动配置并调用第三方云端大模型（如 Gemini/OpenAI/Anthropic/DeepSeek/通义千问）时，应用在首次发送请求前会弹出原生知情同意弹窗（`AiPrivacyConsentModal`），明确告知仅发送当前提问文本及必要元数据/当前进度前的字幕摘录，由用户设备直连所选服务商，用户可随时拒绝或改用本地 Ollama。
+   - `NSPrivacyCollectedDataTypes` = `NSPrivacyCollectedDataTypeCrashData`、`NSPrivacyCollectedDataTypePerformanceData`（均 `Linked = false`、`Tracking = false`、`AppFunctionality`，对应可选自托管 Sentry 诊断能力与 MetricKit 本地诊断载荷；开发者不运营后端账号、遥测统计或 AI 代理中转服务器；媒体库 SQLite 数据库、SMB/WebDAV/Emby 凭据及 BYOK API Key 均仅保存在用户本机）。
+   - **第三方 AI 服务披露（Guideline 5.1.2(i)）**：应用通过 `LlmContentAccess` 统一门控所有可能发送用户内容的 AI 调用（Filmly Agent 对话、后台会话标题生成、播放器 AI 字幕伴看、问 Filmly 与自动/手动元数据补全）。在向非本机模型发送内容前，弹出原生知情同意弹窗（`AiPrivacyConsentModal`），明确披露接收方（服务商名称与域名）与可能发送的数据范围。授权以「服务商 + 接口地址」的 SHA-256 哈希绑定保存在 `filmly.ai_third_party_consent.v2`（不保存完整 URL 与 API Key），更换服务商或地址后必须重新确认；仅内置 `embedded://` 或指向 `localhost` / `127.0.0.1` / `::1` 的本机 Ollama / llama.cpp 免弹窗，远程或局域网地址同样需要授权。连接测试仅发送固定探测文本，不会发送片库内容，也不会授予后续内容访问权限。
    - **`NSPrivacyAccessedAPITypes`（已写入 iOS & macOS `PrivacyInfo.xcprivacy`）**：
      - `NSPrivacyAccessedAPICategoryUserDefaults` — `CA92.1`（保存应用偏好、AI 同意标记与离线内购缓存）
      - `NSPrivacyAccessedAPICategoryFileTimestamp` — `C617.1`、`0A2A.1`（扫描本地/用户授权媒体目录文件修改时间以实现增量刷新）
@@ -165,10 +169,13 @@ All other sandbox entitlements are minimal and strictly necessary:
 4. Filmly AI Pro (One-Time Non-Consumable IAP) & BYOK Privacy (Guideline 5.1.2(i)):
 - Product ID: com.openfilmly.openFilmly.ai_pro (Non-Consumable, one-time unlock).
 - Users can unlock Filmly Agent Workbench and AI Subtitle Companion via standard StoreKit 2 purchase or Restore Purchases.
-- AI features use a Bring-Your-Own-Key (BYOK) architecture or local Ollama. Before any request is sent to a third-party cloud LLM provider, the app presents an explicit in-app privacy consent dialog disclosing what text is sent and to which user-selected provider. Open Filmly operates no intermediary AI server and collects no user chat or media data.
+- AI features use a Bring-Your-Own-Key (BYOK) architecture or on-device models (embedded llama.cpp or loopback Ollama). All content-bearing LLM calls (Agent chat, background conversation title generation, AI subtitle companion, Ask Filmly, and metadata enrichment) are gated by `LlmContentAccess`. Before sending user content to any non-loopback endpoint—including remote/LAN Ollama or llama.cpp endpoints—the app presents an explicit in-app consent dialog identifying the recipient provider/host and the data categories sent. Consent is stored as a SHA-256 hash scoped to the selected provider ID and endpoint URL (without persisting the URL or API key), so switching provider or endpoint requires fresh consent. Connection tests use a fixed probe only and never grant content access. Open Filmly operates no intermediary AI server and collects no user chat or media data.
 - Core media library management and local/SMB/WebDAV/Emby playback work completely without purchasing Filmly AI Pro or enabling cloud AI.
 
-5. Open Source Licenses:
+5. Diagnostics Privacy Manifest:
+Open Filmly declares unlinked, non-tracking Crash Data and Performance Data (App Functionality) in `PrivacyInfo.xcprivacy` to cover optional user-configured Sentry DSN reporting and local MetricKit diagnostic payloads. No developer Sentry DSN is bundled by default (`sentryDsn` is empty), so no automatic diagnostic upload occurs unless a user enters their own DSN or a build injects one explicitly.
+
+6. Open Source Licenses:
 Open Filmly embeds MobileVLCKit (iOS) / VLCKit (macOS) as dynamic frameworks under LGPL v2.1+. Full license disclosures and source links are accessible in-app under Settings -> Open Source Licenses and at https://filmly.doctoroyy.net/licenses.
 
 Please feel free to reach out via https://filmly.doctoroyy.net/support if any additional information is needed.
@@ -179,8 +186,9 @@ Please feel free to reach out via https://filmly.doctoroyy.net/support if any ad
 1. **无登录即可测试**：应用不强制注册或登录。审核员可直接在「资源库 → 本地存储」导入任意本地 MP4/MKV 视频，或连接局域网 SMB / WebDAV / Emby / Jellyfin 私有源进行完整播放与片库管理测试。
 2. **ATS 例外原因（`NSAllowsArbitraryLoads` / `NSAllowsLocalNetworking`）**：应用面向用户自建的家庭 NAS、局域网 WebDAV、Emby/Jellyfin 媒体服务器及本地 Ollama 服务，此类私有源普遍使用内网 IP（如 `192.168.x.x`）与自建 HTTP 端口，无法要求公网 CA 证书；应用内置的隐私政策、条款、支持页与默认 TMDB 请求均使用 HTTPS。
 3. **macOS 沙盒 `com.apple.security.network.server` 权限原因**：仅用于在本地回环地址 `127.0.0.1` 的随机端口启动 `LocalHttpRangeProxyServer`，将 SMB2/3 认证字节流桥接为支持 HTTP Range 拖拽的本地流供 VLCKit/AVPlayer 流畅播放，绝不监听外部网卡或对外暴露端口。其余 4 项权限（`app-sandbox`、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`）均为最小必需权限。
-4. **BYOK AI 隐私机制与 5.1.2(i) 合规**：采用自带 API Key 直连或本地 Ollama，无开发者中转服务器；首次向第三方云端大模型发请求前强制弹出原生知情同意弹窗，明确说明传输内容与去向，拒绝后仍可正常使用全部基础播放与媒体库功能。
-5. **开源许可**：以动态库形式集成 `MobileVLCKit` / `VLCKit`（LGPL v2.1+），应用内「设置 → 开源组件许可」及官网 `/licenses` 均提供完整声明与源码链接。
+4. **BYOK AI 隐私机制与 5.1.2(i) 合规**：采用自带 API Key 直连或本机模型（内置 `embedded://` / 本机 loopback Ollama），无开发者中转服务器；所有携带用户内容的调用（Agent 对话、后台标题生成、字幕伴看、问 Filmly、元数据补全）统一经 `LlmContentAccess` 门控，按「服务商 + 端点地址」SHA-256 哈希绑定授权，切换服务商或地址（含远程/局域网 Ollama）均需重新确认；连接测试仅用固定探测文本且不授予内容权限。
+5. **诊断隐私清单说明**：`PrivacyInfo.xcprivacy` 已声明非关联、非追踪、仅用于应用功能的崩溃数据与性能数据，对应本地 MetricKit 诊断落盘与可选用户自配 Sentry DSN 能力；默认 DSN 为空，不自动上传诊断数据。
+6. **开源许可**：以动态库形式集成 `MobileVLCKit` / `VLCKit`（LGPL v2.1+），应用内「设置 → 开源组件许可」及官网 `/licenses` 均提供完整声明与源码链接。
 
 ---
 
@@ -193,11 +201,11 @@ Please feel free to reach out via https://filmly.doctoroyy.net/support if any ad
 | **参考名称（Reference Name）** | `Filmly AI Pro` |
 | **产品 ID（Product ID）** | `com.openfilmly.openFilmly.ai_pro` |
 | **类型（Type）** | **非消耗型项目（Non-Consumable）**（一次性买断，永久有效） |
-| **定价（Pricing）** | Tier / 档位：`¥18.00`（中国区）/ `$2.99`（美区，其余地区自动换算） |
+| **定价（Pricing）** | 以中国区 `¥18.00` 为基准价（自动对应美区 `$2.99`；首发销售范围 174 个国家/地区，暂不含中国大陆） |
 | **本地化显示名称（zh-Hans）** | `Filmly AI Pro` |
-| **本地化描述（zh-Hans）** | `一次性买断解锁 Filmly Agent、多模型自由切换、库体检安全整理与 AI 字幕伴看。` |
+| **本地化描述（zh-Hans）** | `一次性买断解锁 Filmly Agent、多模型自由切换、库体检安全整理与 AI 字幕伴看。`（46/55） |
 | **本地化显示名称（en-US）** | `Filmly AI Pro` |
-| **本地化描述（en-US）** | `One-time unlock for Filmly Agent, multi-model BYOK chat, safe library organization, and AI subtitle companion.` |
+| **本地化描述（en-US）** | `Unlock Filmly Agent, BYOK AI & subtitle companion.`（50/55；后台描述上限为 55 字符） |
 | **审核截图（Review Screenshot）** | 截取付费墙页面（需清晰展示商品名称、价格「¥18 / $2.99」、「立即解锁（一次性买断）」按钮与「恢复购买」按钮） |
 
 ### 2. 审核员 / 上架前自测清单（StoreKit 2）
