@@ -27,6 +27,11 @@ jobs:
       - name: Run Swift Package tests
         run: swift test --package-path native
 
+      - name: Verify store version and App Store CI helper
+        run: |
+          bash native/scripts/test_store_version.sh
+          bash native/scripts/test_ci_app_store.sh
+
   build-native-macos:
     name: Build Native macOS (SwiftUI)
     runs-on: macos-latest

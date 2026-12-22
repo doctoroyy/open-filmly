@@ -216,3 +216,32 @@ Please feel free to reach out via https://filmly.doctoroyy.net/support if any ad
 - [ ] **取消与异常态**：在系统支付弹窗点击「取消」，状态平滑回到 `locked` 且无崩溃或错误红条；断网点击购买给出清晰中文提示与「重试」按钮。
 - [ ] **恢复购买（Restore Purchases）**：卸载重装或换同 Apple ID 设备，点击「恢复购买」调用 `AppStore.sync()` 并成功恢复 `Filmly AI Pro` 权益。
 - [ ] **与主版本捆绑提审**：首次提审时，务必在 App Store Connect 版本页面的「App 内购买项目和订阅」区块中勾选关联 `com.openfilmly.openFilmly.ai_pro`，随二进制包一同提交审核。
+
+---
+
+## 五、GitHub Actions 自动归档与上传（零 `.p12` 证书，Xcode Cloud Signing）
+
+工作流文件：`.github/workflows/app-store-release.yml`（复用 `native/scripts/ci_app_store.sh`）。
+
+### 1. 原理与优势
+- 归档阶段不依赖本机或 CI 的任何 Apple 证书（iOS 使用无签名 Release Archive，macOS 使用 ad-hoc 签名以保留 `macOS-Release.entitlements` 全部 5 项沙盒权限）。
+- 导出上传阶段通过 `xcodebuild -exportArchive -allowProvisioningUpdates` 配合 App Store Connect API Key，由 Apple Cloud Signing 自动使用团队云托管分发证书（`Apple Distribution` 与 `3rd Party Mac Developer Installer`）与自动管理的 Provisioning Profile 重签并上传，无需导出、保管或轮换 `.p12` 证书文件。
+
+### 2. 需配置的 GitHub Repository Secrets（仅 3 项）
+在 [App Store Connect → 用户和访问 → 集成 → App Store Connect API](https://appstoreconnect.apple.com/access/integrations/api) 生成一个 **团队密钥（Team Key，角色选 `Admin`）**，下载 `AuthKey_XXXXXXXXXX.p8` 后配置到 GitHub 仓库 `Settings -> Secrets and variables -> Actions -> Repository secrets`：
+
+| Secret 名称 | 说明 |
+| :--- | :--- |
+| `APP_STORE_CONNECT_API_KEY_ID` | 10 位 Key ID（即文件名中的 `XXXXXXXXXX`） |
+| `APP_STORE_CONNECT_API_ISSUER_ID` | 页面顶部的 Issuer ID（UUID 格式） |
+| `APP_STORE_CONNECT_API_PRIVATE_KEY` | `.p8` 文件内容（支持直接粘贴原文 PEM，或 `base64 -i AuthKey_*.p8 \| tr -d '\n'` 后的单行 Base64） |
+
+可选仓库变量（`Repository variables`）：`APPLE_TEAM_ID`（默认 `JM3HNWA799`）。
+
+### 3. 触发方式
+1. **手动触发（推荐）**：在 GitHub → Actions → `App Store Release (iOS & macOS)` → `Run workflow`：
+   - `platform`：`all` / `iOS` / `macOS`
+   - `destination`：`upload`（直传 App Store Connect）或 `export`（云端签名试跑，不上传，产出 artifact 供核验）
+   - `build_number` / `marketing_version`：留空则沿用 `native/project.yml` 当前值
+2. **Tag 触发**：推送 `appstore-v*` 标签（如 `git tag appstore-v2.0.2 && git push origin appstore-v2.0.2`）自动并行归档并上传双端。
+
