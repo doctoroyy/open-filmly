@@ -184,7 +184,11 @@ public extension AppState {
             },
             mutationLock: libraryMutationLock
         )
-        let cfg = config
+        // 仅在内存副本中解析默认 TMDB 代理端点，绝不将占位符写回持久化配置。
+        var cfg = config
+        let resolvedTmdb = effectiveTmdbEndpoint
+        cfg.tmdbApiKey = resolvedTmdb.apiKey
+        cfg.tmdbApiBaseUrl = resolvedTmdb.baseUri.absoluteString
 
         let local: LibraryAutoScanResult
         if let inFlight = libraryAutoScanTask {

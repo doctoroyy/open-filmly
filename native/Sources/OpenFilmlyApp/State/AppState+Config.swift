@@ -61,7 +61,7 @@ public extension AppState {
         let result = try await scanner.scanFolders(updated.selectedFolders)
 
         var metadataMessage = ""
-        if !updated.tmdbApiKey.isEmpty, !result.mediaIds.isEmpty,
+        if !result.mediaIds.isEmpty,
            let metadataResult = try await sourcesEnrichMetadata(mediaIds: result.mediaIds) {
             metadataMessage = "，元数据更新 \(metadataResult.updatedItems)/\(metadataResult.requestedItems)"
         }

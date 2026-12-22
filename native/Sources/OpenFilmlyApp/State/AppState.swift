@@ -444,21 +444,17 @@ public final class AppState {
     }
 
     public func syncTmdbMetadata() async {
-        let key = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            statusBanner = "请先在设置中配置 TMDB API Key"
-            return
-        }
         guard let mediaRepo else { return }
+        let endpoint = effectiveTmdbEndpoint
         isBusy = true
         defer { isBusy = false }
         let service = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
         var synced = 0
         for item in allMedia where item.tmdbId == nil || (item.posterPath ?? "").isEmpty {
-            if let enriched = try? await service.enrichMedia(item, apiKey: key), enriched.tmdbId != nil {
+            if let enriched = try? await service.enrichMedia(item, apiKey: endpoint.apiKey), enriched.tmdbId != nil {
                 try? await mediaRepo.upsertMedia(enriched)
                 synced += 1
             }

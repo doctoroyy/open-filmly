@@ -76,8 +76,8 @@ public extension AppState {
 
     // MARK: - 元数据补全
 
-    private var sourcesTmdbApiKey: String {
-        config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var sourcesTmdbEndpoint: TmdbEndpointConfig {
+        effectiveTmdbEndpoint
     }
 
     /// 打开本地离线元数据库（优先使用配置路径，否则回落到应用数据目录 `offline_catalog.db`）。
@@ -101,14 +101,14 @@ public extension AppState {
     /// 这里都是用户显式发起的操作（导入 / 重扫目录后补全、「重新匹配元数据」），所以无视之前的
     ///「匹配失败」记忆逐个重试；结果照常写回记忆，供启动扫描与首页刷新按退避间隔跳过。
     func sourcesEnrichMetadata(mediaIds: [String]) async throws -> LibraryMetadataSyncResult? {
-        let apiKey = sourcesTmdbApiKey
+        let endpoint = sourcesTmdbEndpoint
         guard !mediaIds.isEmpty, let mediaRepo, let appDatabase else { return nil }
         let llmClient = contentAccess.client
         let service = LibraryMetadataSyncService(
             mediaRepository: mediaRepo,
             episodeRepository: episodeRepo,
             tmdb: TmdbMetadataService(
-                baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+                baseUri: endpoint.baseUri,
                 imageBaseUrl: config.tmdbImageBaseUrl
             ),
             offlineCatalog: Self.sourcesOpenOfflineCatalog(for: config),
@@ -116,7 +116,7 @@ public extension AppState {
         )
         return try await service.enrich(
             mediaIds: mediaIds,
-            apiKey: apiKey,
+            apiKey: endpoint.apiKey,
             llmClient: llmClient,
             aiEntitled: llmClient != nil,
             options: MetadataEnrichOptions(

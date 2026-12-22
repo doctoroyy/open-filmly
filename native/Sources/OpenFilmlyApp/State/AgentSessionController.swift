@@ -125,9 +125,10 @@ final class AgentSessionController {
     /// 按当前配置构建计划服务（TMDB Key 变化后下一次调用即生效）。
     private func makePlanService(_ env: Environment) -> AgentPlanService {
         let config = appState.config
-        let tmdbKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = appState.effectiveTmdbEndpoint
+        let tmdbKey = endpoint.apiKey
         let tmdb = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
         let appDatabase = env.appDatabase

@@ -545,15 +545,15 @@ public struct ConfigView: View {
         section("元数据 API") {
             field(
                 $tmdb,
-                label: "TMDB API Key",
-                hint: "用于抓取海报、评分、简介",
+                label: "TMDB API Key（可选）",
+                hint: "留空自动使用 Open Filmly 公共缓存代理",
                 obscure: $obscureTmdb,
                 identifier: "config_tmdb_api_key"
             )
             field(
                 $tmdbApiBaseUrl,
                 label: "TMDB API 镜像地址（可选）",
-                hint: "留空默认 https://api.themoviedb.org/3",
+                hint: "留空默认走公共代理或 https://api.themoviedb.org/3",
                 identifier: "config_tmdb_api_base_url"
             )
             field(

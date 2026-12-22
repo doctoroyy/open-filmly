@@ -130,28 +130,24 @@ public extension AppState {
 
     /// 搜索 TMDB 候选条目，供详情页「重新匹配」面板使用。
     func searchTmdbCandidates(query: String, type: MediaType, year: String? = nil) async throws -> [TmdbSearchResult] {
-        let apiKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else {
-            throw TmdbCreditsFetchException("请先在设置页配置 TMDB API Key", kind: .missingApiKey)
-        }
+        let endpoint = effectiveTmdbEndpoint
         let service = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
-        return try await service.search(query: query, type: type, year: year, apiKey: apiKey)
+        return try await service.search(query: query, type: type, year: year, apiKey: endpoint.apiKey)
     }
 
     /// 使用用户选定的 TMDB 候选条目回填元数据，并严格保留原始 `detailsJson["source"]` 播放源信息。
     func applyTmdbMatch(media: Media, candidate: TmdbSearchResult) async -> Media? {
         guard let mediaRepo else { return nil }
-        let apiKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { return nil }
+        let endpoint = effectiveTmdbEndpoint
         let service = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
         do {
-            let payload = try await service.fetchDetails(tmdbId: candidate.id, type: candidate.type, apiKey: apiKey)
+            let payload = try await service.fetchDetails(tmdbId: candidate.id, type: candidate.type, apiKey: endpoint.apiKey)
             let mergedDetails = mergeExistingSource(from: media.detailsJson, into: payload.detailsJson)
             let updated = Media.fromStored(
                 id: media.id,
@@ -181,13 +177,12 @@ public extension AppState {
     /// 获取影片或剧集的主要演职员名单。
     func fetchMediaCredits(for media: Media) async -> [TmdbCastMember] {
         guard let tmdbId = media.tmdbId else { return [] }
-        let apiKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { return [] }
+        let endpoint = effectiveTmdbEndpoint
         let service = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
-        return (try? await service.fetchCredits(tmdbId: tmdbId, type: media.type, apiKey: apiKey)) ?? []
+        return (try? await service.fetchCredits(tmdbId: tmdbId, type: media.type, apiKey: endpoint.apiKey)) ?? []
     }
 
     /// 查询单个作品或分集的当前播放进度记录。

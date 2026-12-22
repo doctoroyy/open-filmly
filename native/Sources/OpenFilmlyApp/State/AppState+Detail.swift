@@ -6,15 +6,20 @@ import OpenFilmlyCore
 /// `libraryMetadataSyncProvider` / `relatedMediaProvider` 以及详情页的 `_toggleFavorite`。
 @MainActor
 public extension AppState {
-    /// 当前生效的 TMDB API Key（已去首尾空白）。
-    var detailTmdbApiKey: String {
-        config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// 当前生效的 TMDB 访问端点与密钥（留空时自动路由至 Open Filmly 公共缓存代理）。
+    var effectiveTmdbEndpoint: TmdbEndpointConfig {
+        TmdbEndpointConfig.resolve(apiKey: config.tmdbApiKey, apiBaseUrl: config.tmdbApiBaseUrl)
     }
 
-    /// 按当前配置（自定义 API 反代基址、图片镜像基址）构建 TMDB 客户端。
+    /// 当前生效的 TMDB API Key（使用公共代理时为占位符，由服务端替换为真实密钥）。
+    var detailTmdbApiKey: String {
+        effectiveTmdbEndpoint.apiKey
+    }
+
+    /// 按当前配置（自定义 API 反代基址、公共缓存代理、图片镜像基址）构建 TMDB 客户端。
     func detailMakeTmdbService() -> TmdbMetadataService {
         TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: effectiveTmdbEndpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
     }

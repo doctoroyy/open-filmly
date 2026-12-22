@@ -130,20 +130,19 @@ extension AppState {
         return episodes
     }
 
-    /// 拉取某一季的 TMDB 分集信息（中文标题、简介、剧照），键为集号。未配置 Key 或没有 TMDB id 时返回空。
+    /// 拉取某一季的 TMDB 分集信息（中文标题、简介、剧照），键为集号。没有 TMDB id 时返回空。
     func playerSeasonMeta(show: Media, seasonNumber: Int) async -> [Int: TmdbEpisodeDetails] {
-        let apiKey = config.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { return [:] }
         var tmdbId = show.tmdbId
         if tmdbId == nil, let fresh = try? await mediaRepo?.findById(show.id) {
             tmdbId = fresh.tmdbId
         }
         guard let tmdbId else { return [:] }
+        let endpoint = effectiveTmdbEndpoint
         let service = TmdbMetadataService(
-            baseUri: TmdbMetadataService.normalizeApiBaseUri(config.tmdbApiBaseUrl),
+            baseUri: endpoint.baseUri,
             imageBaseUrl: config.tmdbImageBaseUrl
         )
-        return (try? await service.fetchSeasonEpisodes(tvId: tmdbId, seasonNumber: seasonNumber, apiKey: apiKey)) ?? [:]
+        return (try? await service.fetchSeasonEpisodes(tvId: tmdbId, seasonNumber: seasonNumber, apiKey: endpoint.apiKey)) ?? [:]
     }
 
     // MARK: - 智能内容（伴看 / 跳过片头片尾 / AI 字幕）

@@ -52,7 +52,7 @@ struct MediaDetailRematchDialog: View {
     }
 
     private var asBottomSheet: Bool { MediaDetailPlatform.isMobile }
-    private var hasApiKey: Bool { !appState.config.tmdbApiKey.isEmpty }
+    private var hasApiKey: Bool { !appState.detailTmdbApiKey.isEmpty }
 
     var body: some View {
         ZStack {
@@ -291,7 +291,7 @@ struct MediaDetailRematchDialog: View {
     // MARK: 行为
 
     private func performSearch() async {
-        let apiKey = appState.config.tmdbApiKey
+        let apiKey = appState.detailTmdbApiKey
         guard !apiKey.isEmpty else { return }
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
@@ -310,7 +310,7 @@ struct MediaDetailRematchDialog: View {
     }
 
     private func applyMatch(_ result: TmdbSearchResult) async {
-        let apiKey = appState.config.tmdbApiKey
+        let apiKey = appState.detailTmdbApiKey
         guard !apiKey.isEmpty, !isMatching, let sync = appState.detailMakeMetadataSync() else { return }
         isMatching = true
         do {

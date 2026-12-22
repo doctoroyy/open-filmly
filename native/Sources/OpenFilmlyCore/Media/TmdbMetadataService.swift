@@ -118,6 +118,44 @@ public struct TmdbCreditsFetchException: Error, LocalizedError, Sendable {
     }
 }
 
+/// 统一解析当前生效的 TMDB 访问端点与密钥：
+/// - 用户填写个人 `apiKey` 时，直连用户配置的镜像地址或 TMDB 官方 API；
+/// - 用户留空 `apiKey` 时，自动走 Open Filmly 共享缓存代理（客户端不内置真实密钥）。
+public struct TmdbEndpointConfig: Equatable, Sendable {
+    public static let defaultProxyBaseUrl = "https://api.filmly.doctoroyy.net/tmdb/3"
+    public static let proxySentinelApiKey = "proxy"
+
+    public let baseUri: URL
+    public let apiKey: String
+    public let usingProxy: Bool
+
+    public init(baseUri: URL, apiKey: String, usingProxy: Bool) {
+        self.baseUri = baseUri
+        self.apiKey = apiKey
+        self.usingProxy = usingProxy
+    }
+
+    public static func resolve(apiKey: String?, apiBaseUrl: String?) -> TmdbEndpointConfig {
+        let trimmedKey = (apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBase = (apiBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !trimmedKey.isEmpty {
+            return TmdbEndpointConfig(
+                baseUri: TmdbMetadataService.normalizeApiBaseUri(trimmedBase),
+                apiKey: trimmedKey,
+                usingProxy: false
+            )
+        }
+
+        let proxyRaw = trimmedBase.isEmpty ? defaultProxyBaseUrl : trimmedBase
+        return TmdbEndpointConfig(
+            baseUri: TmdbMetadataService.normalizeApiBaseUri(proxyRaw),
+            apiKey: proxySentinelApiKey,
+            usingProxy: true
+        )
+    }
+}
+
 /// TMDB 客户端：支持自定义反代基址、重试、搜索、详情、剧集与演职员表。
 public final class TmdbMetadataService: Sendable {
     public static let defaultApiBaseUrl = "https://api.themoviedb.org/3"
