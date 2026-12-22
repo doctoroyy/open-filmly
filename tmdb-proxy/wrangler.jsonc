@@ -1,0 +1,25 @@
+{
+  "name": "open-filmly-tmdb-proxy",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "api.filmly.doctoroyy.net",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "TMDB_CACHE_DB",
+      "database_name": "open-filmly-tmdb-cache",
+      "database_id": "aeeb4a4b-2397-4073-95a7-c330eb533789"
+    }
+  ]
+}
