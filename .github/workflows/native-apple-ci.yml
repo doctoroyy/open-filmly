@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  swift-core-tests:
-    name: OpenFilmlyCore Swift Tests
+  apple-ci:
+    name: OpenFilmly Apple Tests & Builds (iOS & macOS)
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -32,14 +32,6 @@ jobs:
           bash native/scripts/test_store_version.sh
           bash native/scripts/test_ci_app_store.sh
 
-  build-native-macos:
-    name: Build Native macOS (SwiftUI)
-    runs-on: macos-latest
-    needs: swift-core-tests
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -49,13 +41,22 @@ jobs:
           path: native/Vendor/VLCKit
           key: vlckit-macos-3.7.3-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
-      - name: Fetch VLCKit for macOS
-        run: ./native/scripts/fetch_vlckit.sh macos
+      - name: Cache MobileVLCKit for iOS
+        uses: actions/cache@v4
+        with:
+          path: native/Vendor/MobileVLCKit
+          key: mobilevlckit-ios-3.6.1b1-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
-      - name: Generate Xcode project and build macOS (unsigned)
+      - name: Fetch VLCKit and MobileVLCKit
+        run: ./native/scripts/fetch_vlckit.sh all
+
+      - name: Generate Xcode project
+        working-directory: native
+        run: xcodegen generate
+
+      - name: Build Native macOS (unsigned)
+        working-directory: native
         run: |
-          cd native
-          xcodegen generate
           xcodebuild build \
             -project OpenFilmly.xcodeproj \
             -scheme OpenFilmly-macOS \
@@ -65,30 +66,9 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-  build-native-ios:
-    name: Build Native iOS (SwiftUI)
-    runs-on: macos-latest
-    needs: swift-core-tests
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Cache MobileVLCKit for iOS
-        uses: actions/cache@v4
-        with:
-          path: native/Vendor/MobileVLCKit
-          key: mobilevlckit-ios-3.6.1b1-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
-
-      - name: Fetch MobileVLCKit for iOS
-        run: ./native/scripts/fetch_vlckit.sh ios
-
-      - name: Generate Xcode project and build iOS (unsigned)
+      - name: Build Native iOS (unsigned)
+        working-directory: native
         run: |
-          cd native
-          xcodegen generate
           xcodebuild build \
             -project OpenFilmly.xcodeproj \
             -scheme OpenFilmly-iOS \

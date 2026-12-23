@@ -40,53 +40,9 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify Store Config & Core Tests
+  release:
+    name: Verify, Archive & ${{ (inputs.destination || 'upload') == 'upload' && 'Upload' || 'Export' }} (${{ inputs.platform || 'all' }})
     runs-on: macos-latest
-    outputs:
-      platforms: ${{ steps.plan.outputs.platforms }}
-      destination: ${{ steps.plan.outputs.destination }}
-      build_number: ${{ steps.plan.outputs.build_number }}
-      marketing_version: ${{ steps.plan.outputs.marketing_version }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Resolve release matrix
-        id: plan
-        env:
-          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
-          INPUT_DESTINATION: ${{ inputs.destination || 'upload' }}
-          INPUT_BUILD_NUMBER: ${{ inputs.build_number || '' }}
-          INPUT_MARKETING_VERSION: ${{ inputs.marketing_version || '' }}
-        run: |
-          case "${INPUT_PLATFORM}" in
-            all)   echo 'platforms=["iOS","macOS"]' >> "${GITHUB_OUTPUT}" ;;
-            iOS)   echo 'platforms=["iOS"]' >> "${GITHUB_OUTPUT}" ;;
-            macOS) echo 'platforms=["macOS"]' >> "${GITHUB_OUTPUT}" ;;
-            *)     echo "Unsupported platform: ${INPUT_PLATFORM}" >&2; exit 1 ;;
-          esac
-          echo "destination=${INPUT_DESTINATION}" >> "${GITHUB_OUTPUT}"
-          echo "build_number=${INPUT_BUILD_NUMBER}" >> "${GITHUB_OUTPUT}"
-          echo "marketing_version=${INPUT_MARKETING_VERSION}" >> "${GITHUB_OUTPUT}"
-
-      - name: Verify shared store version settings
-        run: bash native/scripts/test_store_version.sh
-
-      - name: Run App Store CI helper tests
-        run: bash native/scripts/test_ci_app_store.sh
-
-      - name: Run OpenFilmlyCore Swift tests
-        run: swift test --package-path native
-
-  archive-and-upload:
-    name: Archive & ${{ needs.verify.outputs.destination == 'upload' && 'Upload' || 'Export' }} (${{ matrix.platform }})
-    runs-on: macos-latest
-    needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJson(needs.verify.outputs.platforms) }}
     steps:
       - name: Validate App Store Connect secrets
         env:
@@ -106,99 +62,122 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify store version and App Store CI helper tests
+        run: |
+          bash native/scripts/test_store_version.sh
+          bash native/scripts/test_ci_app_store.sh
+
+      - name: Run OpenFilmlyCore Swift tests
+        run: swift test --package-path native
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
       - name: Cache MobileVLCKit for iOS
-        if: matrix.platform == 'iOS'
+        if: (inputs.platform || 'all') != 'macOS'
         uses: actions/cache@v4
         with:
           path: native/Vendor/MobileVLCKit
           key: mobilevlckit-ios-3.6.1b1-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
       - name: Cache VLCKit for macOS
-        if: matrix.platform == 'macOS'
+        if: (inputs.platform || 'all') != 'iOS'
         uses: actions/cache@v4
         with:
           path: native/Vendor/VLCKit
           key: vlckit-macos-3.7.3-${{ hashFiles('native/scripts/fetch_vlckit.sh') }}
 
-      - name: Fetch VLC framework
+      - name: Fetch required VLC frameworks
         env:
-          PLATFORM: ${{ matrix.platform }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
-          if [[ "${PLATFORM}" == "iOS" ]]; then
-            ./native/scripts/fetch_vlckit.sh ios
-          else
-            ./native/scripts/fetch_vlckit.sh macos
-          fi
+          case "${INPUT_PLATFORM}" in
+            all)   ./native/scripts/fetch_vlckit.sh all ;;
+            iOS)   ./native/scripts/fetch_vlckit.sh ios ;;
+            macOS) ./native/scripts/fetch_vlckit.sh macos ;;
+            *)     echo "Unsupported platform: ${INPUT_PLATFORM}" >&2; exit 1 ;;
+          esac
 
       - name: Generate Xcode project
         working-directory: native
         run: xcodegen generate
 
-      - name: Archive Release build
+      - name: Archive, audit, and cloud-sign via App Store Connect API
         env:
-          PLATFORM: ${{ matrix.platform }}
-          BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
-          MARKETING_VERSION: ${{ needs.verify.outputs.marketing_version }}
-        run: |
-          bash native/scripts/ci_app_store.sh archive \
-            "${PLATFORM}" \
-            "${RUNNER_TEMP}/OpenFilmly-${PLATFORM}.xcarchive" \
-            "${RUNNER_TEMP}/dd-${PLATFORM}" \
-            "${BUILD_NUMBER}" \
-            "${MARKETING_VERSION}"
-
-      - name: Audit archive compliance
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          bash native/scripts/ci_app_store.sh audit \
-            "${PLATFORM}" \
-            "${RUNNER_TEMP}/OpenFilmly-${PLATFORM}.xcarchive"
-
-      - name: Cloud-sign and distribute via App Store Connect API
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          DESTINATION: ${{ needs.verify.outputs.destination }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
+          DESTINATION: ${{ inputs.destination || 'upload' }}
+          BUILD_NUMBER: ${{ inputs.build_number || '' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '' }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'JM3HNWA799' }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
+          case "${INPUT_PLATFORM}" in
+            all)   PLATFORMS=(iOS macOS) ;;
+            iOS)   PLATFORMS=(iOS) ;;
+            macOS) PLATFORMS=(macOS) ;;
+            *)     echo "Unsupported platform: ${INPUT_PLATFORM}" >&2; exit 1 ;;
+          esac
+
           KEY_PATH="${RUNNER_TEMP}/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
-          PLIST_PATH="${RUNNER_TEMP}/ExportOptions-${PLATFORM}.plist"
-          EXPORT_DIR="${RUNNER_TEMP}/export-${PLATFORM}"
-
           bash native/scripts/ci_app_store.sh write-auth-key "${KEY_PATH}"
-          bash native/scripts/ci_app_store.sh export-options "${PLIST_PATH}" "${DESTINATION}" "${APPLE_TEAM_ID}"
 
-          APP_STORE_CONNECT_API_KEY_PATH="${KEY_PATH}" \
-            bash native/scripts/ci_app_store.sh export \
-              "${RUNNER_TEMP}/OpenFilmly-${PLATFORM}.xcarchive" \
-              "${EXPORT_DIR}" \
-              "${PLIST_PATH}"
+          mkdir -p "${RUNNER_TEMP}/dry-run-exports"
+          echo "### Open Filmly App Store Release" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- Destination: \`${DESTINATION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- Team ID: \`${APPLE_TEAM_ID}\`" >> "${GITHUB_STEP_SUMMARY}"
 
-          ARCHIVE_PLIST="${RUNNER_TEMP}/OpenFilmly-${PLATFORM}.xcarchive/Info.plist"
-          VER="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "${ARCHIVE_PLIST}")"
-          BLD="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "${ARCHIVE_PLIST}")"
-          {
-            echo "### Open Filmly ${PLATFORM} App Store Release"
-            echo "- Version: \`${VER} (${BLD})\`"
-            echo "- Destination: \`${DESTINATION}\`"
-            echo "- Team ID: \`${APPLE_TEAM_ID}\`"
-          } >> "${GITHUB_STEP_SUMMARY}"
+          for PLATFORM in "${PLATFORMS[@]}"; do
+            echo "::group::Archive & Audit ${PLATFORM}"
+            ARCHIVE_PATH="${RUNNER_TEMP}/OpenFilmly-${PLATFORM}.xcarchive"
+            DERIVED_PATH="${RUNNER_TEMP}/dd-${PLATFORM}"
+            PLIST_PATH="${RUNNER_TEMP}/ExportOptions-${PLATFORM}.plist"
+            EXPORT_DIR="${RUNNER_TEMP}/dry-run-exports/${PLATFORM}"
+
+            bash native/scripts/ci_app_store.sh archive \
+              "${PLATFORM}" \
+              "${ARCHIVE_PATH}" \
+              "${DERIVED_PATH}" \
+              "${BUILD_NUMBER}" \
+              "${MARKETING_VERSION}"
+
+            bash native/scripts/ci_app_store.sh audit \
+              "${PLATFORM}" \
+              "${ARCHIVE_PATH}"
+            echo "::endgroup::"
+
+            echo "::group::Cloud-Sign & ${DESTINATION} ${PLATFORM}"
+            bash native/scripts/ci_app_store.sh export-options \
+              "${PLIST_PATH}" \
+              "${DESTINATION}" \
+              "${APPLE_TEAM_ID}"
+
+            APP_STORE_CONNECT_API_KEY_PATH="${KEY_PATH}" \
+              bash native/scripts/ci_app_store.sh export \
+                "${ARCHIVE_PATH}" \
+                "${EXPORT_DIR}" \
+                "${PLIST_PATH}"
+            echo "::endgroup::"
+
+            ARCHIVE_PLIST="${ARCHIVE_PATH}/Info.plist"
+            VER="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "${ARCHIVE_PLIST}")"
+            BLD="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "${ARCHIVE_PLIST}")"
+            echo "- **${PLATFORM}**: \`${VER} (${BLD})\` — OK" >> "${GITHUB_STEP_SUMMARY}"
+
+            rm -rf "${DERIVED_PATH}" "${ARCHIVE_PATH}"
+          done
 
       - name: Clean up temporary API key
         if: always()
         run: rm -f "${RUNNER_TEMP}"/AuthKey_*.p8
 
-      - name: Upload dry-run signed package artifact
-        if: needs.verify.outputs.destination == 'export'
+      - name: Upload dry-run signed package artifacts
+        if: (inputs.destination || 'upload') == 'export'
         uses: actions/upload-artifact@v4
         with:
-          name: open-filmly-appstore-${{ matrix.platform }}-dry-run
-          path: ${{ runner.temp }}/export-${{ matrix.platform }}
+          name: open-filmly-appstore-${{ inputs.platform || 'all' }}-dry-run
+          path: ${{ runner.temp }}/dry-run-exports
           retention-days: 7
           if-no-files-found: error
