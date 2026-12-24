@@ -124,8 +124,8 @@ Open Filmly 2.0 arrives with a ground-up native SwiftUI experience:
 1. **隐私政策链接**：`https://filmly.doctoroyy.net/privacy`
 2. **「您或您的第三方合作伙伴是否从此 App 收集数据？」（与 `PrivacyInfo.xcprivacy` 保持一致）**：
    - **代码与清单核对**：iOS 与 macOS 的 `PrivacyInfo.xcprivacy` 均声明了 `NSPrivacyCollectedDataTypeCrashData`（崩溃数据）与 `NSPrivacyCollectedDataTypePerformanceData`（性能数据），且均为 `Linked = false`、`Tracking = false`、`Purpose = AppFunctionality`。
-   - **实际数据流**：`FilmlyMetricKitReporter` 仅将系统诊断载荷保存在设备本地 `Diagnostics/MetricKit/`；`FilmlySentryClient` 默认 `sentryDsn` 为空（且 `Info.plist` 未内置 `FilmlySentryDSN`），默认情况下不会自动向外网上传。仅当用户在设置中自行填入 Sentry DSN 或构建时显式注入 `FILMLY_SENTRY_DSN` / `FilmlySentryDSN` 时，错误/崩溃/卡顿摘要才会发送至对应 Sentry 端点。
-   - **后台勾选建议**：正式包不内置开发者 DSN；为避免 App Store 审核核对 `PrivacyInfo.xcprivacy` 时产生问卷冲突，建议在 **App 隐私** 中勾选「崩溃数据」与「性能数据」（用途：App 功能；不与用户身份关联；不用于追踪），并保持「不进行追踪」。
+   - **实际数据流**：`FilmlyMetricKitReporter` 仅将系统诊断载荷保存在设备本地 `Diagnostics/MetricKit/`；`FilmlySentryClient` 内置开发者的默认 Sentry DSN（Open Filmly 官方 Sentry 项目），用于匿名崩溃、错误与卡顿摘要上报，上报前自动脱敏 URL 凭据、token、密码等敏感信息，且不关联用户身份、不用于追踪。DSN 优先级为：用户在设置中填写的自有 DSN → 环境变量 `FILMLY_SENTRY_DSN` / `SENTRY_DSN` → `Info.plist` 的 `FilmlySentryDSN` → 内置默认 DSN。用户可随时在「设置 → 诊断与错误上报」关闭「自动上报崩溃与卡顿 (Sentry)」，关闭后不会发送任何诊断数据。
+   - **后台勾选建议**：正式包内置默认 Sentry DSN 并默认开启匿名诊断上报（用户可在设置中关闭）；为避免 App Store 审核核对 `PrivacyInfo.xcprivacy` 时产生问卷冲突，请在 **App 隐私** 中勾选「崩溃数据」与「性能数据」（用途：App 功能；不与用户身份关联；不用于追踪），并保持「不进行追踪」。
 3. **合规依据与 `PrivacyInfo.xcprivacy` 核对**：
    - `NSPrivacyTracking` = `false`（无任何广告归因、跨 App 追踪或 IDFA 使用）。
    - `NSPrivacyCollectedDataTypes` = `NSPrivacyCollectedDataTypeCrashData`、`NSPrivacyCollectedDataTypePerformanceData`（均 `Linked = false`、`Tracking = false`、`AppFunctionality`，对应可选自托管 Sentry 诊断能力与 MetricKit 本地诊断载荷；开发者不运营后端账号、遥测统计或 AI 代理中转服务器；媒体库 SQLite 数据库、SMB/WebDAV/Emby 凭据及 BYOK API Key 均仅保存在用户本机）。
@@ -173,7 +173,7 @@ All other sandbox entitlements are minimal and strictly necessary:
 - Core media library management and local/SMB/WebDAV/Emby playback work completely without purchasing Filmly AI Pro or enabling cloud AI.
 
 5. Diagnostics Privacy Manifest:
-Open Filmly declares unlinked, non-tracking Crash Data and Performance Data (App Functionality) in `PrivacyInfo.xcprivacy` to cover optional user-configured Sentry DSN reporting and local MetricKit diagnostic payloads. No developer Sentry DSN is bundled by default (`sentryDsn` is empty), so no automatic diagnostic upload occurs unless a user enters their own DSN or a build injects one explicitly.
+Open Filmly declares unlinked, non-tracking Crash Data and Performance Data (App Functionality) in `PrivacyInfo.xcprivacy` to cover Sentry crash/error diagnostics and local MetricKit diagnostic payloads. Open Filmly bundles a default Sentry DSN for the developer's own Sentry project, so anonymous crash, error, and hang summaries are sent to Sentry for diagnostics by default. Credentials and sensitive query parameters are redacted before upload, and the data is not linked to the user's identity and is not used for tracking. Users can turn this off at any time in Settings -> Diagnostics & Error Reporting ("自动上报崩溃与卡顿 (Sentry)"), or enter their own Sentry DSN.
 
 6. Open Source Licenses:
 Open Filmly embeds MobileVLCKit (iOS) / VLCKit (macOS) as dynamic frameworks under LGPL v2.1+. Full license disclosures and source links are accessible in-app under Settings -> Open Source Licenses and at https://filmly.doctoroyy.net/licenses.
@@ -187,7 +187,7 @@ Please feel free to reach out via https://filmly.doctoroyy.net/support if any ad
 2. **ATS 例外原因（`NSAllowsArbitraryLoads` / `NSAllowsLocalNetworking`）**：应用面向用户自建的家庭 NAS、局域网 WebDAV、Emby/Jellyfin 媒体服务器及本地 Ollama 服务，此类私有源普遍使用内网 IP（如 `192.168.x.x`）与自建 HTTP 端口，无法要求公网 CA 证书；应用内置的隐私政策、条款、支持页与默认 TMDB 请求均使用 HTTPS。
 3. **macOS 沙盒 `com.apple.security.network.server` 权限原因**：仅用于在本地回环地址 `127.0.0.1` 的随机端口启动 `LocalHttpRangeProxyServer`，将 SMB2/3 认证字节流桥接为支持 HTTP Range 拖拽的本地流供 VLCKit/AVPlayer 流畅播放，绝不监听外部网卡或对外暴露端口。其余 4 项权限（`app-sandbox`、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`）均为最小必需权限。
 4. **BYOK AI 隐私机制与 5.1.2(i) 合规**：采用自带 API Key 直连或本机模型（内置 `embedded://` / 本机 loopback Ollama），无开发者中转服务器；所有携带用户内容的调用（Agent 对话、后台标题生成、字幕伴看、问 Filmly、元数据补全）统一经 `LlmContentAccess` 门控，按「服务商 + 端点地址」SHA-256 哈希绑定授权，切换服务商或地址（含远程/局域网 Ollama）均需重新确认；连接测试仅用固定探测文本且不授予内容权限。
-5. **诊断隐私清单说明**：`PrivacyInfo.xcprivacy` 已声明非关联、非追踪、仅用于应用功能的崩溃数据与性能数据，对应本地 MetricKit 诊断落盘与可选用户自配 Sentry DSN 能力；默认 DSN 为空，不自动上传诊断数据。
+5. **诊断隐私清单说明**：`PrivacyInfo.xcprivacy` 已声明非关联、非追踪、仅用于应用功能的崩溃数据与性能数据，对应本地 MetricKit 诊断落盘与 Sentry 诊断上报；应用内置默认 Sentry DSN，默认上报匿名崩溃、错误与卡顿摘要，用户可在设置中关闭。
 6. **开源许可**：以动态库形式集成 `MobileVLCKit` / `VLCKit`（LGPL v2.1+），应用内「设置 → 开源组件许可」及官网 `/licenses` 均提供完整声明与源码链接。
 
 ---

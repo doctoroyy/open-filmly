@@ -66,6 +66,7 @@ const PAGES = {
         <ul>
           <li><strong>您自己的媒体存储源：</strong>本地目录、局域网/公网 SMB、WebDAV、Emby 或 Jellyfin 服务器（完全由您填写地址与凭证，支持 HTTP/HTTPS 私有部署）。</li>
           <li><strong>TMDB 元数据与海报刮削（可选）：</strong>当您填写自己的 TMDB API Key 并执行刮削时，本应用仅向 <code>api.themoviedb.org</code>（或您指定的自定义镜像地址）发送影片标题/年份以检索公开海报与演职员资料。</li>
+          <li><strong>崩溃与错误诊断上报（Sentry，可关闭）：</strong>为定位崩溃、错误与卡顿问题，本应用内置开发者的 Sentry 诊断上报地址，默认会向 Sentry（<code>sentry.io</code>）发送匿名的崩溃堆栈、错误与卡顿摘要。上报前会自动脱敏 URL 中的账号密码以及 token、API Key 等敏感参数；这些数据不与您的身份关联，也不用于追踪。您可以随时在「设置 → 诊断与错误上报」关闭「自动上报崩溃与卡顿 (Sentry)」，关闭后不会发送任何诊断数据；也可以填写您自己的 Sentry DSN。</li>
           <li><strong>第三方 AI 服务 / BYOK（可选）：</strong>使用 Filmly Agent 或播放器 AI 字幕伴看功能前，本应用会弹出明确的知情授权确认。获得您同意后，您的提问文本与相关场景所需的片库/字幕摘录会使用您自带的 API Key 直接发送给您自行选择的服务商（如 Google Gemini、OpenAI、Anthropic、DeepSeek、Ollama 本地模型等），相关隐私受对应服务商隐私条款约束。</li>
         </ul>
       </section>

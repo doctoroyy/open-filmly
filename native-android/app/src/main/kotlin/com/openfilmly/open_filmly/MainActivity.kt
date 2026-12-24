@@ -62,7 +62,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         FilmlyCrashHandler.install()
-        FilmlySentryClient.shared.configure(dsn = "", enabled = true)
+        // 启动阶段先保持上报关闭，待 AppState 加载已保存的诊断配置（含用户关闭上报的选择）后再启用。
+        FilmlySentryClient.shared.configure(dsn = "", enabled = false)
         val mainHandler = Handler(Looper.getMainLooper())
         FilmlyHangWatchdog.start(
             uiPoster = mainHandler::post,

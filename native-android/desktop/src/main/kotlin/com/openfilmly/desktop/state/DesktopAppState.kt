@@ -252,7 +252,8 @@ class DesktopAppState(
     init {
         FilmlyLog.bootstrap(File(appDataDir, "Diagnostics"), platformTag = "windows")
         FilmlyCrashHandler.install()
-        FilmlySentryClient.shared.configure(dsn = "", enabled = true)
+        // 启动阶段先保持上报关闭，待 initialize() 加载已保存的诊断配置（含用户关闭上报的选择）后再启用。
+        FilmlySentryClient.shared.configure(dsn = "", enabled = false)
         if (autoInitialize) {
             scope.launch { initialize() }
         }

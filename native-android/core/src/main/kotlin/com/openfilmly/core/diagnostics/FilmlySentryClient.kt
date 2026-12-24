@@ -75,6 +75,13 @@ class FilmlySentryClient(
         val shared = FilmlySentryClient()
 
         private const val SDK_CLIENT_HEADER = "open-filmly/2.0.0"
+
+        /**
+         * Open Filmly 官方 Sentry 项目的内置默认 DSN（open-filmly.sentry.io）。
+         * DSN 仅含公开写入密钥，用于匿名崩溃、错误与卡顿诊断上报；用户可在设置中关闭上报或填写自有 DSN。
+         */
+        const val BUILT_IN_DEFAULT_DSN =
+            "https://439bb46082e2d0885d8e3bdc41d6decb@o4512655152906240.ingest.us.sentry.io/4512657584816128"
         private const val MAX_OUTBOX_FILES = 30
         private const val DEDUPE_WINDOW_MS = 60_000L
         private const val MAX_EVENTS_PER_MINUTE = 20
@@ -153,7 +160,7 @@ class FilmlySentryClient(
     }
 
     /**
-     * 配置上报开关与 DSN，优先级：显式配置 → 环境变量 → JVM 系统属性。
+     * 配置上报开关与 DSN，优先级：显式配置 → 环境变量 → JVM 系统属性 → 内置默认 DSN。
      */
     fun configure(dsn: String, enabled: Boolean) {
         val effectiveRaw = resolveEffectiveDsnRaw(dsn)
@@ -172,14 +179,34 @@ class FilmlySentryClient(
     val activeDsn: FilmlySentryDsn?
         get() = synchronized(lock) { if (enabled) resolvedDsn else null }
 
-    fun resolveEffectiveDsnRaw(configured: String): String? {
+    fun resolveEffectiveDsnRaw(
+        configured: String,
+        builtInDefault: String? = null,
+        unitTestRuntime: Boolean = isUnitTestRuntime()
+    ): String? {
         val trimmed = configured.trim()
         if (trimmed.isNotEmpty()) return trimmed
         listOf("FILMLY_SENTRY_DSN", "SENTRY_DSN").forEach { key ->
             val v = envLookup(key)?.trim()
             if (!v.isNullOrEmpty()) return v
         }
-        return propLookup("filmly.sentry.dsn")?.trim()?.takeIf { it.isNotEmpty() }
+        propLookup("filmly.sentry.dsn")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        if (builtInDefault != null) return builtInDefault
+
+        // 单元测试进程不启用内置默认 DSN，避免测试把错误日志真实发送到 Sentry。
+        if (unitTestRuntime) return null
+
+        return BUILT_IN_DEFAULT_DSN
+    }
+
+    /** 判断当前进程是否为 Gradle/JUnit 单元测试进程。 */
+    fun isUnitTestRuntime(): Boolean {
+        if (propLookup("org.gradle.test.worker") != null) return true
+        val loader = FilmlySentryClient::class.java.classLoader
+        return listOf("org.junit.jupiter.api.Test", "org.junit.Test").any { name ->
+            runCatching { Class.forName(name, false, loader) }.isSuccess
+        }
     }
 
     fun captureMessage(

@@ -64,6 +64,10 @@ public final class FilmlySentryClient: @unchecked Sendable {
     public static let shared = FilmlySentryClient()
 
     private static let sdkClientHeader = "open-filmly/2.0.0"
+
+    /// Open Filmly 官方 Sentry 项目的内置默认 DSN（open-filmly.sentry.io）。
+    /// DSN 仅含公开写入密钥，用于匿名崩溃、错误与卡顿诊断上报；用户可在设置中关闭上报或填写自有 DSN。
+    public static let builtInDefaultDSN = "https://439bb46082e2d0885d8e3bdc41d6decb@o4512655152906240.ingest.us.sentry.io/4512657584816128"
     private static let maxOutboxFiles = 30
     private static let dedupeWindowSeconds: TimeInterval = 60
     private static let maxEventsPerMinute = 20
@@ -101,7 +105,7 @@ public final class FilmlySentryClient: @unchecked Sendable {
         }
     }
 
-    /// 配置上报开关与 DSN，优先级：显式配置 → 环境变量 → Info.plist。
+    /// 配置上报开关与 DSN，优先级：显式配置 → 环境变量 → Info.plist → 内置默认 DSN。
     public func configure(dsn: String, enabled: Bool) {
         let effectiveRaw = Self.resolveEffectiveDsnRaw(configured: dsn)
         let parsed = effectiveRaw.flatMap { FilmlySentryDSN.parse($0) }
@@ -246,7 +250,8 @@ public final class FilmlySentryClient: @unchecked Sendable {
     static func resolveEffectiveDsnRaw(
         configured: String,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        builtInDefault: String? = nil
     ) -> String? {
         let trimmedConfig = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedConfig.isEmpty { return trimmedConfig }
@@ -261,7 +266,22 @@ public final class FilmlySentryClient: @unchecked Sendable {
             let trimmed = plistDsn.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return nil
+
+        // 单元测试进程不启用内置默认 DSN，避免测试把错误日志真实发送到 Sentry。
+        if let builtInDefault { return builtInDefault }
+        if isRunningUnitTests(environment: environment) { return nil }
+
+        return builtInDefaultDSN
+    }
+
+    /// 判断当前进程是否为 XCTest 单元测试进程。
+    static func isRunningUnitTests(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil {
+            return true
+        }
+        return NSClassFromString("XCTestCase") != nil || NSClassFromString("XCTest") != nil
     }
 
     static func buildAuthHeader(publicKey: String) -> String {
