@@ -13,7 +13,9 @@ public struct OpenFilmlyApp: App {
     public init() {
         FilmlyLog.bootstrap()
         FilmlySentryClient.shared.installCrashHandler()
-        FilmlySentryClient.shared.configure(dsn: "", enabled: true)
+        // 启动阶段先保持上报关闭，待 AppState 异步加载已保存的诊断配置（含用户关闭上报的选择）后再启用，
+        // 避免已关闭上报的用户在启动窗口内被冲刷离线队列或上报新事件。
+        FilmlySentryClient.shared.configure(dsn: "", enabled: false)
         FilmlyHangWatchdog.shared.start()
         #if canImport(MetricKit)
         FilmlyMetricKitReporter.shared.start()
