@@ -156,4 +156,69 @@ final class FilmlyDiagnosticsTests: XCTestCase {
             .filter { $0.pathExtension == "envelope" }
         XCTAssertTrue(remaining.isEmpty)
     }
+
+    func testSentryDsnPriorityFallsBackToBuiltInDefault() throws {
+        let userDsn = ["https://", "user", "@", "user.example.invalid", "/1"].joined()
+        let envDsn = ["https://", "env", "@", "env.example.invalid", "/2"].joined()
+        let plistDsn = ["https://", "plist", "@", "plist.example.invalid", "/3"].joined()
+        let builtIn = FilmlySentryClient.builtInDefaultDSN
+        let prodEnv: [String: String] = [:]
+
+        // 内置默认 DSN 可被解析，且指向 open-filmly 的 Sentry 项目
+        let parsedDefault = try XCTUnwrap(FilmlySentryDSN.parse(builtIn))
+        XCTAssertEqual(parsedDefault.projectId, "4512657584816128")
+        XCTAssertEqual(
+            parsedDefault.envelopeURL.absoluteString,
+            "https://o4512655152906240.ingest.us.sentry.io/api/4512657584816128/envelope/"
+        )
+
+        // 生产环境：全部留空时回退内置默认 DSN
+        XCTAssertEqual(
+            FilmlySentryClient.resolveEffectiveDsnRaw(
+                configured: "", environment: prodEnv, infoDictionary: [:], builtInDefault: builtIn
+            ),
+            builtIn
+        )
+        // Info.plist 优先于内置默认
+        XCTAssertEqual(
+            FilmlySentryClient.resolveEffectiveDsnRaw(
+                configured: "", environment: prodEnv, infoDictionary: ["FilmlySentryDSN": plistDsn], builtInDefault: builtIn
+            ),
+            plistDsn
+        )
+        // 环境变量优先于 Info.plist 与内置默认
+        XCTAssertEqual(
+            FilmlySentryClient.resolveEffectiveDsnRaw(
+                configured: "", environment: ["FILMLY_SENTRY_DSN": envDsn],
+                infoDictionary: ["FilmlySentryDSN": plistDsn], builtInDefault: builtIn
+            ),
+            envDsn
+        )
+        // 用户在设置中填写的 DSN 优先级最高
+        XCTAssertEqual(
+            FilmlySentryClient.resolveEffectiveDsnRaw(
+                configured: userDsn, environment: ["SENTRY_DSN": envDsn],
+                infoDictionary: ["FilmlySentryDSN": plistDsn], builtInDefault: builtIn
+            ),
+            userDsn
+        )
+        // 单元测试进程：不提供内置默认时保持为空，不会真实上报
+        XCTAssertNil(
+            FilmlySentryClient.resolveEffectiveDsnRaw(configured: "", environment: prodEnv, infoDictionary: [:])
+        )
+        XCTAssertTrue(FilmlySentryClient.isRunningUnitTests())
+    }
+
+    func testSentryDisabledToggleSuppressesBuiltInDefault() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sentry-off-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let client = FilmlySentryClient(outboxDirectory: tempDir)
+        client.configure(dsn: "", enabled: false)
+        XCTAssertNil(client.activeDSN)
+
+        client.configure(dsn: FilmlySentryClient.builtInDefaultDSN, enabled: false)
+        XCTAssertNil(client.activeDSN)
+    }
 }

@@ -2,6 +2,11 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+<p align="left">
+  <a href="https://apps.apple.com/us/app/open-filmly/id6836397538"><img src="docs/badges/open-filmly-app-icon.png" alt="Open Filmly app icon" height="40" /></a>
+  <a href="https://apps.apple.com/us/app/open-filmly/id6836397538"><img src="docs/badges/download-on-the-app-store-en.svg" alt="Download on the App Store" height="40" /></a>
+</p>
+
 Open Filmly is a local-first, self-hosted, open-source **AI-native personal media OS**. It connects your private media files across local storage, SMB, WebDAV, Emby, and Jellyfin with TMDB metadata, persistent viewing memory, native hardware-accelerated playback, and an integrated **Filmly Agent**.
 
 > **Open Filmly 1.0: a private, AI-native personal media OS across Apple, Android, and Windows desktop.**

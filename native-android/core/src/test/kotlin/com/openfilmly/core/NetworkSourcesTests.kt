@@ -367,4 +367,50 @@ class NetworkSourcesTests {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `sentry dsn priority falls back to built in default and respects opt out`() {
+        val userDsn = listOf("https://", "user", "@", "user.example.invalid", "/1").joinToString("")
+        val envDsn = listOf("https://", "env", "@", "env.example.invalid", "/2").joinToString("")
+        val propDsn = listOf("https://", "prop", "@", "prop.example.invalid", "/3").joinToString("")
+        val builtIn = FilmlySentryClient.BUILT_IN_DEFAULT_DSN
+        val noHttp = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse = HttpResponse(200, body = "{}".encodeToByteArray())
+        }
+        val plain = FilmlySentryClient(transport = noHttp, envLookup = { null }, propLookup = { null })
+
+        val parsedDefault = FilmlySentryDsn.parse(builtIn)!!
+        assertEquals("4512657584816128", parsedDefault.projectId)
+        assertEquals(
+            "https://o4512655152906240.ingest.us.sentry.io/api/4512657584816128/envelope/",
+            parsedDefault.envelopeUrl
+        )
+
+        // 生产环境：全部留空时回退内置默认 DSN
+        assertEquals(builtIn, plain.resolveEffectiveDsnRaw("", builtInDefault = builtIn, unitTestRuntime = false))
+        // 测试进程：不启用内置默认 DSN
+        assertEquals(null, plain.resolveEffectiveDsnRaw(""))
+        assertTrue(plain.isUnitTestRuntime())
+
+        // JVM 系统属性优先于内置默认
+        val withProp = FilmlySentryClient(
+            transport = noHttp, envLookup = { null },
+            propLookup = { key -> if (key == "filmly.sentry.dsn") propDsn else null }
+        )
+        assertEquals(propDsn, withProp.resolveEffectiveDsnRaw("", builtInDefault = builtIn, unitTestRuntime = false))
+
+        // 环境变量优先于系统属性与内置默认
+        val withEnv = FilmlySentryClient(
+            transport = noHttp,
+            envLookup = { key -> if (key == "FILMLY_SENTRY_DSN") envDsn else null },
+            propLookup = { key -> if (key == "filmly.sentry.dsn") propDsn else null }
+        )
+        assertEquals(envDsn, withEnv.resolveEffectiveDsnRaw("", builtInDefault = builtIn, unitTestRuntime = false))
+        // 用户在设置中填写的 DSN 优先级最高
+        assertEquals(userDsn, withEnv.resolveEffectiveDsnRaw(userDsn, builtInDefault = builtIn, unitTestRuntime = false))
+
+        // 关闭崩溃上报开关后，即使有内置默认 DSN 也不上报
+        plain.configure(builtIn, enabled = false)
+        assertEquals(null, plain.activeDsn)
+    }
 }
