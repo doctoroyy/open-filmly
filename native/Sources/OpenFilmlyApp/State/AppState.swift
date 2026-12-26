@@ -170,6 +170,8 @@ public final class AppState {
 
     // 响应式数据快照
     public var allMedia: [Media] = []
+    /// `allMedia` 的 O(1) 主键索引，避免在 SwiftUI `body` 中对数千条媒体反复线性扫描。
+    @ObservationIgnored public private(set) var mediaById: [String: Media] = [:]
     /// 媒体库视图数据（去重列表 / 互斥货架计数 / 首页货架），home 任务维护，见 `AppState+Library.swift`。
     public var libraryData = LibraryViewData()
     public var continueWatching: [ContinueWatchingItem] = []
@@ -316,6 +318,13 @@ public final class AppState {
                 "mediaCount": "\(allMedia.count)",
             ])
             applyDebugLaunchRouteIfNeeded()
+            // 若当前激活内置端侧模型且已下载，启动后后台静默预热以消除首次提问冷启动耗时
+            if config.effectiveLlmSettings.activeProviderId == LlmProviderPresets.llamacpp.id,
+               EmbeddedModelManager.isDownloaded(.qwen35_0_8b) {
+                Task.detached(priority: .utility) {
+                    await EmbeddedLlamaRuntime.shared.preloadIfReady()
+                }
+            }
         } catch {
             let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - bootStart) * 1000).rounded())
             FilmlyLog.error(.app, "AppState.bootstrap 失败", [
@@ -324,39 +333,90 @@ public final class AppState {
             ])
             statusBanner = "初始化失败：\(error.localizedDescription)"
             isReady = true
-            // 若当前激活内置端侧模型且已下载，启动后后台静默预热以消除首次提问冷启动耗时
-            if config.effectiveLlmSettings.activeProviderId == LlmProviderPresets.llamacpp.id,
-               EmbeddedModelManager.isDownloaded(.qwen35_0_8b) {
-                Task.detached(priority: .utility) {
-                    await EmbeddedLlamaRuntime.shared.preloadIfReady()
-                }
-            }
         }
     }
 
-    /// 刷新 UI 所有数据快照。
+    /// 按媒体主键做 O(1) 查询，避免在视图 `body` 内线性扫描 `allMedia`。
+    public func media(byId id: String) -> Media? {
+        mediaById[id]
+    }
+
+    func updateAllMedia(_ media: [Media], index: [String: Media]? = nil) {
+        mediaById = index ?? Dictionary(media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        allMedia = media
+    }
+
+    /// 刷新 UI 所有数据快照：并发读取各表并在主线程一次性提交，减少视图级联重绘。
     public func reloadAllData() async throws {
         guard let mediaRepo, let configRepo, let progressRepo, let intelligenceStore else { return }
+        let db = appDatabase
         try await FilmlyLog.measure(.data, "reloadAllData") {
-            config = try await configRepo.loadAppConfig()
-            themePreference = FilmlyThemePreference.fromStorage(config.themeMode)
-            allMedia = try await mediaRepo.fetchAllMedia()
-            await rebuildLibrarySnapshot()
-            continueWatching = try await progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
-            recentPlayed = try await progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
-            smartCollections = try await intelligenceStore.smartCollections.fetchAll()
-            let profiles = try await intelligenceStore.technicalProfiles.fetchAll()
-            technicalProfiles = Dictionary(uniqueKeysWithValues: profiles.map { ($0.mediaId, $0) })
-            conversations = try await intelligenceStore.conversations.fetchConversations()
+            async let loadedConfigTask = configRepo.loadAppConfig()
+            async let loadedMediaTask = mediaRepo.fetchAllMedia()
+            async let continueTask = progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
+            async let recentTask = progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
+            async let smartCollectionsTask = intelligenceStore.smartCollections.fetchAll()
+            async let profilesTask = intelligenceStore.technicalProfiles.fetchAll()
+            async let conversationsTask = intelligenceStore.conversations.fetchConversations()
+            async let runsTask = intelligenceStore.agentRuns.fetchRecent(limit: 20)
+            async let jobsTask = intelligenceStore.jobs.fetchRecent(limit: 20)
+            async let cacheBytesTask = FilmlyImageCache.shared.diskUsageBytes()
+            async let resumeShelfTask = progressRepo.fetchResumeShelf(mediaRepository: mediaRepo, limit: 12)
+            async let episodeCountsTask: [String: Int] = {
+                guard let db else { return [:] }
+                return (try? await LibraryEpisodeStats(appDatabase: db).distinctEpisodeCounts()) ?? [:]
+            }()
+
+            let loadedConfig = try await loadedConfigTask
+            let loadedMedia = try await loadedMediaTask
+            let loadedContinue = try await continueTask
+            let loadedRecent = try await recentTask
+            let loadedSmart = try await smartCollectionsTask
+            let loadedProfiles = try await profilesTask
+            let loadedConversations = try await conversationsTask
+            let loadedRuns = try await runsTask
+            let loadedJobs = try await jobsTask
+            let loadedCacheBytes = await cacheBytesTask
+            let loadedResume = (try? await resumeShelfTask) ?? []
+            let episodeCounts = await episodeCountsTask
+
+            let (builtSnapshot, builtIndex, builtProfiles) = await Task.detached(priority: .userInitiated) {
+                let snapshot = LibrarySnapshot.build(rawMedia: loadedMedia, distinctEpisodeCounts: episodeCounts)
+                let index = Dictionary(loadedMedia.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let profileMap = Dictionary(loadedProfiles.map { ($0.mediaId, $0) }, uniquingKeysWith: { _, latest in latest })
+                return (snapshot, index, profileMap)
+            }.value
+
+            let targetCid = activeConversationId ?? loadedConversations.first?.id
+            let loadedMessages: [AgentConversationMessage]? = if let targetCid {
+                try await intelligenceStore.conversations.fetchMessages(conversationId: targetCid)
+            } else {
+                nil
+            }
+
+            // 单次主线程提交所有快照字段，避免 10+ 次连续 @Observable 视图失效
+            config = loadedConfig
+            themePreference = FilmlyThemePreference.fromStorage(loadedConfig.themeMode)
+            updateAllMedia(loadedMedia, index: builtIndex)
+            libraryData.rebuildToken += 1
+            libraryData.snapshot = builtSnapshot
+            libraryData.continueWatching = loadedResume
+            libraryData.revision += 1
+            libraryData.loadError = nil
+            continueWatching = loadedContinue
+            recentPlayed = loadedRecent
+            smartCollections = loadedSmart
+            technicalProfiles = builtProfiles
+            conversations = loadedConversations
             if activeConversationId == nil {
-                activeConversationId = conversations.first?.id
+                activeConversationId = targetCid
             }
-            if let cid = activeConversationId {
-                activeMessages = try await intelligenceStore.conversations.fetchMessages(conversationId: cid)
+            if let loadedMessages {
+                activeMessages = loadedMessages
             }
-            pendingAgentRuns = try await intelligenceStore.agentRuns.fetchRecent(limit: 20)
-            aiJobs = try await intelligenceStore.jobs.fetchRecent(limit: 20)
-            imageCacheBytes = await FilmlyImageCache.shared.diskUsageBytes()
+            pendingAgentRuns = loadedRuns
+            aiJobs = loadedJobs
+            imageCacheBytes = loadedCacheBytes
         }
     }
 

@@ -52,6 +52,11 @@ final class AgentSessionController {
     @ObservationIgnored private var isStartingTurn = false
     @ObservationIgnored private var idCounter = 0
     @ObservationIgnored private var titledConversationIds: Set<String> = []
+    @ObservationIgnored private var pendingTextDelta = ""
+    @ObservationIgnored private var pendingReasoningDelta = ""
+    @ObservationIgnored private var deltaFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDeltaFlushAt: TimeInterval = 0
+    private static let streamFlushIntervalSeconds: TimeInterval = 0.05
 
     init(appState: AppState) {
         self.appState = appState
@@ -457,6 +462,7 @@ final class AgentSessionController {
         turnTask?.cancel()
         turnTask = nil
 
+        flushPendingStreamingDeltas()
         let targetConversation = conversationId
         let partialText = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
         let traces = liveToolTraces.map { live -> AgentToolTrace in
@@ -511,12 +517,14 @@ final class AgentSessionController {
             liveThinkingText = text ?? "思考中…"
 
         case .reasoningDelta(let delta):
-            liveReasoningText += delta
-            if liveText.isEmpty {
+            pendingReasoningDelta += delta
+            if liveText.isEmpty && pendingTextDelta.isEmpty {
                 liveThinkingText = "深度思考中…"
             }
+            scheduleStreamingDeltaFlush()
 
         case .toolCallStart(let callId, let toolName, let displayName, let argumentsJson):
+            flushPendingStreamingDeltas()
             liveToolTraces.append(
                 AgentLiveToolTrace(
                     trace: AgentToolTrace(id: callId, toolName: toolName, argumentsJson: argumentsJson),
@@ -527,6 +535,7 @@ final class AgentSessionController {
             liveThinkingText = "正在执行 \(displayName)…"
 
         case .toolCallResult(let callId, let toolName, let displayName, let success, let summary, let durationMs, let resultItems):
+            flushPendingStreamingDeltas()
             if let index = liveToolTraces.firstIndex(where: { $0.id == callId }) {
                 liveToolTraces[index].isRunning = false
                 liveToolTraces[index].trace.succeeded = success
@@ -557,6 +566,7 @@ final class AgentSessionController {
             }
 
         case .planProposal(let plan):
+            flushPendingStreamingDeltas()
             try? await env.runs.assignConversation(plan.id, conversationId: conversationId)
             let run = try? await env.runs.getById(plan.id)
             guard !token.isCancelled else { return }
@@ -564,10 +574,14 @@ final class AgentSessionController {
             if let run { planRuns[plan.id] = run }
 
         case .textDelta(let delta):
-            liveText += delta
-            liveThinkingText = nil
+            pendingTextDelta += delta
+            if liveThinkingText != nil {
+                liveThinkingText = nil
+            }
+            scheduleStreamingDeltaFlush()
 
         case .turnComplete(let finalText, let toolTraces, let resultItems, let plan):
+            flushPendingStreamingDeltas()
             let planId = plan?.id
             let capturedReasoning = liveReasoningText.trimmingCharacters(in: .whitespacesAndNewlines)
             let assistantMessageId = newId("message")
@@ -747,7 +761,7 @@ final class AgentSessionController {
     private func openPlayback(from item: AgentResultItem, env: Environment) async {
         guard let mediaId = item.mediaId, !mediaId.isEmpty else { return }
         let repo = MediaRepository(appDatabase: env.appDatabase)
-        var resolvedMedia = appState.allMedia.first(where: { $0.id == mediaId })
+        var resolvedMedia = appState.media(byId: mediaId)
         if resolvedMedia == nil {
             resolvedMedia = try? await repo.findById(mediaId)
         }
@@ -810,7 +824,41 @@ final class AgentSessionController {
 
     // MARK: 辅助
 
+    private func scheduleStreamingDeltaFlush() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastDeltaFlushAt >= Self.streamFlushIntervalSeconds {
+            flushPendingStreamingDeltas()
+            return
+        }
+        guard deltaFlushTask == nil else { return }
+        let remainingNs = UInt64(max(0.01, Self.streamFlushIntervalSeconds - (now - lastDeltaFlushAt)) * 1_000_000_000)
+        deltaFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: remainingNs)
+            guard let self, !Task.isCancelled else { return }
+            self.flushPendingStreamingDeltas()
+        }
+    }
+
+    private func flushPendingStreamingDeltas() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        lastDeltaFlushAt = ProcessInfo.processInfo.systemUptime
+        if !pendingReasoningDelta.isEmpty {
+            liveReasoningText += pendingReasoningDelta
+            pendingReasoningDelta = ""
+        }
+        if !pendingTextDelta.isEmpty {
+            liveText += pendingTextDelta
+            pendingTextDelta = ""
+        }
+    }
+
     private func resetLiveTurn() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        pendingTextDelta = ""
+        pendingReasoningDelta = ""
+        lastDeltaFlushAt = 0
         liveToolTraces = []
         liveText = ""
         liveReasoningText = ""
