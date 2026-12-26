@@ -109,7 +109,7 @@ public enum FilmlyBacktrace {
     /// 挂起窗口内仅读取寄存器并通过 `vm_read_overwrite` 拷贝帧指针链，不做任何堆分配或 `dladdr`，
     /// 恢复线程后再解析符号，避免与 `dyld` / `malloc` 锁死锁。
     public static func captureThread(_ machThread: thread_t, maxFrames: Int = 64) -> [FilmlyStackFrame] {
-        guard machThread != MACH_PORT_NULL, machThread != mach_thread_self() else {
+        guard machThread != thread_t(MACH_PORT_NULL), machThread != mach_thread_self() else {
             return []
         }
         let addresses = sampleThreadAddresses(machThread, maxFrames: max(1, min(maxFrames, 64)))

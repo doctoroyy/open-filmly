@@ -18,7 +18,7 @@ public final class FilmlyHangWatchdog: @unchecked Sendable {
     private var pingToken: UInt64 = 0
     private var reportedWarning = false
     private var reportedSevere = false
-    private var mainMachThread: thread_t = MACH_PORT_NULL
+    private var mainMachThread: thread_t = thread_t(MACH_PORT_NULL)
     private var workerThread: Thread?
 
     private init() {}
@@ -220,7 +220,7 @@ public final class FilmlyHangWatchdog: @unchecked Sendable {
         let recoveredDurationMs: Int?
         let currentPort = mach_thread_self()
         lock.lock()
-        if mainMachThread == MACH_PORT_NULL {
+        if mainMachThread == thread_t(MACH_PORT_NULL) {
             mainMachThread = currentPort
         }
         guard pingToken == token, let sentAt = pingSentAt else {
