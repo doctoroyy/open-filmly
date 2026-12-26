@@ -128,6 +128,7 @@ public final class AgentToolbox: Sendable {
             parametersSchema: schema([
                 "query": property("string", "片名、演员、简介或文件名关键词"),
                 "genre": property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                "excludeGenre": property("string", "用户明确要求排除的类型"),
                 "mediaType": property("string", "作品类型过滤：movie / tv", enumValues: ["movie", "tv"]),
                 "favoritesOnly": property("boolean", "仅返回已收藏内容"),
                 "sourceKind": property(
@@ -200,6 +201,7 @@ public final class AgentToolbox: Sendable {
             parametersSchema: schema([
                 "preference": property("string", "可选偏好关键词，如 科幻、轻松、悬疑、高分"),
                 "genre": property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                "excludeGenre": property("string", "用户明确要求排除的类型"),
                 "mediaType": property("string", "作品类型过滤：movie / tv", enumValues: ["movie", "tv"]),
                 "minYear": property("integer", "最早上映年份"),
                 "maxYear": property("integer", "最晚上映年份"),
@@ -437,10 +439,11 @@ public final class AgentToolbox: Sendable {
 
     /// 搜索与推荐先按真实元数据和进度筛选，再排序、截断。简介中提到某类型并不等于属于该类型。
     private func discoveryCandidates(
-        _ args: [String: AnyCodableValue], progress: [String: PlaybackProgress]
+        _ args: [String: AnyCodableValue], started: Set<String>
     ) async throws -> [Media] {
         let scope = args["mediaIds"].map { Set($0.stringListValue) }
         let genre = Self.trimmed(args["genre"])
+        let excluded = Self.trimmed(args["excludeGenre"])
         let type = Self.parseMediaTypeFilter(Self.trimmed(args["mediaType"]))
         let favoritesOnly = args["favoritesOnly"]?.boolValue == true
         let source = Self.trimmed(args["sourceKind"]).lowercased()
@@ -448,17 +451,23 @@ public final class AgentToolbox: Sendable {
         let maxYear = args["maxYear"]?.intValue
         let minRating = Self.double(args["minRating"])
         let unwatched = args["unwatchedOnly"]?.boolValue == true
-        let all = await deduplicated(try await rawMedia())
+        let raw = try await rawMedia()
+        let startedShows = Set(raw.compactMap { $0.type == .tv && started.contains($0.id) ? $0.tmdbId : nil })
+        let all = await deduplicated(raw)
         return all.filter { media in
             if let scope, !scope.contains(media.id) { return false }
             if let type, media.type != type { return false }
             if !genre.isEmpty, !media.genres.contains(where: { $0.localizedCaseInsensitiveContains(genre) }) { return false }
+            if !excluded.isEmpty, media.genres.contains(where: { $0.localizedCaseInsensitiveContains(excluded) }) { return false }
             if favoritesOnly && !media.isFavorite { return false }
             if !source.isEmpty, Self.detectSourceKind(media) != source { return false }
             if let minYear, (Int(media.year) ?? Int.min) < minYear { return false }
             if let maxYear, (Int(media.year) ?? Int.max) > maxYear { return false }
             if let minRating, !(Self.rating(media) >= minRating) { return false }
-            if unwatched, let point = progress[media.id], point.completed || point.positionMs > 0 { return false }
+            if unwatched {
+                if started.contains(media.id) { return false }
+                if media.type == .tv, let id = media.tmdbId, startedShows.contains(id) { return false }
+            }
             return true
         }
     }
@@ -473,13 +482,13 @@ public final class AgentToolbox: Sendable {
         }
         let limit = min(30, max(1, args["limit"]?.intValue ?? 12))
         let progressByMedia = try await progressRepository.getAllProgress()
-        let eligible = try await discoveryCandidates(args, progress: progressByMedia)
+        let started = try await progressRepository.startedMediaIDs(progressByMedia)
+        let eligible = try await discoveryCandidates(args, started: started)
         let candidates = MediaLibraryBrowser.browse(eligible, searchTerm: query, sort: sort, limit: limit)
         var matched: [[String: Any]] = []
         var resultItems: [AgentResultItem] = []
         for media in candidates {
-            let point = progressByMedia[media.id]
-            let hasWatched = point?.completed == true || (point?.positionMs ?? 0) > 0
+            let hasWatched = started.contains(media.id)
             matched.append([
                 "id": media.id,
                 "title": media.title,
@@ -789,7 +798,8 @@ public final class AgentToolbox: Sendable {
         )
         let favoriteGenres = Set(memory.topics.prefix(4).map(\.name))
         let progressByMedia = try await progressRepository.getAllProgress()
-        let all = try await discoveryCandidates(args, progress: progressByMedia)
+        let started = try await progressRepository.startedMediaIDs(progressByMedia)
+        let all = try await discoveryCandidates(args, started: started)
 
         struct Scored {
             let media: Media
@@ -802,7 +812,7 @@ public final class AgentToolbox: Sendable {
 
         for media in all {
             let progress = progressByMedia[media.id]
-            let watched = (progress?.positionMs ?? 0) > 0
+            let watched = started.contains(media.id)
             if let progress, progress.completed || progress.fractionWatched >= 0.9 { continue }
 
             var score = Self.rating(media)

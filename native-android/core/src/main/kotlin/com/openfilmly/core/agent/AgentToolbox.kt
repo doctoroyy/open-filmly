@@ -120,9 +120,10 @@ class AgentToolbox(
     // MARK: 1. 检索媒体库
 
     /** 搜索与推荐先按真实元数据和进度筛选，再排序、截断。简介中提到某类型并不等于属于该类型。 */
-    private suspend fun discoveryCandidates(args: JsonObject, progress: Map<String, PlaybackProgress>): List<Media> {
+    private suspend fun discoveryCandidates(args: JsonObject, started: Set<String>): List<Media> {
         val scope = args["mediaIds"]?.agentStringList?.toSet()
         val genre = trimmed(args["genre"])
+        val excluded = trimmed(args["excludeGenre"])
         val type = parseMediaTypeFilter(trimmed(args["mediaType"]))
         val favoritesOnly = args["favoritesOnly"].agentBool == true
         val source = trimmed(args["sourceKind"]).lowercase()
@@ -130,17 +131,20 @@ class AgentToolbox(
         val maxYear = args["maxYear"].agentInt
         val minRating = args["minRating"].agentDouble
         val unwatched = args["unwatchedOnly"].agentBool == true
-        return deduplicated(rawMedia()).filter { media ->
-            val point = progress[media.id]
+        val raw = rawMedia()
+        val startedShows = raw.filter { it.type == MediaType.TV && it.id in started }.mapNotNull { it.tmdbId }.toSet()
+        return deduplicated(raw).filter { media ->
             if (scope != null && media.id !in scope) return@filter false
             if (type != null && media.type != type) return@filter false
             if (genre.isNotEmpty() && media.genres.none { it.contains(genre, ignoreCase = true) }) return@filter false
+            if (excluded.isNotEmpty() && media.genres.any { it.contains(excluded, ignoreCase = true) }) return@filter false
             if (favoritesOnly && !media.isFavorite) return@filter false
             if (source.isNotEmpty() && detectSourceKind(media) != source) return@filter false
             if (minYear != null && (media.year.toIntOrNull() ?: Int.MIN_VALUE) < minYear) return@filter false
             if (maxYear != null && (media.year.toIntOrNull() ?: Int.MAX_VALUE) > maxYear) return@filter false
             if (minRating != null && !(rating(media) >= minRating)) return@filter false
-            if (unwatched && point != null && (point.completed || point.positionMs > 0)) return@filter false
+            if (unwatched && media.id in started) return@filter false
+            if (unwatched && media.type == MediaType.TV && media.tmdbId in startedShows) return@filter false
             true
         }
     }
@@ -154,13 +158,13 @@ class AgentToolbox(
         }
         val limit = (args["limit"].agentInt ?: 12).coerceIn(1, 30)
         val progressByMedia = progressRepository.getAll()
-        val eligible = discoveryCandidates(args, progressByMedia)
+        val started = progressRepository.startedMediaIds(progressByMedia)
+        val eligible = discoveryCandidates(args, started)
         val candidates = MediaLibraryBrowser.browse(eligible, searchTerm = query, sort = sort, limit = limit)
         val matched = ArrayList<Map<String, Any?>>()
         val resultItems = ArrayList<AgentResultItem>()
         for (media in candidates) {
-            val point = progressByMedia[media.id]
-            val hasWatched = point?.completed == true || (point?.positionMs ?: 0) > 0
+            val hasWatched = media.id in started
             matched += mapOf(
                 "id" to media.id,
                 "title" to media.title,
@@ -426,13 +430,14 @@ class AgentToolbox(
         val memory = WatchMemorySummarizer.summarize(mediaRepository, intelligenceStore)
         val favoriteGenres = memory.topics.take(4).map { it.name }.toSet()
         val progressByMedia = progressRepository.getAll()
-        val all = discoveryCandidates(args, progressByMedia)
+        val started = progressRepository.startedMediaIds(progressByMedia)
+        val all = discoveryCandidates(args, started)
         val lowerPreference = preference.lowercase()
 
         val scored = ArrayList<ScoredPick>()
         for (media in all) {
             val progress = progressByMedia[media.id]
-            val watched = (progress?.positionMs ?: 0) > 0
+            val watched = media.id in started
             if (progress != null && (progress.completed || progress.fractionWatched >= 0.9)) continue
 
             var score = rating(media)
@@ -1014,6 +1019,7 @@ class AgentToolbox(
                     linkedMapOf(
                         "query" to property("string", "片名、演员、简介或文件名关键词"),
                         "genre" to property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                        "excludeGenre" to property("string", "用户明确要求排除的类型"),
                         "mediaType" to property("string", "作品类型过滤：movie / tv", enumValues = listOf("movie", "tv")),
                         "favoritesOnly" to property("boolean", "仅返回已收藏内容"),
                         "sourceKind" to property(
@@ -1092,6 +1098,7 @@ class AgentToolbox(
                     linkedMapOf(
                         "preference" to property("string", "可选偏好关键词，如 科幻、轻松、悬疑、高分"),
                         "genre" to property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                        "excludeGenre" to property("string", "用户明确要求排除的类型"),
                         "mediaType" to property("string", "作品类型过滤：movie / tv", enumValues = listOf("movie", "tv")),
                         "minYear" to property("integer", "最早上映年份"),
                         "maxYear" to property("integer", "最晚上映年份"),

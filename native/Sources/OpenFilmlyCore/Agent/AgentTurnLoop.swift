@@ -884,9 +884,11 @@ public final class AgentLoop: Sendable {
         }
 
         // 动作：切换收藏 / 加入收藏 / 取消收藏
-        if has("取消收藏|移出收藏|收藏|unfavorite|favorite", lower), !has("查看收藏|收藏列表|我的收藏|有多少收藏", lower) {
-            let wantFavorite = !has("取消收藏|移出收藏|unfavorite", lower)
-            let quoted = AgentRegex.groups(quotedName, prompt)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionText = AgentRegex.replacing(quotedName, in: lower, with: "_")
+        let quoted = AgentRegex.groups(quotedName, prompt)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if has(#"^(?:请|帮我|\s)*(?:(?:把|将).+?|_)?(?:取消收藏|移出收藏|加入收藏|收藏|unfavorite|favorite)"#, actionText),
+           !has("不要|不用|别|是否|有没有|收藏列表|收藏了|吗|[?？]", actionText) {
+            let wantFavorite = !has("取消收藏|移出收藏|unfavorite", actionText)
             let stripped = strip(prompt, #"^(?:帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|unfavorite|favorite|一下)+|(?:取消收藏|移出收藏|加入收藏|收藏|一下|吧|[。！!])+$"#, caseInsensitive: true)
             let targetQuery = (quoted?.isEmpty == false ? quoted : nil) ?? stripped
             var args: [String: AnyCodableValue] = ["favorite": .bool(wantFavorite)]
@@ -894,18 +896,28 @@ public final class AgentLoop: Sendable {
             return LocalToolRoute(toolName: "toggle_favorite", arguments: args)
         }
 
+        // “想看一部科幻片”是选片请求。只有指向具体作品时才走播放。
+        if quoted == nil, has("^(我想看|想看|看什么)", actionText) {
+            let filters = AgentDiscovery.parse(prompt, recommendation: true)
+            if filters["preference"] == nil {
+                return LocalToolRoute(toolName: "recommend_media", arguments: filters)
+            }
+        }
+
         // 动作：直接播放 / 继续播放指定影片或剧集第 N 季第 M 集
-        if has(#"^(?:请|帮我|现在|立刻|马上)*(?:播放|从头播放|重新播放|播|放|打开|我想看|想看|看|接着看|继续看|继续播放|play)"#, lower)
-            || has(#"播放《?.+》?第?\s*\d+\s*[季集]"#, lower) {
+        if has(#"^(?:请|帮我|现在|立刻|马上)*(?:播放|从头播放|重新播放|播|放|打开|我想看|想看|看|接着看|继续看|继续播放|play)"#, actionText) {
             if has(#"卡顿|发灰|无声|没声音|编码|兼容|播放问题"#, lower) {
                 // 让后续播放诊断规则接管
             } else {
-                var working = prompt
-                let seasonGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*季"#), prompt)?[1]
-                let episodeGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*[集话期]"#), prompt)?[1]
+                var working = AgentRegex.replacing(quotedName, in: prompt)
+                let seasonGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*季"#), working)?[1]
+                let episodeGroup = AgentRegex.groups(AgentRegex.make(#"第\s*(\d+)\s*[集话期]"#), working)?[1]
                 working = strip(working, #"第\s*\d+\s*季|第\s*\d+\s*[集话期]"#, caseInsensitive: false)
-                let fromStart = has("从头播放|重新播放|from start", lower)
-                let quoted = AgentRegex.groups(quotedName, working)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                // 未能解析的季集编号不能忽略，否则会意外续播其他集。
+                if has(#"第[^，。 ]+[季集话期]|s\d+e\d+"#, working, caseInsensitive: true)
+                    || (seasonGroup != nil && seasonGroup.flatMap(Int.init) == nil)
+                    || (episodeGroup != nil && episodeGroup.flatMap(Int.init) == nil) { return nil }
+                let fromStart = has("从头播放|重新播放|from start", actionText)
                 let cleaned = quoted ?? strip(
                     working,
                     #"^(?:请|帮我|现在|立刻|马上)*(?:继续播放|从头播放|重新播放|接着看|继续看|播放|播|放|打开|我想看|想看|看|play)(?:一下)?|(?:一下|吧|[。！!])+$"#,

@@ -778,11 +778,16 @@ class AgentSessionController internal constructor(
     }
 
     /** 根据结果卡片直接拉起播放器（支持指定分集与续播断点）。 */
-    fun openPlayback(item: AgentResultItem) {
-        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() } ?: return
+    suspend fun openPlayback(item: AgentResultItem) {
+        val mediaId = item.mediaId?.takeIf { it.isNotBlank() } ?: return
+        val episodeId = item.metadata["episodeId"]?.takeIf { it.isNotBlank() }
+        if (episodeId != null && appState.playerEpisodes(mediaId, keeping = null).none { it.id == episodeId }) {
+            appState.showToast("该分集已不在媒体库中，请重新搜索")
+            return
+        }
         appState.openPlayer(
             mediaId = mediaId,
-            episodeId = item.metadata["episodeId"],
+            episodeId = episodeId,
             offsetMs = item.startMs?.toLong()
         )
     }

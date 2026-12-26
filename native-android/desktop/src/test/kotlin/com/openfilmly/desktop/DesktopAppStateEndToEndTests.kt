@@ -183,6 +183,51 @@ class DesktopAppStateEndToEndTests {
     }
 
     @Test
+    fun `agent reopens persisted cards and never applies an ordinal across an empty reply`() = runBlocking {
+        val fixture = createFixture()
+        val state = fixture.state
+        try {
+            state.initialize()
+            val movie = Media("moon", "月球", "2009", MediaType.MOVIE, "/moon.mkv",
+                genres = listOf("科幻"), rating = "8.0")
+            state.mediaRepository.upsertAll(listOf(
+                movie,
+                movie.copy(id = "space", title = "星际穿越", rating = "9.4", path = "/space.mkv"),
+                movie.copy(id = "show", title = "三体", rating = "9.6", type = MediaType.TV, path = "/show"),
+            ))
+            state.refreshLibrarySnapshot()
+            suspend fun send(text: String): List<String?> {
+                val count = state.ui.value.agentMessages.size
+                state.sendAgentMessage(text)
+                awaitCondition {
+                    val ui = state.ui.value
+                    ui.agentError != null || (!ui.agentBusy && ui.agentMessages.size == count + 2)
+                }
+                assertNull(state.ui.value.agentError)
+                return state.ui.value.agentMessages.last().items.map { it.mediaId }
+            }
+
+            assertEquals(listOf("space", "moon"), send("推荐几部高分未看的科幻片"))
+            val conversation = requireNotNull(state.ui.value.activeAgentConversationId)
+            state.newAgentConversation()
+            assertTrue(state.ui.value.agentMessages.isEmpty())
+            state.selectAgentConversation(conversation)
+            awaitCondition { state.ui.value.agentMessages.size == 2 }
+            assertEquals(listOf("moon"), send("收藏第二部"))
+            assertTrue(state.mediaRepository.findById("moon")!!.isFavorite)
+            assertTrue(state.ui.value.library.mediaById("moon")!!.isFavorite)
+
+            assertTrue(send("推荐未看的恐怖片").isEmpty())
+            assertTrue(send("取消收藏第一部").isEmpty())
+            assertTrue(state.mediaRepository.findById("moon")!!.isFavorite)
+            assertFalse(state.mediaRepository.findById("space")!!.isFavorite)
+            assertNull(state.ui.value.playback)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun `title cleanup strips release noise and extracts season episode metadata`() {
         assertEquals("沙丘2", TitleCleanup.cleanDisplayTitle("沙丘2 (2024) 2160p WEB-DL"))
         assertEquals("星际穿越 Interstellar", TitleCleanup.cleanDisplayTitle("星际穿越 Interstellar 1080p"))

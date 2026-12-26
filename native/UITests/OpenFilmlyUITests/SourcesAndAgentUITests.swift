@@ -372,11 +372,10 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         // 演示库中《沙丘2》和《人生切割术》已有进度，仅 Interstellar 符合全部条件。
         send("推荐几部高分未看的科幻片")
         waitForTurnIdle(expectedFragment: "挑选了 1 部影片")
-        let card = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "agent_result_", "Interstellar")
-        ).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 8), "应展示未看科幻片 Interstellar 的海报卡")
-        XCTAssertEqual(require("agent_followup_1").label, "收藏第一部")
+        let favorite = require("agent_followup_1")
+        XCTAssertEqual(favorite.label, "收藏第一部")
+        favorite.tap()
+        waitForTurnIdle(expectedFragment: "已将《Interstellar")
         XCTAssertFalse(el("agent_error_card").exists, "本地模式不应报错")
         shot("ios_dark_agent_natural_language")
         // 输入框在发送后清空。

@@ -1109,11 +1109,12 @@ class AgentTurnLoop(
             }
 
             // 动作：切换收藏 / 加入收藏 / 取消收藏
-            if (has("取消收藏|移出收藏|收藏|unfavorite|favorite", lower) &&
-                !has("查看收藏|收藏列表|我的收藏|有多少收藏", lower)
+            val actionText = quotedName.replace(lower, "_")
+            val quoted = quotedName.find(prompt)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (has("""^(?:请|帮我|\s)*(?:(?:把|将).+?|_)?(?:取消收藏|移出收藏|加入收藏|收藏|unfavorite|favorite)""", actionText) &&
+                !has("不要|不用|别|是否|有没有|收藏列表|收藏了|吗|[?？]", actionText)
             ) {
-                val wantFavorite = !has("取消收藏|移出收藏|unfavorite", lower)
-                val quoted = quotedName.find(prompt)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val wantFavorite = !has("取消收藏|移出收藏|unfavorite", actionText)
                 val stripped = strip(prompt, """^(?:帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|unfavorite|favorite|一下)+|(?:取消收藏|移出收藏|加入收藏|收藏|一下|吧|[。！!])+$""")
                 val targetQuery = quoted.ifEmpty { stripped }
                 val args = LinkedHashMap<String, Any?>()
@@ -1122,24 +1123,30 @@ class AgentTurnLoop(
                 return LocalToolRoute("toggle_favorite", AgentJson.wrap(args) as JsonObject)
             }
 
+            // “想看一部科幻片”是选片请求。只有指向具体作品时才走播放。
+            if (quoted.isEmpty() && has("^(我想看|想看|看什么)", actionText)) {
+                val filters = AgentDiscovery.parse(prompt, recommendation = true)
+                if ("preference" !in filters) return LocalToolRoute("recommend_media", filters)
+            }
+
             // 动作：直接播放 / 继续播放指定影片或剧集
-            if (has("""^(?:请|帮我|现在|立刻|马上)*(?:播放|从头播放|重新播放|播|放|打开|我想看|想看|看|接着看|继续看|继续播放|play)""", lower) ||
-                has("""播放《?.+》?第?\s*\d+\s*[季集]""", lower)
-            ) {
+            if (has("""^(?:请|帮我|现在|立刻|马上)*(?:播放|从头播放|重新播放|播|放|打开|我想看|想看|看|接着看|继续看|继续播放|play)""", actionText)) {
                 if (!has("""卡顿|发灰|无声|没声音|编码|兼容|播放问题""", lower)) {
-                    val seasonMatch = Regex("""第\s*(\d+)\s*季""").find(prompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    val episodeMatch = Regex("""第\s*(\d+)\s*[集话期]""").find(prompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    val working = strip(prompt, """第\s*\d+\s*季|第\s*\d+\s*[集话期]""", caseInsensitive = false)
-                    val fromStart = has("从头播放|重新播放|from start", lower)
-                    val quoted = quotedName.find(working)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val command = quotedName.replace(prompt, "")
+                    val seasonMatch = Regex("""第\s*(\d+)\s*季""").find(command)?.groupValues?.getOrNull(1)
+                    val episodeMatch = Regex("""第\s*(\d+)\s*[集话期]""").find(command)?.groupValues?.getOrNull(1)
+                    val working = strip(command, """第\s*\d+\s*季|第\s*\d+\s*[集话期]""", caseInsensitive = false)
+                    // 未能解析的季集编号不能忽略，否则会意外续播其他集。
+                    if (has("""第[^，。 ]+[季集话期]|s\d+e\d+""", working, caseInsensitive = true)) return null
+                    val fromStart = has("从头播放|重新播放|from start", actionText)
                     val cleaned = if (quoted.isNotEmpty()) quoted else strip(
                         working,
                         """^(?:请|帮我|现在|立刻|马上)*(?:继续播放|从头播放|重新播放|接着看|继续看|播放|播|放|打开|我想看|想看|看|play)(?:一下)?|(?:一下|吧|[。！!])+$""",
                     )
                     val args = LinkedHashMap<String, Any?>()
                     if (cleaned.isNotEmpty()) args["query"] = cleaned
-                    if (seasonMatch != null) args["seasonNumber"] = seasonMatch
-                    if (episodeMatch != null) args["episodeNumber"] = episodeMatch
+                    if (seasonMatch != null) args["seasonNumber"] = seasonMatch.toIntOrNull() ?: return null
+                    if (episodeMatch != null) args["episodeNumber"] = episodeMatch.toIntOrNull() ?: return null
                     if (fromStart) args["fromStart"] = true
                     return LocalToolRoute("play_media", AgentJson.wrap(args) as JsonObject)
                 }

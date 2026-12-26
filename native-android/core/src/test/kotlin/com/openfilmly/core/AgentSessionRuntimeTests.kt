@@ -17,6 +17,7 @@ import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
 import com.openfilmly.core.agent.agentBool
 import com.openfilmly.core.agent.agentInt
+import com.openfilmly.core.agent.agentObjectList
 import com.openfilmly.core.agent.agentResultItem
 import com.openfilmly.core.agent.agentString
 import com.openfilmly.core.agent.evidenceLevel
@@ -38,6 +39,7 @@ import com.openfilmly.core.models.AgentConversationRole
 import com.openfilmly.core.models.AgentResultItem
 import com.openfilmly.core.models.AgentToolTrace
 import com.openfilmly.core.models.AppConfig
+import com.openfilmly.core.models.Episode
 import com.openfilmly.core.models.Media
 import com.openfilmly.core.models.MediaType
 import com.openfilmly.core.models.PlaybackProgress
@@ -193,7 +195,8 @@ class AgentSessionRuntimeTests {
     private suspend fun AgentTurnLoop.discover(
         prompt: String, previousResults: List<AgentResultItem> = emptyList(),
     ): List<AgentResultItem> {
-        val done = runTurn(prompt, previousResults = previousResults).toList().last() as AgentEvent.TurnComplete
+        val last = runTurn(prompt, previousResults = previousResults).toList().last()
+        val done = last as? AgentEvent.TurnComplete ?: throw AssertionError("未完成：$prompt，末事件：$last")
         assertTrue(prompt, done.finalText.isNotBlank())
         assertNull(done.plan)
         return done.resultItems
@@ -241,6 +244,26 @@ class AgentSessionRuntimeTests {
             val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
             assertEquals(listOf("m-space"), loop.discover("推荐一部高分未看的科幻片").map { it.mediaId })
             assertTrue(loop.discover("推荐几部高分未看的恐怖片").isEmpty())
+            assertEquals(listOf("m-space"), loop.discover("我想看一部9分以上的科幻电影").map { it.mediaId })
+            val excluded = loop.discover("推荐高分未看的电影，不要科幻片。")
+            assertEquals(listOf("m-opp"), excluded.map { it.mediaId })
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun episodeProgressExcludesParentFromUnwatchedDiscovery() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(fixture.toolbox)
+            val query = "找没看过的科幻剧集"
+            assertEquals(listOf("s-three"), loop.discover(query).map { it.mediaId })
+            EpisodeRepository(fixture.appDb).upsert(Episode("e-three", "s-three", 1, 1, path = "/three.mkv"))
+            fixture.progressRepo.upsert(PlaybackProgress("e-three", 45_000, 3_000_000))
+            assertTrue(loop.discover(query).isEmpty())
+            assertTrue(loop.discover("推荐未看的科幻剧集").isEmpty())
         } finally {
             fixture.close()
         }
@@ -259,6 +282,24 @@ class AgentSessionRuntimeTests {
             for (prompt in listOf("帮我找沙丘", "/find 沙丘")) {
                 assertEquals(prompt, listOf("m-dune"), loop.discover(prompt).map { it.mediaId })
             }
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun slashDiscoveryRetainsFiltersAndLiteralTitles() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            fixture.mediaRepo.upsert(Media(id = "m-search", title = "搜索", type = MediaType.MOVIE, path = "/search.mkv"))
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            assertEquals(listOf("m-search"), loop.discover("/find 搜索").map { it.mediaId })
+            assertEquals(
+                setOf("m-space", "m-moon", "m-mars", "m-unknown"),
+                loop.discover("/find 没看过的科幻电影").map { it.mediaId }.toSet(),
+            )
+            assertEquals(listOf("m-space", "m-moon"), loop.discover("/recommend 高分未看的科幻片").map { it.mediaId })
         } finally {
             fixture.close()
         }
@@ -467,6 +508,45 @@ class AgentSessionRuntimeTests {
     }
 
     @Test
+    fun remoteRecommendationPreservesUserFiltersMissingFromModelToolCall() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val first = """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"pick","type":"function","function":{"name":"recommend_media","arguments":"{\"preference\":\"科幻\"}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val second = """
+                data: {"choices":[{"delta":{"content":"请查看推荐。"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val transport = ScriptedSseTransport(listOf(first, second))
+            val client = OpenAiCompatibleLlmClient(
+                providerId = "openai", apiKey = "sk-test-key-000000000000", baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini", http = transport,
+            )
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, model = AgentLlmClientGateway(client))
+            val cards = loop.discover("推荐几部高分未看的科幻片")
+            val expected = listOf("m-space", "m-moon")
+            assertEquals(expected, cards.map { it.mediaId })
+            assertEquals(2, transport.requestBodies.size)
+            val messages = AgentJson.decodeObject(transport.requestBodies.last())["messages"].agentObjectList
+            val tool = messages.single { it["role"].agentString == "tool" }
+            assertEquals("pick", tool["tool_call_id"].agentString)
+            val payload = AgentJson.decodeObject(tool["content"].agentString)
+            assertEquals(expected, payload["recommendations"].agentObjectList.map { it["id"].agentString })
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun remoteReactLoopStreamsToolCallsAndFinalAnswer() = runTest {
         val fixture = makeFixture()
         try {
@@ -655,5 +735,80 @@ class AgentSessionRuntimeTests {
         assertEquals("list_sources", AgentTurnLoop.routeLocalIntent("查看已接入片源")?.toolName)
         assertEquals("toggle_favorite", AgentTurnLoop.routeLocalIntent("收藏《沙丘2》")?.toolName)
         assertEquals("play_media", AgentTurnLoop.routeLocalIntent("播放沙丘2")?.toolName)
+        assertEquals("你的名字", AgentTurnLoop.routeLocalIntent("把你的名字加入收藏")?.arguments?.get("query").agentString)
+        assertEquals("play_media", AgentTurnLoop.routeLocalIntent("播放《收藏》")?.toolName)
+        for (prompt in listOf("不要收藏《沙丘2》", "收藏《沙丘2》了吗？")) {
+            assertFalse(AgentTurnLoop.routeLocalIntent(prompt)?.toolName == "toggle_favorite")
+        }
+    }
+
+    @Test
+    fun ambiguousActionWaitsForUserAndChangesOnlySelectedMovie() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.mediaRepo.upsert(Media("other", "沙丘2", "1984", MediaType.MOVIE, "/other.mkv"))
+            val loop = AgentTurnLoop(fixture.toolbox)
+            val first = loop.runTurn("收藏《沙丘2》").toList().last() as AgentEvent.TurnComplete
+            assertEquals(setOf("other", "m-dune"), first.resultItems.map { it.mediaId }.toSet())
+            assertFalse(first.toolTraces.single().succeeded)
+            assertTrue(first.finalText.contains("收藏第二部"))
+            val body = """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"play_media","arguments":"{\"query\":\"沙丘\"}"}},{"index":1,"id":"b","type":"function","function":{"name":"toggle_favorite","arguments":"{\"mediaId\":\"m-dune\",\"favorite\":true}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val transport = ScriptedSseTransport(listOf(body))
+            val client = OpenAiCompatibleLlmClient(
+                providerId = "openai", apiKey = "test", baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini", http = transport,
+            )
+            val online = AgentTurnLoop(fixture.toolbox, model = AgentLlmClientGateway(client, apiKeyForSanitize = "test"))
+            val stopped = online.runTurn("播放沙丘").toList().last() as AgentEvent.TurnComplete
+            assertEquals(1, transport.requestBodies.size)
+            assertEquals(listOf("play_media"), stopped.toolTraces.map { it.toolName })
+            assertEquals(2, stopped.resultItems.size)
+            assertTrue(stopped.resultItems.none { it.metadata["autoPlay"] == "true" })
+            for (item in first.resultItems) assertEquals(false, fixture.mediaRepo.findById(item.mediaId!!)?.isFavorite)
+            val chosen = loop.runTurn("收藏第二部", previousResults = first.resultItems).toList().last() as AgentEvent.TurnComplete
+            assertTrue(chosen.toolTraces.single().succeeded)
+            first.resultItems.forEachIndexed { index, item ->
+                assertEquals(index == 1, fixture.mediaRepo.findById(item.mediaId!!)?.isFavorite)
+            }
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun explicitEpisodeAndSceneMustNeverFallBackToAnotherTarget() = runTest {
+        val fixture = makeFixture()
+        try {
+            val repo = EpisodeRepository(fixture.appDb)
+            fixture.mediaRepo.upsert(Media("series", "你的剧", "2023", MediaType.TV, "/series"))
+            repo.upsertAll(listOf(
+                Episode("s1", "series", 1, 2, path = "/s1.mkv"),
+                Episode("s2", "series", 2, 2, path = "/s2.mkv"),
+            ))
+            fixture.progressRepo.upsert(PlaybackProgress("s2", 87000, 600000))
+            val loop = AgentTurnLoop(AgentToolbox(fixture.appDb, fixture.progressRepo, fixture.intel, fixture.planService, repo))
+            for (prompt in listOf("播放《你的剧》第2季第8集", "播放《你的剧》第2集", "播放《沙丘2》第2集")) {
+                val result = loop.runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+                assertFalse(prompt, result.toolTraces.single().succeeded)
+                assertTrue(prompt, result.resultItems.isEmpty())
+            }
+            val ok = loop.runTurn("从头播放《你的剧》第2季第2集").toList().last() as AgentEvent.TurnComplete
+            val card = ok.resultItems.single()
+            assertEquals("s2", card.metadata["episodeId"])
+            assertEquals(0, card.startMs)
+            val scene = card.copy(metadata = card.metadata + ("startMs" to "51234"))
+            val replay = loop.runTurn("播放第一部", previousResults = listOf(scene)).toList().last() as AgentEvent.TurnComplete
+            assertEquals("s2", replay.resultItems.single().metadata["episodeId"])
+            assertEquals(51234, replay.resultItems.single().startMs)
+        } finally {
+            fixture.close()
+        }
     }
 }
