@@ -279,12 +279,14 @@ public extension AppState {
     func reloadLibraryMedia() async {
         guard let mediaRepo, let progressRepo else { return }
         guard let media = try? await mediaRepo.fetchAllMedia() else { return }
-        allMedia = media
+        async let cwTask = try? progressRepo.fetchContinueWatching(mediaRepository: mediaRepo)
+        async let recentTask = try? progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo)
+        updateAllMedia(media)
         await rebuildLibrarySnapshot()
-        if let items = try? await progressRepo.fetchContinueWatching(mediaRepository: mediaRepo) {
+        if let items = await cwTask {
             continueWatching = items
         }
-        if let items = try? await progressRepo.fetchRecentPlayed(mediaRepository: mediaRepo) {
+        if let items = await recentTask {
             recentPlayed = items
         }
     }

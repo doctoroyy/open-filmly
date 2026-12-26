@@ -14,3 +14,19 @@ CREATE TABLE IF NOT EXISTS tmdb_cache (
 
 CREATE INDEX IF NOT EXISTS idx_tmdb_cache_endpoint ON tmdb_cache(endpoint);
 CREATE INDEX IF NOT EXISTS idx_tmdb_cache_expires_at ON tmdb_cache(expires_at);
+
+-- 匿名活跃用户统计表（用于统计总用户数与日新增用户）
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  platform TEXT,
+  os_version TEXT,
+  app_version TEXT,
+  app_build TEXT,
+  locale TEXT,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  launch_count INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_first_seen_at ON users(first_seen_at);
+CREATE INDEX IF NOT EXISTS idx_users_last_seen_at ON users(last_seen_at);

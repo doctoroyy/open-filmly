@@ -230,10 +230,96 @@ async function fetchUpstreamAndBuildResponse({
   return response;
 }
 
+const HEARTBEAT_PATH = "/api/users/heartbeat";
+const HEARTBEAT_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-allow-headers": "Content-Type, User-Agent",
+  "cache-control": "no-store",
+};
+
+function heartbeatJson(body, status, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...HEARTBEAT_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+function optionalHeartbeatText(value, maxLen) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, maxLen);
+}
+
+async function handleUsersHeartbeat(request, env) {
+  const method = request.method.toUpperCase();
+  if (method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: HEARTBEAT_HEADERS });
+  }
+  if (method !== "POST") {
+    return heartbeatJson({ error: "method_not_allowed" }, 405, { allow: "POST, OPTIONS" });
+  }
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return heartbeatJson({ error: "invalid_json" }, 400);
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return heartbeatJson({ error: "invalid_user_id" }, 400);
+  }
+  const rawUserId = payload.userId;
+  if (typeof rawUserId !== "string") {
+    return heartbeatJson({ error: "invalid_user_id" }, 400);
+  }
+  const userId = rawUserId.trim();
+  if (!userId || rawUserId.length > 128 || userId.length > 128) {
+    return heartbeatJson({ error: "invalid_user_id" }, 400);
+  }
+  if (!env.TMDB_CACHE_DB) {
+    return heartbeatJson({ error: "database_unavailable" }, 503);
+  }
+  try {
+    await env.TMDB_CACHE_DB.prepare(
+      `INSERT INTO users (id, platform, os_version, app_version, app_build, locale, first_seen_at, last_seen_at, launch_count)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1)
+       ON CONFLICT(id) DO UPDATE SET
+         platform = COALESCE(excluded.platform, users.platform),
+         os_version = COALESCE(excluded.os_version, users.os_version),
+         app_version = COALESCE(excluded.app_version, users.app_version),
+         app_build = COALESCE(excluded.app_build, users.app_build),
+         locale = COALESCE(excluded.locale, users.locale),
+         last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+         launch_count = users.launch_count + 1`
+    ).bind(
+      userId,
+      optionalHeartbeatText(payload.platform, 64),
+      optionalHeartbeatText(payload.osVersion, 64),
+      optionalHeartbeatText(payload.appVersion, 64),
+      optionalHeartbeatText(payload.appBuild, 64),
+      optionalHeartbeatText(payload.locale, 32)
+    ).run();
+  } catch (err) {
+    logEvent({ level: "error", event: "users_heartbeat_error", message: String(err) });
+    return heartbeatJson({ error: "database_error" }, 500);
+  }
+  return heartbeatJson({ ok: true }, 200);
+}
+
 export async function handleRequest(request, env, ctx, deps = {}) {
   const startedAt = Date.now();
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
+
+  if (url.pathname === HEARTBEAT_PATH) {
+    return handleUsersHeartbeat(request, env);
+  }
 
   if (method === "OPTIONS") {
     return new Response(null, { status: 204, headers: JSON_HEADERS });

@@ -174,6 +174,7 @@ public struct FilmlyPosterImage: View {
                 ])
             }
         } catch {
+            if Self.isCancellation(error) { return }
             didFailLoad = true
             FilmlyLog.warning(.network, "网络海报加载失败", [
                 "host": url.host ?? "unknown",
@@ -187,6 +188,13 @@ public struct FilmlyPosterImage: View {
         await Task.detached(priority: .userInitiated) {
             FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(contentsOfFile: path)))
         }.value.image
+    }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
     private static func decodeImageData(_ data: Data) async -> PlatformImage? {
@@ -245,6 +253,7 @@ public struct FilmlyBackdropImage: View {
                     FilmlyImageSendableBox(image: decodePlatformImage(PlatformImage(data: data)))
                 }.value.image
             } catch {
+                if FilmlyPosterImage.isCancellation(error) { return }
                 FilmlyLog.warning(.network, "剧照背景加载失败", [
                     "host": url.host ?? "unknown",
                     "file": url.lastPathComponent,
