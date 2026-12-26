@@ -437,7 +437,9 @@ class DesktopAppStateEndToEndTests {
             )
             first.state.saveResourceSource(openListSource)
             awaitCondition {
-                first.state.ui.value.config.resourceSources.any { it.id == openListSource.id }
+                // saveConfig updates UI before the asynchronous write completes.
+                first.state.ui.value.config.resourceSources.any { it.id == openListSource.id } &&
+                    first.state.configRepository.loadConfig().resourceSources.any { it.id == openListSource.id }
             }
 
             val exportZip = File(sharedDir, "diagnostics-export.zip")
