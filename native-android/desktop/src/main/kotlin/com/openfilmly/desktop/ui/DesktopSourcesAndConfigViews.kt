@@ -83,7 +83,8 @@ import com.openfilmly.core.agent.AgentPlanRunStatus
 import com.openfilmly.core.agent.isPlayable
 import com.openfilmly.core.agent.posterPath
 import com.openfilmly.core.agent.startMs
-import com.openfilmly.core.models.AgentConversationMessage
+import com.openfilmly.core.agent.agentFollowUps
+import com.openfilmly.core.agent.agentStarterSuggestions
 import com.openfilmly.core.models.AgentConversationMessageStatus
 import com.openfilmly.core.models.AgentConversationRole
 import com.openfilmly.core.models.AgentResultItem
@@ -759,13 +760,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
     }
 
     val starterSuggestions = remember(ui.continueWatching) {
-        val firstCW = ui.continueWatching.firstOrNull()?.media?.title
-        listOf(
-            "体检我的影视库健康度",
-            if (!firstCW.isNullOrBlank()) "继续播放《$firstCW》" else "推荐几部高分未看的科幻片",
-            "查看已接入片源",
-            "/rename 检查命名规范"
-        )
+        agentStarterSuggestions(ui.continueWatching.firstOrNull()?.media?.title)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -936,8 +931,8 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                             modifier = Modifier.widthIn(max = 640.dp)
                         ) {
                             starterSuggestions.forEach { suggestion ->
-                                DesktopAgentChip(label = suggestion, enabled = !ui.agentBusy) {
-                                    submit(suggestion)
+                                DesktopAgentChip(label = suggestion.label, enabled = !ui.agentBusy) {
+                                    submit(suggestion.prompt)
                                 }
                             }
                         }
@@ -982,7 +977,9 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                                     isError = msg.role == AgentConversationRole.SYSTEM || msg.status == AgentConversationMessageStatus.ERROR,
                                     isCancelled = msg.status == AgentConversationMessageStatus.CANCELLED,
                                     followUps = if (isLast && msg.status != AgentConversationMessageStatus.ERROR && !ui.agentBusy) {
-                                        desktopFollowUpSuggestions(msg, run != null)
+                                        msg.agentFollowUps(hasPlan = run != null, hasModel = hasProvider) { id ->
+                                            ui.library.mediaById(id)?.isFavorite
+                                        }
                                     } else {
                                         emptyList()
                                     },
@@ -1597,25 +1594,6 @@ private fun DesktopAssistantTurnBlock(
             }
         }
     }
-}
-
-private fun desktopFollowUpSuggestions(
-    message: AgentConversationMessage,
-    hasPlan: Boolean
-): List<String> {
-    if (hasPlan) {
-        return listOf("先只清理最高优先级几项", "说明这批修改的影响")
-    }
-    if (message.items.isNotEmpty()) {
-        val first = message.items.firstOrNull()
-        val firstTitle = first?.title.orEmpty()
-        return if (first != null && (first.isPlayable || first.mediaId != null) && firstTitle.isNotBlank()) {
-            listOf("直接播放《$firstTitle》", "从里面挑最值得看的一部", "按相同风格再找几部")
-        } else {
-            listOf("从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集")
-        }
-    }
-    return listOf("查看已接入片源", "查看我的观看记忆与口味")
 }
 
 private fun formatDesktopTimestamp(ms: Int): String {

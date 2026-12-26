@@ -175,6 +175,95 @@ class AgentSessionRuntimeTests {
         assertEquals("stats", AgentTurnLoop.parseAuditScope("统计一下有多少"))
     }
 
+    // 已有高分剧情片、无评分录像和正在看的科幻片。新增片目用于区分筛选条件和软偏好。
+    private suspend fun Fixture.seedDiscoveryLibrary() {
+        progressRepo.upsert(PlaybackProgress(mediaId = "m-dune", positionMs = 420_000, durationMs = 9_000_000))
+        fun sciFi(id: String, title: String, rating: String?, type: MediaType = MediaType.MOVIE) =
+            Media(id = id, title = title, year = "2023", type = type, path = "/NAS/$id.mkv",
+                rating = rating, genres = listOf("科幻"))
+        mediaRepo.upsertAll(listOf(
+            sciFi("m-space", "星际穿越", "9.4"),
+            sciFi("m-moon", "月球", "8.0"),
+            sciFi("m-mars", "火星", "7.9"),
+            sciFi("m-unknown", "深空", null),
+            sciFi("s-three", "三体", "9.6", MediaType.TV),
+        ))
+    }
+
+    private suspend fun AgentTurnLoop.discover(
+        prompt: String, previousResults: List<AgentResultItem> = emptyList(),
+    ): List<AgentResultItem> {
+        val done = runTurn(prompt, previousResults = previousResults).toList().last() as AgentEvent.TurnComplete
+        assertTrue(prompt, done.finalText.isNotBlank())
+        assertNull(done.plan)
+        return done.resultItems
+    }
+
+    @Test
+    fun starterRecommendationFiltersLibraryAndFavoritesActualSecondCard() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            val cards = loop.discover("推荐几部高分未看的科幻片")
+            assertEquals(listOf("m-space", "m-moon"), cards.map { it.mediaId })
+
+            val saved = loop.runTurn("收藏第二部", previousResults = cards).toList().last() as AgentEvent.TurnComplete
+            assertEquals(listOf("toggle_favorite"), saved.toolTraces.map { it.toolName })
+            assertEquals(listOf("m-moon"), saved.resultItems.map { it.mediaId })
+            assertEquals(true, fixture.mediaRepo.findById("m-moon")?.isFavorite)
+            assertEquals(false, fixture.mediaRepo.findById("m-space")?.isFavorite)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun refinementFiltersOnlyThePreviousCardsAndNeverFallsBackToAllMedia() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            val cards = loop.discover("推荐几部高分未看的科幻片")
+            val prompt = "只保留9分以上的"
+            assertEquals(listOf("m-space"), loop.discover(prompt, cards).map { it.mediaId })
+            assertTrue(loop.discover(prompt).isEmpty())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun recommendationsRespectCountAndDoNotFillWithUnrelatedMovies() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            assertEquals(listOf("m-space"), loop.discover("推荐一部高分未看的科幻片").map { it.mediaId })
+            assertTrue(loop.discover("推荐几部高分未看的恐怖片").isEmpty())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun naturalSearchCombinesFiltersWithoutImposingRatingOnOrdinarySearch() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(toolbox = fixture.toolbox, isEntitled = false)
+            assertEquals(
+                setOf("m-space", "m-moon", "m-mars", "m-unknown"),
+                loop.discover("找没看过的科幻电影").map { it.mediaId }.toSet(),
+            )
+            for (prompt in listOf("帮我找沙丘", "/find 沙丘")) {
+                assertEquals(prompt, listOf("m-dune"), loop.discover(prompt).map { it.mediaId })
+            }
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test
     fun auditSlashCommandEmitsUnifiedEventStream() = runTest {
         val fixture = makeFixture()

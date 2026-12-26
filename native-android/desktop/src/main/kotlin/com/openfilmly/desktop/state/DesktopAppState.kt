@@ -17,6 +17,9 @@ import com.openfilmly.core.agent.AgentSlashCommands
 import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
 import com.openfilmly.core.agent.dedupeKey
+import com.openfilmly.core.agent.isPlayable
+import com.openfilmly.core.agent.previousAgentResults
+import com.openfilmly.core.agent.startMs
 import com.openfilmly.core.database.AgentConversationStore
 import com.openfilmly.core.database.AgentPlanRunRepository
 import com.openfilmly.core.database.AppDatabase
@@ -964,9 +967,7 @@ class DesktopAppState(
                 val fullMsgs = agentConversationStore.listMessages(convId)
                 val priorMsgs = fullMsgs.filter { it.id != userMsg.id }
                 val boundedHistory = buildAgentModelContext(priorMsgs)
-                val previousResults = priorMsgs.lastOrNull {
-                    it.role == AgentConversationRole.ASSISTANT && it.items.isNotEmpty()
-                }?.items.orEmpty()
+                val previousResults = priorMsgs.previousAgentResults()
                 val convs = agentConversationStore.list()
 
                 _ui.value = _ui.value.copy(
@@ -1265,12 +1266,8 @@ class DesktopAppState(
     }
 
     fun openAgentResultItem(item: AgentResultItem) {
-        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() }
-        if (mediaId != null) {
-            pushRoute(DesktopRoute.Detail(mediaId))
-        } else {
-            openAgentPlayback(item)
-        }
+        val mediaId = item.mediaId?.takeIf { it.isNotBlank() } ?: return
+        if (item.isPlayable) openAgentPlayback(item) else pushRoute(DesktopRoute.Detail(mediaId))
     }
 
     fun openAgentPlayback(item: AgentResultItem) {
@@ -1288,8 +1285,11 @@ class DesktopAppState(
             } else {
                 null
             }
-            val startMs = item.metadata["startMs"]?.toLongOrNull()
-            playMedia(media, ep, startMs)
+            if (episodeId != null && ep == null) {
+                showToast("该分集已不在媒体库中，请重新搜索")
+                return@launch
+            }
+            playMedia(media, ep, item.startMs?.toLong())
         }
     }
 

@@ -87,6 +87,88 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(AgentLoop.parseAuditScope("统计一下有多少"), "stats")
     }
 
+    // 已有高分剧情片、无评分录像和正在看的科幻片。新增片目用于区分筛选条件和软偏好。
+    private func makeDiscoveryFixture() async throws -> Fixture {
+        let fixture = try await makeFixture()
+        try await fixture.progressRepo.upsertProgress(
+            PlaybackProgress(mediaId: "m-dune", positionMs: 420_000, durationMs: 9_000_000)
+        )
+        func sciFi(_ id: String, _ title: String, _ rating: String?, _ type: MediaType = .movie) -> Media {
+            Media(id: id, title: title, year: "2023", type: type, path: "/NAS/\(id).mkv",
+                  rating: rating, genres: ["科幻"])
+        }
+        try await fixture.mediaRepo.upsertAllMedia([
+            sciFi("m-space", "星际穿越", "9.4"),
+            sciFi("m-moon", "月球", "8.0"),
+            sciFi("m-mars", "火星", "7.9"),
+            sciFi("m-unknown", "深空", nil),
+            sciFi("s-three", "三体", "9.6", .tv),
+        ])
+        return fixture
+    }
+
+    private func discover(
+        _ loop: AgentLoop, _ prompt: String, previousResults: [AgentResultItem] = []
+    ) async -> [AgentResultItem] {
+        let events = await collect(loop.runTurn(prompt: prompt, previousResults: previousResults))
+        guard case .turnComplete(let text, _, let items, let plan)? = events.last else {
+            XCTFail("未完成：\(prompt)")
+            return []
+        }
+        XCTAssertFalse(text.isEmpty, prompt)
+        XCTAssertNil(plan)
+        return items
+    }
+
+    func testStarterRecommendationFiltersLibraryAndFavoritesActualSecondCard() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let cards = await discover(loop, "推荐几部高分未看的科幻片")
+        XCTAssertEqual(cards.map(\.mediaId), ["m-space", "m-moon"])
+
+        let events = await collect(loop.runTurn(prompt: "收藏第二部", previousResults: cards))
+        guard case .turnComplete(_, let traces, let saved, _)? = events.last else {
+            return XCTFail("未完成收藏")
+        }
+        XCTAssertEqual(traces.map(\.toolName), ["toggle_favorite"])
+        XCTAssertEqual(saved.map(\.mediaId), ["m-moon"])
+        let moon = try await fixture.mediaRepo.findById("m-moon")
+        let space = try await fixture.mediaRepo.findById("m-space")
+        XCTAssertEqual(moon?.isFavorite, true)
+        XCTAssertEqual(space?.isFavorite, false)
+    }
+
+    func testRefinementFiltersOnlyThePreviousCardsAndNeverFallsBackToAllMedia() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let cards = await discover(loop, "推荐几部高分未看的科幻片")
+        let prompt = "只保留9分以上的"
+        let refined = await discover(loop, prompt, previousResults: cards)
+        XCTAssertEqual(refined.map(\.mediaId), ["m-space"])
+        let noContext = await discover(loop, prompt)
+        XCTAssertTrue(noContext.isEmpty)
+    }
+
+    func testRecommendationsRespectCountAndDoNotFillWithUnrelatedMovies() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let one = await discover(loop, "推荐一部高分未看的科幻片")
+        XCTAssertEqual(one.map(\.mediaId), ["m-space"])
+        let none = await discover(loop, "推荐几部高分未看的恐怖片")
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    func testNaturalSearchCombinesFiltersWithoutImposingRatingOnOrdinarySearch() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let movies = await discover(loop, "找没看过的科幻电影")
+        XCTAssertEqual(Set(movies.compactMap(\.mediaId)), ["m-space", "m-moon", "m-mars", "m-unknown"])
+        for prompt in ["帮我找沙丘", "/find 沙丘"] {
+            let cards = await discover(loop, prompt)
+            XCTAssertEqual(cards.map(\.mediaId), ["m-dune"], prompt)
+        }
+    }
+
     func testAuditSlashCommandEmitsUnifiedEventStream() async throws {
         let fixture = try await makeFixture()
         let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)

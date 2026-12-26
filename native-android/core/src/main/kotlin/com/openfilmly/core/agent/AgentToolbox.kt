@@ -119,67 +119,48 @@ class AgentToolbox(
 
     // MARK: 1. 检索媒体库
 
-    private suspend fun searchLibrary(args: JsonObject): AgentToolOutcome {
-        val query = trimmed(args["query"]).ifEmpty { trimmed(args["searchTerm"]) }
+    /** 搜索与推荐先按真实元数据和进度筛选，再排序、截断。简介中提到某类型并不等于属于该类型。 */
+    private suspend fun discoveryCandidates(args: JsonObject, progress: Map<String, PlaybackProgress>): List<Media> {
+        val scope = args["mediaIds"]?.agentStringList?.toSet()
         val genre = trimmed(args["genre"])
-        val mediaTypeFilter = parseMediaTypeFilter(trimmed(args["mediaType"]))
+        val type = parseMediaTypeFilter(trimmed(args["mediaType"]))
         val favoritesOnly = args["favoritesOnly"].agentBool == true
-        val sourceKind = trimmed(args["sourceKind"]).lowercase()
+        val source = trimmed(args["sourceKind"]).lowercase()
         val minYear = args["minYear"].agentInt
         val maxYear = args["maxYear"].agentInt
         val minRating = args["minRating"].agentDouble
-        val unwatchedOnly = args["unwatchedOnly"].agentBool == true
-        val sortBy = trimmed(args["sortBy"]).ifEmpty { "relevance" }
+        val unwatched = args["unwatchedOnly"].agentBool == true
+        return deduplicated(rawMedia()).filter { media ->
+            val point = progress[media.id]
+            if (scope != null && media.id !in scope) return@filter false
+            if (type != null && media.type != type) return@filter false
+            if (genre.isNotEmpty() && media.genres.none { it.contains(genre, ignoreCase = true) }) return@filter false
+            if (favoritesOnly && !media.isFavorite) return@filter false
+            if (source.isNotEmpty() && detectSourceKind(media) != source) return@filter false
+            if (minYear != null && (media.year.toIntOrNull() ?: Int.MIN_VALUE) < minYear) return@filter false
+            if (maxYear != null && (media.year.toIntOrNull() ?: Int.MAX_VALUE) > maxYear) return@filter false
+            if (minRating != null && !(rating(media) >= minRating)) return@filter false
+            if (unwatched && point != null && (point.completed || point.positionMs > 0)) return@filter false
+            true
+        }
+    }
+
+    private suspend fun searchLibrary(args: JsonObject): AgentToolOutcome {
+        val query = trimmed(args["query"]).ifEmpty { trimmed(args["searchTerm"]) }
+        val sort = when (trimmed(args["sortBy"])) {
+            "recent" -> MediaSort.RECENTLY_ADDED
+            "rating" -> MediaSort.RATING
+            else -> MediaSort.TITLE
+        }
         val limit = (args["limit"].agentInt ?: 12).coerceIn(1, 30)
-
-        val raw = rawMedia()
-        var candidates: List<Media>
-        if (sortBy == "recent" && query.isEmpty() && genre.isEmpty() && mediaTypeFilter == null &&
-            !favoritesOnly && sourceKind.isEmpty() && minYear == null && maxYear == null && minRating == null
-        ) {
-            candidates = MediaLibraryBrowser.recentlyAdded(deduplicated(raw), limit = limit * 2)
-        } else {
-            fun matchesExtraFilters(media: Media): Boolean {
-                if (mediaTypeFilter != null && media.type != mediaTypeFilter) return false
-                if (favoritesOnly && !media.isFavorite) return false
-                if (sourceKind.isNotEmpty() && detectSourceKind(media) != sourceKind) return false
-                if (minYear != null) {
-                    val year = media.year.toIntOrNull()
-                    if (year == null || year < minYear) return false
-                }
-                if (maxYear != null) {
-                    val year = media.year.toIntOrNull()
-                    if (year == null || year > maxYear) return false
-                }
-                if (minRating != null) {
-                    val value = media.rating?.toDoubleOrNull()
-                    if (value == null || value < minRating) return false
-                }
-                return true
-            }
-            val dedup = deduplicated(raw)
-            candidates = MediaLibraryBrowser.browse(
-                dedup,
-                searchTerm = query,
-                genreTerms = if (genre.isEmpty()) emptyList() else listOf(genre),
-            ).filter(::matchesExtraFilters)
-            if (candidates.isEmpty() && query.isNotEmpty() && genre.isEmpty()) {
-                // 关键词未直接命中标题时，回退到类型匹配
-                candidates = MediaLibraryBrowser.browse(dedup, genreTerms = listOf(query)).filter(::matchesExtraFilters)
-            }
-        }
-
-        if (sortBy == "rating") {
-            candidates = candidates.sortedByDescending { rating(it) }
-        }
-
         val progressByMedia = progressRepository.getAll()
+        val eligible = discoveryCandidates(args, progressByMedia)
+        val candidates = MediaLibraryBrowser.browse(eligible, searchTerm = query, sort = sort, limit = limit)
         val matched = ArrayList<Map<String, Any?>>()
         val resultItems = ArrayList<AgentResultItem>()
         for (media in candidates) {
-            if (matched.size >= limit) break
-            val hasWatched = (progressByMedia[media.id]?.positionMs ?: 0) > 0
-            if (unwatchedOnly && hasWatched) continue
+            val point = progressByMedia[media.id]
+            val hasWatched = point?.completed == true || (point?.positionMs ?: 0) > 0
             matched += mapOf(
                 "id" to media.id,
                 "title" to media.title,
@@ -436,24 +417,27 @@ class AgentToolbox(
 
     private data class ScoredPick(val media: Media, val score: Double, val watched: Boolean, val reason: String)
 
-    private suspend fun recommendMedia(args: JsonObject): AgentToolOutcome {
+    private suspend fun recommendMedia(input: JsonObject): AgentToolOutcome {
+        val parsed = AgentDiscovery.parse(trimmed(input["preference"]), recommendation = true)
+        val args = JsonObject(parsed + (input - "preference"))
         val preference = trimmed(args["preference"])
         val limit = (args["limit"].agentInt ?: 6).coerceIn(1, 12)
 
         val memory = WatchMemorySummarizer.summarize(mediaRepository, intelligenceStore)
         val favoriteGenres = memory.topics.take(4).map { it.name }.toSet()
-        val all = deduplicated(rawMedia())
         val progressByMedia = progressRepository.getAll()
+        val all = discoveryCandidates(args, progressByMedia)
         val lowerPreference = preference.lowercase()
 
         val scored = ArrayList<ScoredPick>()
         for (media in all) {
             val progress = progressByMedia[media.id]
             val watched = (progress?.positionMs ?: 0) > 0
-            if (progress != null && progress.fractionWatched >= 0.9) continue
+            if (progress != null && (progress.completed || progress.fractionWatched >= 0.9)) continue
 
             var score = rating(media)
             val reasons = ArrayList<String>()
+            args["genre"].agentString?.let { reasons += it }
             if (preference.isNotEmpty()) {
                 val matches = media.title.lowercase().contains(lowerPreference) ||
                     media.genres.any { it.lowercase().contains(lowerPreference) } ||
@@ -488,7 +472,7 @@ class AgentToolbox(
 
         return AgentToolOutcome(
             success = true,
-            summary = if (picks.isEmpty()) "当前媒体库暂无可推荐的未看影片" else "为你挑选了 ${picks.size} 部推荐影片",
+            summary = if (picks.isEmpty()) "媒体库中没有符合这些条件的推荐，试试放宽类型或评分要求" else "为你挑选了 ${picks.size} 部推荐影片",
             output = AgentJson.obj(
                 "count" to picks.size,
                 "preference" to preference,
@@ -653,7 +637,9 @@ class AgentToolbox(
         val episodeNumber = args["episodeNumber"].agentInt
         val fromStart = args["fromStart"].agentBool == true
 
-        val media = resolveTargetMedia(mediaId = mediaId, query = query, fallbackToRecent = true)
+        val targets = resolveTargets(mediaId, query, fallbackToRecent = true)
+        if (targets.size > 1) return requestSelection(targets, "播放", args)
+        val media = targets.firstOrNull()
             ?: return AgentToolOutcome(
                 success = false,
                 summary = if (query.isEmpty()) "当前没有找到可续播或可播放的影片" else "未在媒体库中找到《$query》",
@@ -664,35 +650,36 @@ class AgentToolbox(
         var chosenEpisode: Episode? = null
         var resumeMs: Int? = null
 
-        val epRepo = episodeRepository
-        if (media.type == MediaType.TV && epRepo != null) {
-            val episodes = runCatching { epRepo.listByShowId(media.id) }.getOrDefault(emptyList())
-            if (episodes.isNotEmpty()) {
-                val explicit = if (seasonNumber != null || episodeNumber != null) {
-                    episodes.firstOrNull { ep ->
-                        (seasonNumber == null || ep.seasonNumber == seasonNumber) &&
-                            (episodeNumber == null || ep.episodeNumber == episodeNumber)
-                    }
-                } else null
-                if (explicit != null) {
-                    chosenEpisode = explicit
-                    if (!fromStart) {
-                        val prog = allProgress[explicit.id]
-                        if (prog != null && prog.hasResumePoint) resumeMs = prog.positionMs
-                    }
-                } else {
-                    val pick = PlayerEpisodeSelection.episodeToOpen(episodes, allProgress)
-                    if (pick != null) {
-                        chosenEpisode = pick.episode
-                        if (!fromStart) resumeMs = pick.resumeMs
-                    }
-                }
+        val episodeId = trimmed(args["episodeId"])
+        val episodes = if (media.type == MediaType.TV) episodeRepository?.listByShowId(media.id).orEmpty() else emptyList()
+        if (episodeId.isNotEmpty() || seasonNumber != null || episodeNumber != null) {
+            val matches = episodes.filter { ep ->
+                (episodeId.isEmpty() || ep.id == episodeId) &&
+                    (seasonNumber == null || ep.seasonNumber == seasonNumber) &&
+                    (episodeNumber == null || ep.episodeNumber == episodeNumber)
             }
+            val episode = matches.firstOrNull() ?: return AgentToolOutcome(
+                success = false, summary = "《${media.title}》没有找到指定的季或集，请核对后再试。",
+                output = AgentJson.obj("error" to "episode_not_found"),
+            )
+            if (seasonNumber == null && matches.any { it.seasonNumber != episode.seasonNumber }) {
+                return AgentToolOutcome(
+                    success = false, summary = "《${media.title}》有多季包含这一集，请同时指定季和集。",
+                    output = AgentJson.obj("error" to "ambiguous_episode"),
+                )
+            }
+            chosenEpisode = episode
+            if (!fromStart) resumeMs = allProgress[episode.id]?.takeIf { it.hasResumePoint }?.positionMs
+        } else if (episodes.isNotEmpty()) {
+            val pick = PlayerEpisodeSelection.episodeToOpen(episodes, allProgress)
+            chosenEpisode = pick?.episode
+            if (!fromStart) resumeMs = pick?.resumeMs
         }
         if (chosenEpisode == null && !fromStart) {
             val prog = allProgress[media.id]
             if (prog != null && prog.hasResumePoint) resumeMs = prog.positionMs
         }
+        if (!fromStart) resumeMs = args["startMs"].agentInt?.takeIf { it >= 0 } ?: resumeMs
 
         val subtitleParts = ArrayList<String>()
         chosenEpisode?.let {
@@ -748,7 +735,11 @@ class AgentToolbox(
     private suspend fun toggleFavorite(args: JsonObject): AgentToolOutcome {
         val mediaId = trimmed(args["mediaId"])
         val query = trimmed(args["query"])
-        val media = resolveTargetMedia(mediaId = mediaId, query = query, fallbackToRecent = false)
+        val targets = resolveTargets(mediaId, query, fallbackToRecent = false)
+        if (targets.size > 1) {
+            return requestSelection(targets, if (args["favorite"].agentBool == false) "取消收藏" else "收藏", args)
+        }
+        val media = targets.firstOrNull()
             ?: return AgentToolOutcome(
                 success = false,
                 summary = if (query.isEmpty()) "请告诉我要收藏或取消收藏哪部影片" else "未在媒体库中找到《$query》",
@@ -890,29 +881,42 @@ class AgentToolbox(
         return lines.joinToString("\n")
     }
 
-    private suspend fun resolveTargetMedia(
-        mediaId: String,
-        query: String,
-        fallbackToRecent: Boolean,
-    ): Media? {
-        if (mediaId.isNotEmpty()) {
-            return mediaRepository.findById(mediaId)
-        }
+    // 播放和收藏只按标题匹配，简介、路径等检索命中不足以确定操作对象。
+    private suspend fun resolveTargets(mediaId: String, query: String, fallbackToRecent: Boolean): List<Media> {
+        if (mediaId.isNotEmpty()) return listOfNotNull(mediaRepository.findById(mediaId))
         val dedup = deduplicated(rawMedia())
         if (query.isNotEmpty()) {
-            val matches = MediaLibraryBrowser.browse(dedup, searchTerm = query, sort = MediaSort.RECENTLY_ADDED, limit = 5)
-            matches.firstOrNull { it.title.equals(query, ignoreCase = true) }?.let { return it }
-            matches.firstOrNull()?.let { return it }
-        } else if (fallbackToRecent) {
-            val progressById = progressRepository.getAll()
-            dedup.mapNotNull { m ->
-                val p = progressById[m.id] ?: return@mapNotNull null
-                if (!p.hasResumePoint) return@mapNotNull null
-                m to p
-            }.maxByOrNull { it.second.updatedAtEpochMs }?.first?.let { return it }
-            return MediaLibraryBrowser.recentlyAdded(dedup, limit = 1).firstOrNull()
+            return dedup.filter { it.title.equals(query, ignoreCase = true) }
+                .ifEmpty { dedup.filter { it.title.contains(query, ignoreCase = true) } }
         }
-        return null
+        if (!fallbackToRecent) return emptyList()
+        val progressById = progressRepository.getAll()
+        val latest = dedup.mapNotNull { m ->
+            val p = progressById[m.id] ?: return@mapNotNull null
+            if (!p.hasResumePoint) return@mapNotNull null
+            m to p
+        }.maxByOrNull { it.second.updatedAtEpochMs }?.first
+        return if (latest != null) listOf(latest) else MediaLibraryBrowser.recentlyAdded(dedup, limit = 1)
+    }
+
+    private fun requestSelection(matches: List<Media>, action: String, args: JsonObject): AgentToolOutcome {
+        val cards = matches.take(10).map { media ->
+            val item = resultItem(media, hasWatched = false)
+            if (action != "播放") return@map item
+            val metadata = item.metadata.toMutableMap()
+            for (key in listOf("seasonNumber", "episodeNumber")) {
+                args[key].agentInt?.let { metadata[key] = it.toString() }
+            }
+            if (args["fromStart"].agentBool == true) metadata["fromStart"] = "true"
+            item.copy(metadata = metadata)
+        }
+        val limit = if (cards.size < matches.size) "，先列出前 ${cards.size} 部" else ""
+        return AgentToolOutcome(
+            success = false,
+            summary = "找到 ${matches.size} 部相符的作品$limit。请按下方顺序选择，例如「${action}第二部」，或给出更完整的片名。",
+            output = AgentJson.obj("error" to "ambiguous_media", "count" to matches.size),
+            resultItems = cards,
+        )
     }
 
     // MARK: 7b. 长期观影偏好记忆
@@ -1087,6 +1091,12 @@ class AgentToolbox(
                 parametersSchema = schema(
                     linkedMapOf(
                         "preference" to property("string", "可选偏好关键词，如 科幻、轻松、悬疑、高分"),
+                        "genre" to property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                        "mediaType" to property("string", "作品类型过滤：movie / tv", enumValues = listOf("movie", "tv")),
+                        "minYear" to property("integer", "最早上映年份"),
+                        "maxYear" to property("integer", "最晚上映年份"),
+                        "minRating" to property("number", "最低评分（1-10）"),
+                        "unwatchedOnly" to property("boolean", "仅返回未观看内容"),
                         "limit" to property("integer", "推荐数量，默认 6"),
                     )
                 ),

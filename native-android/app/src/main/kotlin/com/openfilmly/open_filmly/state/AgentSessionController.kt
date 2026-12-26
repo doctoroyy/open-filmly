@@ -22,6 +22,8 @@ import com.openfilmly.core.agent.AgentSlashCommands
 import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
 import com.openfilmly.core.agent.dedupeKey
+import com.openfilmly.core.agent.previousAgentResults
+import com.openfilmly.core.agent.startMs
 import com.openfilmly.core.database.AgentConversationStore
 import com.openfilmly.core.database.AgentPlanRunRepository
 import com.openfilmly.core.llm.LlmClient
@@ -373,7 +375,7 @@ class AgentSessionController internal constructor(
             val history = store.listMessages(activeConversationId)
             val priorMessages = history.filter { it.id != userMessage.id }
             boundedHistory = boundedContext(priorMessages)
-            previousResults = latestAssistantResultItems(priorMessages)
+            previousResults = priorMessages.previousAgentResults()
             val list = store.list()
 
             conversationId = activeConversationId
@@ -781,7 +783,7 @@ class AgentSessionController internal constructor(
         appState.openPlayer(
             mediaId = mediaId,
             episodeId = item.metadata["episodeId"],
-            offsetMs = item.metadata["startMs"]?.toLongOrNull()
+            offsetMs = item.startMs?.toLong()
         )
     }
 
@@ -816,12 +818,6 @@ class AgentSessionController internal constructor(
                 )
             }
         }
-
-        /** 获取最近一条带结果卡片的助手回复中的卡片列表，用于序号追问。 */
-        private fun latestAssistantResultItems(messages: List<AgentConversationMessage>): List<AgentResultItem> =
-            messages.lastOrNull {
-                it.role == AgentConversationRole.ASSISTANT && it.items.isNotEmpty()
-            }?.items.orEmpty()
 
         private fun mergeResultItems(
             existing: List<AgentResultItem>,

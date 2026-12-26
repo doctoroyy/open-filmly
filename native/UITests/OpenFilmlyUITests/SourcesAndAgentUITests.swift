@@ -345,22 +345,11 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         sendButton.tap()
     }
 
-    /// 等本轮回答结束：停止键与思考指示都消失，且不依赖 LazyVStack 可见气泡总数。
-    private func waitForTurnIdle(expectedFragment: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-        waitUntil("等待 Agent 回答完成", timeout: 40, file: file, line: line) {
-            let idle = !self.el("agent_stop_button").exists && !self.el("agent_thinking_indicator").exists
-            if let expectedFragment {
-                return idle && self.text(containing: expectedFragment).exists
-            }
-            return idle && self.elements(withIdentifierPrefix: "agent_message_").count >= 2
-        }
-    }
-
-    /// 兼容旧名：用于其它用例等待会话达到至少 expectedMessages 或包含指定回复。
-    private func waitForTurnToFinish(expectedMessages count: Int, file: StaticString = #filePath, line: UInt = #line) {
-        waitUntil("应出现第 \(count) 条消息", timeout: 40, file: file, line: line) {
-            let idle = !self.el("agent_stop_button").exists && !self.el("agent_thinking_indicator").exists
-            return idle && self.elements(withIdentifierPrefix: "agent_message_").count >= count
+    /// 等待当前任务的实际结果，避免输入气泡或前一轮回复让断言提前通过。
+    private func waitForTurnIdle(expectedFragment: String, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntil("等待 Agent 回复「\(expectedFragment)」", timeout: 40, file: file, line: line) {
+            !self.el("agent_stop_button").exists && !self.el("agent_live_turn").exists
+                && self.text(containing: expectedFragment).exists
         }
     }
 
@@ -373,17 +362,21 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         // /audit
         send("/audit")
         require("agent_conversation_thread", timeout: 15)
-        waitForTurnIdle(expectedFragment: "缺少海报")
+        waitForTurnIdle(expectedFragment: "媒体库只读体检完成")
         shot("ios_dark_agent_audit")
 
         // /memory（LazyVStack 会回收滚出顶部的旧消息，改用回复文本断言而非总数 >= 4）
         send("/memory")
         waitForTurnIdle(expectedFragment: "观看记忆摘要")
 
-        // 自然语言（本地模式）。
-        send("推荐几部高分科幻片")
-        waitForTurnIdle(expectedFragment: "推荐几部高分科幻片")
-        waitForTurnIdle()
+        // 演示库中《沙丘2》和《人生切割术》已有进度，仅 Interstellar 符合全部条件。
+        send("推荐几部高分未看的科幻片")
+        waitForTurnIdle(expectedFragment: "挑选了 1 部影片")
+        let card = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "agent_result_", "Interstellar")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 8), "应展示未看科幻片 Interstellar 的海报卡")
+        XCTAssertEqual(require("agent_followup_1").label, "收藏第一部")
         XCTAssertFalse(el("agent_error_card").exists, "本地模式不应报错")
         shot("ios_dark_agent_natural_language")
         // 输入框在发送后清空。
@@ -434,22 +427,32 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         require("agent_conversation_empty")
         el("agent_slash_chip_audit").tap()
         require("agent_conversation_thread", timeout: 15)
-        waitForTurnToFinish(expectedMessages: 2)
-        requireText("缺少海报")
+        waitForTurnIdle(expectedFragment: "媒体库只读体检完成")
+    }
+
+    func testAgentRenameStarterPreviewsLibraryWithoutApproval() throws {
+        openAgent()
+        let chip = require("agent_suggestion_3")
+        XCTAssertEqual(chip.label, "预览文件名整理方案")
+        chip.tap()
+        waitForTurnIdle(expectedFragment: "待审批")
+        require("agent_plan_panel")
+        requireText("Interstellar")
+        XCTAssertFalse(el("agent_plan_receipt").exists)
     }
 
     func testAgentConversationsNewSwitchRenameDelete() throws {
         openAgent()
         send("/audit")
-        waitForTurnToFinish(expectedMessages: 2)
+        waitForTurnIdle(expectedFragment: "媒体库只读体检完成")
         let firstTitle = el("agent_thread_title").label
 
         // 新建第二个会话。
         el("agent_new_conversation").tap()
         require("agent_conversation_empty")
         send("/memory")
-        waitForTurnToFinish(expectedMessages: 2)
-        XCTAssertFalse(text(containing: "缺少海报").exists, "新会话不应带上一个会话的内容")
+        waitForTurnIdle(expectedFragment: "观看记忆摘要")
+        XCTAssertFalse(text(containing: "媒体库只读体检完成").exists, "新会话不应带上一个会话的内容")
 
         // 历史面板里有两个会话。
         el("agent_open_history").tap()
@@ -465,7 +468,7 @@ final class SourcesAndAgentUITests: FilmlyUITestCase {
         let olderRow = el(rowIds[1])
         olderRow.buttons.firstMatch.tap()
         requireGone("agent_conversation_history", "选择会话后历史面板应关闭")
-        requireText("缺少海报")
+        requireText("媒体库只读体检完成")
         if !firstTitle.isEmpty {
             waitUntil("标题应切回第一个会话") { self.el("agent_thread_title").label == firstTitle }
         }

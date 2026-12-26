@@ -91,6 +91,19 @@ public final class AgentLoop: Sendable {
             await runSelection(selection, cards: previousResults, cancelToken: cancelToken, emit: emit)
             return
         }
+        if var filters = AgentDiscovery.refinement(trimmed) {
+            let ids = previousResults.compactMap(\.mediaId).filter { !$0.isEmpty }
+            guard !ids.isEmpty else {
+                let text = "上一条回复没有可筛选的影片，请先搜索或推荐一组影片。"
+                emit(.textDelta(text))
+                emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
+                return
+            }
+            filters["mediaIds"] = .array(ids.map(AnyCodableValue.string))
+            let route = LocalToolRoute(toolName: "search_library", arguments: filters, customReplyPrefix: "在上一组影片中筛选：")
+            await executeRoute(route, cancelToken: cancelToken, emit: emit)
+            return
+        }
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         if hasApiKey, let client = llmClient {
             await runRemoteReactLoop(client: client, prompt: trimmed, history: history, cancelToken: cancelToken, emit: emit)
@@ -132,14 +145,15 @@ public final class AgentLoop: Sendable {
                 finalText = "请在 `/find` 后输入关键词，例如：`/find 科幻` 或 `/find 诺兰`。"
                 break
             }
+            let filters = AgentDiscovery.parse(query, stripIntent: false)
             let searchOut = await executeToolStep(
-                "search_library", ["query": .string(query)],
+                "search_library", filters,
                 traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
             )
             if isCancelled(cancelToken) { return }
 
             // 若媒体库未直接命中，自动追加对白场景检索
-            if searchOut.resultItems.isEmpty {
+            if searchOut.success, searchOut.resultItems.isEmpty, filters.count == 1, filters["query"] != nil {
                 let dialogueOut = await executeToolStep(
                     "search_dialogue", ["query": .string(query)],
                     traces: &traces, resultItems: &resultItems, cancelToken: cancelToken, emit: emit
@@ -218,6 +232,11 @@ public final class AgentLoop: Sendable {
         let outcome: AgentToolOutcome
         let trace: AgentToolTrace
         let warningNotice: String?
+
+        // 需要用户选择时立即终止本批和本轮，避免模型自行挑选同名影片或改播别集。
+        var requiresSelection: Bool {
+            ["ambiguous_media", "ambiguous_episode", "episode_not_found"].contains(outcome.output["error"]?.stringValue ?? "")
+        }
     }
 
     private func runRemoteReactLoop(
@@ -237,6 +256,10 @@ public final class AgentLoop: Sendable {
         }
         messages.append(LlmMessage(role: .user, text: prompt))
 
+        // 仅对可完整解析的直接推荐保留用户条件，不干预模型处理开放式偏好或多目标请求。
+        let requested = Self.routeLocalIntent(prompt)?.toolName == "recommend_media"
+            ? AgentDiscovery.parse(prompt, recommendation: true) : [:]
+        let constraints = requested["preference"] == nil ? requested : [:]
         let tools = toolbox.llmToolDeclarations
         let loopDetector = AgentToolLoopDetector()
         var traces: [AgentToolTrace] = []
@@ -267,6 +290,7 @@ public final class AgentLoop: Sendable {
                     messages.append(LlmMessage(role: .assistant, text: output.text, toolCalls: output.toolCalls))
                     let executed = await executeToolBatch(
                         output.toolCalls,
+                        constraints: constraints,
                         traceOffset: traces.count,
                         loopDetector: loopDetector,
                         cancelToken: cancelToken,
@@ -276,6 +300,12 @@ public final class AgentLoop: Sendable {
 
                     for item in executed {
                         traces.append(item.trace)
+                        if item.requiresSelection {
+                            let reply = item.outcome.summary
+                            emit(.textDelta(reply))
+                            emit(.turnComplete(finalText: reply, toolTraces: traces, resultItems: item.outcome.resultItems, plan: latestPlan))
+                            return
+                        }
                         resultItems.append(contentsOf: item.outcome.resultItems)
                         if let plan = item.outcome.plan {
                             latestPlan = plan
@@ -480,6 +510,7 @@ public final class AgentLoop: Sendable {
     /// 当批量调用均为并发安全只读工具时通过 `TaskGroup` 并发执行，并严格按原始顺序回填结果；否则顺序执行。
     private func executeToolBatch(
         _ calls: [LlmToolCall],
+        constraints: [String: AnyCodableValue],
         traceOffset: Int,
         loopDetector: AgentToolLoopDetector,
         cancelToken: AgentCancellationToken?,
@@ -492,6 +523,7 @@ public final class AgentLoop: Sendable {
                 if isCancelled(cancelToken) { return results }
                 let item = await runCheckedToolCall(
                     call,
+                    constraints: constraints,
                     index: offset,
                     traceSequence: traceOffset + offset,
                     loopDetector: loopDetector,
@@ -499,6 +531,7 @@ public final class AgentLoop: Sendable {
                     emit: emit
                 )
                 results.append(item)
+                if item.requiresSelection { break }
             }
             return results
         }
@@ -508,6 +541,7 @@ public final class AgentLoop: Sendable {
                 group.addTask {
                     await self.runCheckedToolCall(
                         call,
+                        constraints: constraints,
                         index: offset,
                         traceSequence: traceOffset + offset,
                         loopDetector: loopDetector,
@@ -526,6 +560,7 @@ public final class AgentLoop: Sendable {
 
     private func runCheckedToolCall(
         _ call: LlmToolCall,
+        constraints: [String: AnyCodableValue],
         index: Int,
         traceSequence: Int,
         loopDetector: AgentToolLoopDetector,
@@ -537,7 +572,9 @@ public final class AgentLoop: Sendable {
             rawArgumentsJson: call.argumentsJson,
             definitions: AgentToolbox.definitions
         )
-        let args = repaired.arguments
+        let args = call.name == "recommend_media" || call.name == "search_library"
+            ? repaired.arguments.merging(constraints) { _, requested in requested }
+            : repaired.arguments
         let callId = "call-\(Int64(Date().timeIntervalSince1970 * 1_000_000))-\(traceSequence)"
         let displayName = AgentToolbox.displayName(for: call.name)
         let encodedArgs = AgentJson.encode(args)
@@ -778,7 +815,7 @@ public final class AgentLoop: Sendable {
         ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static let quotedName = AgentRegex.make(#"[「"“](.+?)[」"”]"#)
+    private static let quotedName = AgentRegex.make(#"[《「"“](.+?)[》」"”]"#)
 
     static func routeLocalIntent(_ prompt: String) -> LocalToolRoute? {
         let lower = prompt.lowercased()
@@ -850,7 +887,7 @@ public final class AgentLoop: Sendable {
         if has("取消收藏|移出收藏|收藏|unfavorite|favorite", lower), !has("查看收藏|收藏列表|我的收藏|有多少收藏", lower) {
             let wantFavorite = !has("取消收藏|移出收藏|unfavorite", lower)
             let quoted = AgentRegex.groups(quotedName, prompt)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let stripped = strip(prompt, #"帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|一下|吧|的|unfavorite|favorite"#, caseInsensitive: true)
+            let stripped = strip(prompt, #"^(?:帮我|请|把|将|取消收藏|移出收藏|加入收藏|收藏|unfavorite|favorite|一下)+|(?:取消收藏|移出收藏|加入收藏|收藏|一下|吧|[。！!])+$"#, caseInsensitive: true)
             let targetQuery = (quoted?.isEmpty == false ? quoted : nil) ?? stripped
             var args: [String: AnyCodableValue] = ["favorite": .bool(wantFavorite)]
             if !targetQuery.isEmpty { args["query"] = .string(targetQuery) }
@@ -858,7 +895,7 @@ public final class AgentLoop: Sendable {
         }
 
         // 动作：直接播放 / 继续播放指定影片或剧集第 N 季第 M 集
-        if has(#"^(?:播放|帮我播|帮我放|打开|我想看|想看|看|接着看|继续看|继续播放|play)"#, lower)
+        if has(#"^(?:请|帮我|现在|立刻|马上)*(?:播放|从头播放|重新播放|播|放|打开|我想看|想看|看|接着看|继续看|继续播放|play)"#, lower)
             || has(#"播放《?.+》?第?\s*\d+\s*[季集]"#, lower) {
             if has(#"卡顿|发灰|无声|没声音|编码|兼容|播放问题"#, lower) {
                 // 让后续播放诊断规则接管
@@ -869,9 +906,9 @@ public final class AgentLoop: Sendable {
                 working = strip(working, #"第\s*\d+\s*季|第\s*\d+\s*[集话期]"#, caseInsensitive: false)
                 let fromStart = has("从头播放|重新播放|from start", lower)
                 let quoted = AgentRegex.groups(quotedName, working)?[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleaned = strip(
-                    quoted ?? working,
-                    #"帮我|请|现在|立刻|马上|继续播放|从头播放|重新播放|接着看|继续看|播放|打开|我想看|想看|一下|吧|play"#,
+                let cleaned = quoted ?? strip(
+                    working,
+                    #"^(?:请|帮我|现在|立刻|马上)*(?:继续播放|从头播放|重新播放|接着看|继续看|播放|播|放|打开|我想看|想看|看|play)(?:一下)?|(?:一下|吧|[。！!])+$"#,
                     caseInsensitive: true
                 )
                 var args: [String: AnyCodableValue] = [:]
@@ -906,11 +943,7 @@ public final class AgentLoop: Sendable {
 
         // 只读：推荐观影
         if has("推荐|今晚看|看什么|片荒|recommend", lower) {
-            let preference = strip(prompt, "帮我|给我|推荐|几部|一部|今晚看|看什么|片荒|影片|电影|剧集|recommend|一下|的")
-            return LocalToolRoute(
-                toolName: "recommend_media",
-                arguments: preference.isEmpty ? [:] : ["preference": .string(preference)]
-            )
+            return LocalToolRoute(toolName: "recommend_media", arguments: ["preference": .string(prompt)])
         }
 
         // 只读：体检 / 统计 / 查重复 / 低画质 / 缺字幕
@@ -939,23 +972,9 @@ public final class AgentLoop: Sendable {
             )
         }
 
-        // 只读：最近加入
-        if has(#"最近加入|新加入|新入库|recently\s*added"#, lower) {
-            return LocalToolRoute(toolName: "search_library", arguments: ["sortBy": .string("recent")])
-        }
-
-        // 只读：未观看
-        if has("未观看|没看过|unwatched", lower) {
-            return LocalToolRoute(
-                toolName: "search_library",
-                arguments: ["unwatchedOnly": .bool(true), "sortBy": .string("rating")]
-            )
-        }
-
-        // 只读：找片 / 搜索
-        if has("找|搜索|查一下|有没有|search|find", lower) {
-            let query = strip(prompt, "帮我|找一下|找|搜索|搜一下|查一下|有没有|关于|影片|电影|剧集|片子|search|find|的")
-            return LocalToolRoute(toolName: "search_library", arguments: ["query": .string(query)])
+        // 在一次检索中同时保留入库时间、观看状态、类型等条件。
+        if has(#"找|搜索|搜一下|查一下|有没有|search|find|最近加入|新加入|新入库|recently\s*added|未看|未观看|没看|unwatched"#, lower) {
+            return LocalToolRoute(toolName: "search_library", arguments: AgentDiscovery.parse(prompt))
         }
 
         return nil
@@ -1018,7 +1037,7 @@ public final class AgentLoop: Sendable {
 
         case "recommend_media":
             let count = int("count")
-            if count == 0 { return "当前媒体库暂无待推荐的未看影片。" }
+            if count == 0 { return result.summary + "。" }
             return "结合你的观看偏好与评分，挑选了 \(count) 部影片，点击海报可查看详情。"
 
         case "search_dialogue":

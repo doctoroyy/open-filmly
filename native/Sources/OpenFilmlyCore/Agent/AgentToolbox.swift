@@ -199,6 +199,12 @@ public final class AgentToolbox: Sendable {
             description: "结合用户的观看偏好、评分与未观看状态，从本地媒体库中挑选推荐片单",
             parametersSchema: schema([
                 "preference": property("string", "可选偏好关键词，如 科幻、轻松、悬疑、高分"),
+                "genre": property("string", "类型风格，如 科幻、悬疑、动作、动画"),
+                "mediaType": property("string", "作品类型过滤：movie / tv", enumValues: ["movie", "tv"]),
+                "minYear": property("integer", "最早上映年份"),
+                "maxYear": property("integer", "最晚上映年份"),
+                "minRating": property("number", "最低评分（1-10）"),
+                "unwatchedOnly": property("boolean", "仅返回未观看内容"),
                 "limit": property("integer", "推荐数量，默认 6"),
             ]),
             isWriteProposal: false,
@@ -429,70 +435,51 @@ public final class AgentToolbox: Sendable {
 
     // MARK: 1. 检索媒体库
 
-    private func searchLibrary(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
-        var query = Self.trimmed(args["query"])
-        if query.isEmpty { query = Self.trimmed(args["searchTerm"]) }
+    /// 搜索与推荐先按真实元数据和进度筛选，再排序、截断。简介中提到某类型并不等于属于该类型。
+    private func discoveryCandidates(
+        _ args: [String: AnyCodableValue], progress: [String: PlaybackProgress]
+    ) async throws -> [Media] {
+        let scope = args["mediaIds"].map { Set($0.stringListValue) }
         let genre = Self.trimmed(args["genre"])
-        let mediaTypeFilter = Self.parseMediaTypeFilter(Self.trimmed(args["mediaType"]))
+        let type = Self.parseMediaTypeFilter(Self.trimmed(args["mediaType"]))
         let favoritesOnly = args["favoritesOnly"]?.boolValue == true
-        let sourceKind = Self.trimmed(args["sourceKind"]).lowercased()
+        let source = Self.trimmed(args["sourceKind"]).lowercased()
         let minYear = args["minYear"]?.intValue
         let maxYear = args["maxYear"]?.intValue
         let minRating = Self.double(args["minRating"])
-        let unwatchedOnly = args["unwatchedOnly"]?.boolValue == true
-        let sortByRaw = Self.trimmed(args["sortBy"])
-        let sortBy = sortByRaw.isEmpty ? "relevance" : sortByRaw
+        let unwatched = args["unwatchedOnly"]?.boolValue == true
+        let all = await deduplicated(try await rawMedia())
+        return all.filter { media in
+            if let scope, !scope.contains(media.id) { return false }
+            if let type, media.type != type { return false }
+            if !genre.isEmpty, !media.genres.contains(where: { $0.localizedCaseInsensitiveContains(genre) }) { return false }
+            if favoritesOnly && !media.isFavorite { return false }
+            if !source.isEmpty, Self.detectSourceKind(media) != source { return false }
+            if let minYear, (Int(media.year) ?? Int.min) < minYear { return false }
+            if let maxYear, (Int(media.year) ?? Int.max) > maxYear { return false }
+            if let minRating, !(Self.rating(media) >= minRating) { return false }
+            if unwatched, let point = progress[media.id], point.completed || point.positionMs > 0 { return false }
+            return true
+        }
+    }
+
+    private func searchLibrary(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
+        var query = Self.trimmed(args["query"])
+        if query.isEmpty { query = Self.trimmed(args["searchTerm"]) }
+        let sort: MediaSort = switch Self.trimmed(args["sortBy"]) {
+        case "recent": .recentlyAdded
+        case "rating": .rating
+        default: .title
+        }
         let limit = min(30, max(1, args["limit"]?.intValue ?? 12))
-
-        let raw = try await rawMedia()
-        var candidates: [Media]
-        if sortBy == "recent", query.isEmpty, genre.isEmpty, mediaTypeFilter == nil, !favoritesOnly, sourceKind.isEmpty,
-           minYear == nil, maxYear == nil, minRating == nil {
-            candidates = MediaLibraryBrowser.recentlyAdded(await deduplicated(raw), limit: limit * 2)
-        } else {
-            func matchesExtraFilters(_ media: Media) -> Bool {
-                if let mediaTypeFilter, media.type != mediaTypeFilter { return false }
-                if favoritesOnly && !media.isFavorite { return false }
-                if !sourceKind.isEmpty, Self.detectSourceKind(media) != sourceKind { return false }
-                if let minYear {
-                    guard let year = Int(media.year), year >= minYear else { return false }
-                }
-                if let maxYear {
-                    guard let year = Int(media.year), year <= maxYear else { return false }
-                }
-                if let minRating {
-                    guard let value = Double(media.rating ?? ""), value >= minRating else { return false }
-                }
-                return true
-            }
-            let dedup = await deduplicated(raw)
-            candidates = MediaLibraryBrowser.browse(
-                dedup,
-                searchTerm: query,
-                genreTerms: genre.isEmpty ? [] : [genre]
-            ).filter(matchesExtraFilters)
-            if candidates.isEmpty, !query.isEmpty, genre.isEmpty {
-                // 关键词未直接命中时，回退到类型匹配
-                candidates = MediaLibraryBrowser.browse(dedup, genreTerms: [query]).filter(matchesExtraFilters)
-            }
-        }
-
-        if sortBy == "rating" {
-            candidates = candidates.enumerated()
-                .sorted {
-                    let lhs = Self.rating($0.element), rhs = Self.rating($1.element)
-                    return lhs != rhs ? lhs > rhs : $0.offset < $1.offset
-                }
-                .map(\.element)
-        }
-
         let progressByMedia = try await progressRepository.getAllProgress()
+        let eligible = try await discoveryCandidates(args, progress: progressByMedia)
+        let candidates = MediaLibraryBrowser.browse(eligible, searchTerm: query, sort: sort, limit: limit)
         var matched: [[String: Any]] = []
         var resultItems: [AgentResultItem] = []
         for media in candidates {
-            if matched.count >= limit { break }
-            let hasWatched = (progressByMedia[media.id]?.positionMs ?? 0) > 0
-            if unwatchedOnly && hasWatched { continue }
+            let point = progressByMedia[media.id]
+            let hasWatched = point?.completed == true || (point?.positionMs ?? 0) > 0
             matched.append([
                 "id": media.id,
                 "title": media.title,
@@ -789,6 +776,10 @@ public final class AgentToolbox: Sendable {
     // MARK: 5. 观影推荐
 
     private func recommendMedia(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
+        var args = args
+        if let input = args.removeValue(forKey: "preference")?.stringValue {
+            args.merge(AgentDiscovery.parse(input, recommendation: true)) { explicit, _ in explicit }
+        }
         let preference = Self.trimmed(args["preference"])
         let limit = min(12, max(1, args["limit"]?.intValue ?? 6))
 
@@ -797,8 +788,8 @@ public final class AgentToolbox: Sendable {
             intelligenceStore: intelligenceStore
         )
         let favoriteGenres = Set(memory.topics.prefix(4).map(\.name))
-        let all = await deduplicated(try await rawMedia())
         let progressByMedia = try await progressRepository.getAllProgress()
+        let all = try await discoveryCandidates(args, progress: progressByMedia)
 
         struct Scored {
             let media: Media
@@ -812,10 +803,11 @@ public final class AgentToolbox: Sendable {
         for media in all {
             let progress = progressByMedia[media.id]
             let watched = (progress?.positionMs ?? 0) > 0
-            if let progress, progress.fractionWatched >= 0.9 { continue }
+            if let progress, progress.completed || progress.fractionWatched >= 0.9 { continue }
 
             var score = Self.rating(media)
             var reasons: [String] = []
+            if let genre = args["genre"]?.stringValue { reasons.append(genre) }
             if !preference.isEmpty {
                 let matches = media.title.lowercased().contains(lowerPreference)
                     || media.genres.contains { $0.lowercased().contains(lowerPreference) }
@@ -860,7 +852,7 @@ public final class AgentToolbox: Sendable {
 
         return AgentToolOutcome(
             success: true,
-            summary: picks.isEmpty ? "当前媒体库暂无可推荐的未看影片" : "为你挑选了 \(picks.count) 部推荐影片",
+            summary: picks.isEmpty ? "媒体库中没有符合这些条件的推荐，试试放宽类型或评分要求" : "为你挑选了 \(picks.count) 部推荐影片",
             output: AnyCodableValue.wrappingObject([
                 "count": picks.count,
                 "preference": preference,
@@ -1090,8 +1082,9 @@ public final class AgentToolbox: Sendable {
         let episodeNumber = args["episodeNumber"]?.intValue
         let fromStart = args["fromStart"]?.boolValue == true
 
-        let targetMedia = try await resolveTargetMedia(mediaId: mediaId, query: query, fallbackToRecent: true)
-        guard let media = targetMedia else {
+        let targets = try await resolveTargets(mediaId: mediaId, query: query, fallbackToRecent: true)
+        if targets.count > 1 { return Self.requestSelection(targets, action: "播放", args: args) }
+        guard let media = targets.first else {
             return AgentToolOutcome(
                 success: false,
                 summary: Self.missingMedia(mediaId, query, fallback: "当前没有找到可续播或可播放的影片"),
@@ -1103,27 +1096,39 @@ public final class AgentToolbox: Sendable {
         var chosenEpisode: Episode?
         var resumeMs: Int?
 
-        if media.type == .tv, let episodeRepository {
-            let episodes = (try? await episodeRepository.fetchEpisodes(showId: media.id)) ?? []
-            if !episodes.isEmpty {
-                if let ep = episodes.first(where: { ep in
-                    if let s = seasonNumber, ep.seasonNumber != s { return false }
-                    if let e = episodeNumber, ep.episodeNumber != e { return false }
-                    return seasonNumber != nil || episodeNumber != nil
-                }) {
-                    chosenEpisode = ep
-                    if !fromStart, let prog = allProgress[ep.id], prog.hasResumePoint {
-                        resumeMs = prog.positionMs
-                    }
-                } else if let pick = PlayerEpisodeSelection.episodeToOpen(episodes: episodes, progressByMediaId: allProgress) {
-                    chosenEpisode = pick.episode
-                    if !fromStart { resumeMs = pick.resumeMs }
-                }
+        let episodeId = Self.trimmed(args["episodeId"])
+        let episodes = media.type == .tv ? try await episodeRepository?.fetchEpisodes(showId: media.id) ?? [] : []
+        if !episodeId.isEmpty || seasonNumber != nil || episodeNumber != nil {
+            let matches = episodes.filter { ep in
+                (episodeId.isEmpty || ep.id == episodeId)
+                    && (seasonNumber == nil || ep.seasonNumber == seasonNumber)
+                    && (episodeNumber == nil || ep.episodeNumber == episodeNumber)
             }
+            guard let episode = matches.first else {
+                return AgentToolOutcome(
+                    success: false, summary: "《\(media.title)》没有找到指定的季或集，请核对后再试。",
+                    output: ["error": .string("episode_not_found")]
+                )
+            }
+            if seasonNumber == nil, Set(matches.map(\.seasonNumber)).count > 1 {
+                return AgentToolOutcome(
+                    success: false, summary: "《\(media.title)》有多季包含这一集，请同时指定季和集。",
+                    output: ["error": .string("ambiguous_episode")]
+                )
+            }
+            chosenEpisode = episode
+            if !fromStart, let progress = allProgress[episode.id], progress.hasResumePoint {
+                resumeMs = progress.positionMs
+            }
+        } else if let pick = PlayerEpisodeSelection.episodeToOpen(episodes: episodes, progressByMediaId: allProgress) {
+            chosenEpisode = pick.episode
+            if !fromStart { resumeMs = pick.resumeMs }
         }
         if chosenEpisode == nil && !fromStart, let prog = allProgress[media.id], prog.hasResumePoint {
             resumeMs = prog.positionMs
         }
+
+        if !fromStart, let startMs = args["startMs"]?.intValue, startMs >= 0 { resumeMs = startMs }
 
         var subtitleParts: [String] = []
         if let ep = chosenEpisode {
@@ -1178,7 +1183,11 @@ public final class AgentToolbox: Sendable {
     private func toggleFavorite(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
         let mediaId = Self.trimmed(args["mediaId"])
         let query = Self.trimmed(args["query"])
-        guard let media = try await resolveTargetMedia(mediaId: mediaId, query: query, fallbackToRecent: false) else {
+        let targets = try await resolveTargets(mediaId: mediaId, query: query, fallbackToRecent: false)
+        if targets.count > 1 {
+            return Self.requestSelection(targets, action: args["favorite"]?.boolValue == false ? "取消收藏" : "收藏", args: args)
+        }
+        guard let media = targets.first else {
             return AgentToolOutcome(
                 success: false,
                 summary: Self.missingMedia(mediaId, query, fallback: "请告诉我要收藏或取消收藏哪部影片"),
@@ -1332,36 +1341,51 @@ public final class AgentToolbox: Sendable {
         return query.isEmpty ? fallback : "未在媒体库中找到《\(query)》"
     }
 
-    private func resolveTargetMedia(
-        mediaId: String,
-        query: String,
-        fallbackToRecent: Bool
-    ) async throws -> Media? {
+    /// 播放和收藏只按标题匹配，简介、路径等检索命中不足以确定操作对象。
+    private func resolveTargets(mediaId: String, query: String, fallbackToRecent: Bool) async throws -> [Media] {
         if !mediaId.isEmpty {
-            return try await mediaRepository.findById(mediaId)
+            guard let item = try await mediaRepository.findById(mediaId) else { return [] }
+            return [item]
         }
         let dedup = await deduplicated(try await rawMedia())
         if !query.isEmpty {
-            let matches = MediaLibraryBrowser.browse(dedup, searchTerm: query, sort: .recentlyAdded, limit: 5)
-            if let exact = matches.first(where: { $0.title.caseInsensitiveCompare(query) == .orderedSame }) {
-                return exact
-            }
-            if let first = matches.first {
-                return first
-            }
-        } else if fallbackToRecent {
-            let progressById = try await progressRepository.getAllProgress()
-            if let latest = dedup
-                .compactMap({ m -> (Media, PlaybackProgress)? in
-                    guard let p = progressById[m.id], p.hasResumePoint else { return nil }
-                    return (m, p)
-                })
-                .max(by: { $0.1.updatedAt < $1.1.updatedAt })?.0 {
-                return latest
-            }
-            return MediaLibraryBrowser.recentlyAdded(dedup, limit: 1).first
+            let exact = dedup.filter { $0.title.caseInsensitiveCompare(query) == .orderedSame }
+            if !exact.isEmpty { return exact }
+            return dedup.filter { $0.title.localizedCaseInsensitiveContains(query) }
         }
-        return nil
+        guard fallbackToRecent else { return [] }
+        let progressById = try await progressRepository.getAllProgress()
+        if let latest = dedup
+            .compactMap({ m -> (Media, PlaybackProgress)? in
+                guard let p = progressById[m.id], p.hasResumePoint else { return nil }
+                return (m, p)
+            })
+            .max(by: { $0.1.updatedAt < $1.1.updatedAt })?.0 {
+            return [latest]
+        }
+        return MediaLibraryBrowser.recentlyAdded(dedup, limit: 1)
+    }
+
+    private static func requestSelection(
+        _ matches: [Media], action: String, args: [String: AnyCodableValue]
+    ) -> AgentToolOutcome {
+        let cards = matches.prefix(10).map { media in
+            var item = resultItem(media, hasWatched: false)
+            if action == "播放" {
+                for key in ["seasonNumber", "episodeNumber"] {
+                    if let value = args[key]?.intValue { item.metadata[key] = String(value) }
+                }
+                if args["fromStart"]?.boolValue == true { item.metadata["fromStart"] = "true" }
+            }
+            return item
+        }
+        let limit = cards.count < matches.count ? "，先列出前 \(cards.count) 部" : ""
+        return AgentToolOutcome(
+            success: false,
+            summary: "找到 \(matches.count) 部相符的作品\(limit)。请按下方顺序选择，例如「\(action)第二部」，或给出更完整的片名。",
+            output: ["error": .string("ambiguous_media"), "count": .int(matches.count)],
+            resultItems: cards
+        )
     }
 
     private static func parseMediaTypeFilter(_ raw: String) -> MediaType? {

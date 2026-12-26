@@ -753,10 +753,14 @@ final class AgentSessionController {
         }
         guard let media = resolvedMedia else { return }
         var targetEpisode: Episode?
-        if let episodeId = item.metadata["episodeId"], !episodeId.isEmpty,
-           let episodeRepo = appState.episodeRepo {
-            let episodes = (try? await episodeRepo.fetchEpisodes(showId: media.id)) ?? []
-            targetEpisode = episodes.first(where: { $0.id == episodeId })
+        if let episodeId = item.metadata["episodeId"], !episodeId.isEmpty {
+            guard let episodeRepo = appState.episodeRepo,
+                  let episodes = try? await episodeRepo.fetchEpisodes(showId: media.id),
+                  let episode = episodes.first(where: { $0.id == episodeId }) else {
+                appState.statusBanner = "该分集已不在媒体库中，请重新搜索"
+                return
+            }
+            targetEpisode = episode
         }
         appState.openPlayer(media: media, episode: targetEpisode, offsetMs: item.startMs)
     }

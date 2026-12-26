@@ -31,6 +31,13 @@ struct AgentResultSelection {
         if action.hasSuffix("收藏") {
             return .init(toolName: "toggle_favorite", arguments: ["mediaId": .string(id), "favorite": .bool(action == "收藏")])
         }
-        return .init(toolName: "play_media", arguments: ["mediaId": .string(id)])
+        let metadata = cards[position - 1].metadata
+        var args: [String: AnyCodableValue] = ["mediaId": .string(id)]
+        for key in ["seasonNumber", "episodeNumber", "startMs"] {
+            if let value = metadata[key].flatMap(Int.init) { args[key] = .int(value) }
+        }
+        if let episodeId = metadata["episodeId"] { args["episodeId"] = .string(episodeId) }
+        if metadata["fromStart"] == "true" { args["fromStart"] = .bool(true) }
+        return .init(toolName: "play_media", arguments: args)
     }
 }

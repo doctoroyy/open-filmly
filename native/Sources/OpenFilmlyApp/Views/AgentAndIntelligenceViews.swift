@@ -20,24 +20,29 @@ public struct AgentWorkbenchView: View {
     private static let maxContentWidth: CGFloat = 760
     private static let bottomAnchorId = "agent_thread_bottom"
 
-    private static let baseStarterSuggestions = [
-        "体检我的影视库健康度",
-        "推荐几部高分未看的科幻片",
-        "查看已接入片源",
-        "/rename 检查命名规范",
-    ]
+    private struct StarterSuggestion {
+        let label: String
+        let prompt: String
 
-    /// 基于当前续播队列动态生成开场建议，保留首个健康度体检入口不变以兼容 UI 测试。
-    private var starterSuggestions: [String] {
-        var list = Self.baseStarterSuggestions
-        if let firstCW = appState.libraryContinueWatching.first {
-            list[1] = "继续播放《\(firstCW.media.title)》"
+        init(_ label: String, prompt: String? = nil) {
+            self.label = label
+            self.prompt = prompt ?? label
         }
-        return list
+    }
+
+    private var starterSuggestions: [StarterSuggestion] {
+        let resumeTitle = appState.libraryContinueWatching.first?.media.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return [
+            StarterSuggestion("体检我的影视库健康度"),
+            StarterSuggestion(resumeTitle.isEmpty ? "推荐几部高分未看的科幻片" : "继续播放《\(resumeTitle)》"),
+            StarterSuggestion("查看已接入片源"),
+            StarterSuggestion("预览文件名整理方案", prompt: "/rename"),
+        ]
     }
 
     /// 针对当前最后一条助手回复，推导下一步可点的上下文追问建议。
     private func followUpSuggestions(for message: AgentConversationMessage, hasPlan: Bool) -> [String] {
+        guard message.role == .assistant, message.status == .completed else { return [] }
         if hasPlan {
             return session.hasApiKey ? ["说明这批修改的影响"] : []
         }
@@ -46,7 +51,7 @@ public struct AgentWorkbenchView: View {
         }
         let saved = appState.allMedia.first { $0.id == id }?.isFavorite ?? (first.metadata["isFavorite"] == "true")
         var choices = ["播放第一部", saved ? "取消收藏第一部" : "收藏第一部"]
-        if message.items.count > 1, message.items[1].mediaId != nil {
+        if message.items.count > 1, let secondId = message.items[1].mediaId, !secondId.isEmpty {
             choices.append("播放第二部")
         }
         return choices
@@ -344,12 +349,12 @@ public struct AgentWorkbenchView: View {
         Task {
             defer { resultActionLoading.remove(key) }
             guard let mediaId = item.mediaId, !mediaId.isEmpty,
-                  let media = try? await appState.mediaRepo?.findById(mediaId) else {
+                  (try? await appState.mediaRepo?.findById(mediaId)) != nil else {
                 resultActionErrors[key] = Self.friendlyError("媒体条目已不存在，可能已被移出媒体库")
                 return
             }
-            if item.isPlayable, let startMs = item.startMs {
-                appState.openPlayer(media: media, offsetMs: startMs)
+            if item.isPlayable {
+                await session.openPlayback(from: item)
             } else {
                 appState.shellPush(.mediaDetail(mediaId))
             }
@@ -619,8 +624,8 @@ public struct AgentWorkbenchView: View {
                         .padding(.top, compact ? 4 : 8)
                     AgentWrapLayout(spacing: 8, alignment: .center) {
                         ForEach(Array(starterSuggestions.enumerated()), id: \.offset) { index, suggestion in
-                            AgentSuggestionChip(label: suggestion, enabled: !session.isRunning) {
-                                sendPrompt(suggestion)
+                            AgentSuggestionChip(label: suggestion.label, enabled: !session.isRunning) {
+                                sendPrompt(suggestion.prompt)
                             }
                             // 首个胶囊沿用旧版体检快捷入口的标识，供既有 UI 测试定位
                             .accessibilityIdentifier(index == 0 ? "agent_slash_chip_audit" : "agent_suggestion_\(index)")
