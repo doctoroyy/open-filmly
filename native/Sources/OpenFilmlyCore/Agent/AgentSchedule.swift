@@ -9,7 +9,7 @@ struct AgentSchedule {
     private static let day = AgentRegex.make("(?:星期|周)[一二三四五六日天]")
     private static let genre = AgentRegex.make(AgentDiscovery.genres)
     private static let allowedGenres = Set(AgentDiscovery.genres.components(separatedBy: "|"))
-    private static let exclusion = AgentRegex.make("(?:不要|不看|不想看|不想要|排除)(?:\(AgentDiscovery.genres))")
+    private static let exclusion = AgentRegex.make("(?:不要|不看|不想看|不想要|排除)\\s*(?:\(AgentDiscovery.genres))")
 
     static func parse(_ prompt: String) -> AgentSchedule? {
         func has(_ pattern: String) -> Bool { prompt.range(of: pattern, options: .regularExpression) != nil }

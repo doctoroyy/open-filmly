@@ -876,8 +876,7 @@ public final class AgentLoop: Sendable {
             if task.ratingOrder == nil, hasApiKey, let client = llmClient {
                 guard candidates.count <= 12 else { return finish("请先将候选缩小到 12 部以内。") }
                 let request = AgentCuration.request(
-                    prompt: prompt, history: history, memory: memory.output, details: details, count: count,
-                    fixedOrder: task.ratingOrder != nil
+                    prompt: prompt, history: history, memory: memory.output, details: details, count: count
                 )
                 emit(.thinking("正在比较影片内容和你的要求…"))
                 do {
@@ -899,13 +898,11 @@ public final class AgentLoop: Sendable {
                     guard let decision, response.toolCalls.isEmpty else {
                         return finish("模型返回的片目未通过核对，未生成计划。请从候选中重新选择。", cards: candidates)
                     }
-                    if task.ratingOrder == nil {
-                        candidates = decision.picks.map { candidates[$0 - 1] }
-                        reason = evidenceByID.isEmpty ? decision.reason : candidates.compactMap { card -> String? in
-                            guard let id = card.mediaId, let hits = evidenceByID[id] else { return nil }
-                            return "《\(card.title)》简介匹配：\(hits)"
-                        }.joined(separator: "；")
-                    }
+                    candidates = decision.picks.map { candidates[$0 - 1] }
+                    reason = evidenceByID.isEmpty ? decision.reason : candidates.compactMap { card -> String? in
+                        guard let id = card.mediaId, let hits = evidenceByID[id] else { return nil }
+                        return "《\(card.title)》简介匹配：\(hits)"
+                    }.joined(separator: "；")
                 } catch {
                     return finish("模型暂时不可用，保留候选供你选择，未生成计划。", cards: candidates)
                 }

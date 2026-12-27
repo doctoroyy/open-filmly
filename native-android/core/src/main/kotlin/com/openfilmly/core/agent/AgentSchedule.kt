@@ -27,7 +27,7 @@ internal data class AgentSchedule(val slots: List<String>, val name: String?) {
     }
 
     private val explicit = slots.map { slot ->
-        val allowed = slot.replace(Regex("(?:不要|不看|不想看|不想要|排除)(?:${AgentDiscovery.GENRES})"), "")
+        val allowed = slot.replace(Regex("(?:不要|不看|不想看|不想要|排除)\\s*(?:${AgentDiscovery.GENRES})"), "")
         genre.find(allowed)?.value
     }
     val requiresModel get() = explicit.any { it == null }

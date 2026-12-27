@@ -23,7 +23,7 @@ final class AgentScheduleTests: XCTestCase {
     }
 
     func testLocalTypesNeedNoModelAndPreserveOriginalOrder() throws {
-        let task = try XCTUnwrap(AgentSchedule.parse("帮我挑星期日爱情，周一不想看恐怖想看喜剧；周三科幻，星期四动作。"))
+        let task = try XCTUnwrap(AgentSchedule.parse("帮我挑星期日爱情，周一不想看 恐怖想看喜剧；周三科幻，星期四动作。"))
         XCTAssertNil(task.name)
         XCTAssertFalse(task.requiresModel)
         XCTAssertEqual(task.resolve(nil), ["爱情", "喜剧", "科幻", "动作"])
