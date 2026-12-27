@@ -909,8 +909,10 @@ function dlPick(releases, platform) {
       candidates = win.sort((a, b) => rank(a.name) - rank(b.name));
     } else if (platform === "android") {
       // Direct .apk files win over the CI-produced "*-android-apks.zip" bundle.
+      // Priority: signed release .apk > debug .apk (debug-signed, installable)
+      // > unsigned release .apk (cannot be installed directly) > android*.zip.
       const apks = assets.filter((a) => /\.apk$/i.test(a.name));
-      const apkRank = (n) => (/debug/i.test(n) ? 10 : 0) + (/universal/i.test(n) ? 0 : /arm64|aarch64/i.test(n) ? 1 : /armeabi/i.test(n) ? 3 : /x86/i.test(n) ? 4 : 2);
+      const apkRank = (n) => (/unsigned/i.test(n) ? 20 : /debug/i.test(n) ? 10 : 0) + (/universal/i.test(n) ? 0 : /arm64|aarch64/i.test(n) ? 1 : /armeabi/i.test(n) ? 3 : /x86/i.test(n) ? 4 : 2);
       apks.sort((a, b) => apkRank(a.name) - apkRank(b.name));
       const zips = assets.filter((a) => /\.zip$/i.test(a.name) && /android/i.test(a.name));
       zips.sort((a, b) => (/debug/i.test(a.name) ? 1 : 0) - (/debug/i.test(b.name) ? 1 : 0));
