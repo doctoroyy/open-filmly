@@ -67,9 +67,17 @@ struct AgentSchedule {
             guard raw.hasSuffix("```") else { return nil }
             raw.removeLast(3)
         }
-        guard let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8)),
-              let list = parsed as? [Any] ?? (parsed as? [String: Any])?["genres"] as? [Any],
-              list.count == slots.count else { return nil }
+        guard let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) else { return nil }
+        let fields = parsed as? [String: Any]
+        let list: [Any]
+        if let ordered = parsed as? [Any] ?? (fields?["genres"] as? [Any]) {
+            list = ordered
+        } else if let fields {
+            let days = slots.map { String($0.prefix($0.hasPrefix("星期") ? 3 : 2)) }
+            guard Set(days).count == slots.count, Set(fields.keys) == Set(days) else { return nil }
+            list = days.compactMap { fields[$0] }
+        } else { return nil }
+        guard list.count == slots.count else { return nil }
         var genres: [String] = []
         for (index, field) in list.enumerated() {
             // 一些模型会给每个时段返回单元素数组。多个候选无法唯一确定时段类型。

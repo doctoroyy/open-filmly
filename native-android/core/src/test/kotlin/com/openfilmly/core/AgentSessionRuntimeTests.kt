@@ -87,6 +87,9 @@ class AgentSessionRuntimeTests {
         val f = makeFixture()
         try {
             val loop = AgentTurnLoop(f.toolbox, isEntitled = false)
+            val inferred = com.openfilmly.core.agent.AgentSchedule.parse("安排周五想笑一笑，周六想探索外太空")
+            assertEquals(listOf("喜剧", "科幻"), inferred?.resolve("""{"周六":["科幻"],"周五":["喜剧"]}"""))
+            assertNull(inferred?.resolve("""{"周四":["科幻"],"周五":["喜剧"]}"""))
             val mixed = com.openfilmly.core.agent.AgentSchedule.parse("推荐周五不要 恐怖，想看喜剧，周六科幻")
             assertEquals(listOf("喜剧", "科幻"), mixed?.resolve(null))
             val prompt = "帮我安排周五科幻，周六科幻，建个叫「双片夜」的片单"

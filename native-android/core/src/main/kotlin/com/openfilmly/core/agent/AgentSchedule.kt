@@ -41,7 +41,13 @@ internal data class AgentSchedule(val slots: List<String>, val name: String?) {
         if (!requiresModel) return explicit.filterNotNull()
         val raw = text?.trim()?.removePrefix("```json")?.removePrefix("```")?.removeSuffix("```")?.trim() ?: return null
         val parsed = AgentJson.decodeElement(raw)
-        val list = parsed.agentArray ?: parsed.agentObject?.get("genres").agentArray ?: return null
+        val fields = parsed.agentObject
+        val list = parsed.agentArray ?: fields?.get("genres").agentArray ?: run {
+            // Some providers use weekday keys. Never trust object iteration order.
+            val days = slots.map { day.find(it)?.value ?: return null }
+            if (fields == null || days.distinct().size != slots.size || fields.keys != days.toSet()) return null
+            days.map { fields.getValue(it) }
+        }
         if (list.size != slots.size) return null
         return list.mapIndexed { index, field ->
             val value = field.agentString ?: field.agentArray?.singleOrNull().agentString ?: return null
