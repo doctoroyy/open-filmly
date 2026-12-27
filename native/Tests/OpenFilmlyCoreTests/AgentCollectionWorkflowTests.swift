@@ -168,7 +168,7 @@ final class AgentCollectionWorkflowTests: XCTestCase {
         for await event in loop.runTurn(prompt: prompt) { events.append(event) }
         guard case .turnComplete(let text, let traces, let cards, let plan)? = events.last else { return XCTFail() }
         XCTAssertEqual(traces.filter { $0.toolName == "update_task_plan" && $0.succeeded }.count, 2)
-        XCTAssertTrue(events.contains { if case .thinking(let message) = $0 { return message.contains("核对类型") }; return false })
+        XCTAssertTrue(events.contains { if case .thinking(let message?) = $0 { return message.contains("核对类型") }; return false })
         let requests = await client.requests
         let schemas = try XCTUnwrap(requests.first?.tools)
         XCTAssertTrue(schemas.contains { $0.name == "update_task_plan" })
