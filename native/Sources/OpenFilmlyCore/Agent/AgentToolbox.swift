@@ -817,9 +817,9 @@ public final class AgentToolbox: Sendable {
         }
         var scored: [Scored] = []
         let lowerPreference = preference.lowercased()
-        let saved = AgentPreferenceIntent.genres(
-            try await memoryStore.listAll(limit: 200), requested: Self.trimmed(args["genre"])
-        )
+        let entries = try await memoryStore.listAll(limit: 200)
+        let saved = AgentPreferenceIntent.genres(entries, requested: Self.trimmed(args["genre"]))
+        let taste = AgentTasteEvidence(entries)
 
         for media in all {
             let progress = progressByMedia[media.id]
@@ -827,8 +827,10 @@ public final class AgentToolbox: Sendable {
             if let progress, progress.completed || progress.fractionWatched >= 0.9 { continue }
 
             if media.genres.contains(where: { label in saved.excluded.contains(where: { label.contains($0) }) }) { continue }
-            var score = Self.rating(media)
+            let evidence = taste.match(media.overview)
+            var score = Self.rating(media) + evidence.score
             var reasons: [String] = []
+            if evidence.supported { reasons.append("简介匹配：\(evidence.explanation)") }
             if let genre = args["genre"]?.stringValue { reasons.append(genre) }
             if !preference.isEmpty {
                 let matches = media.title.lowercased().contains(lowerPreference)

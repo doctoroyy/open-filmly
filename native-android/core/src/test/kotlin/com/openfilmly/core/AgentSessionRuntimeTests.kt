@@ -64,6 +64,79 @@ import org.junit.Test
  */
 class AgentSessionRuntimeTests {
     @Test
+    fun liveWeekendSchedulePlansTwoDifferentSearches() = kotlinx.coroutines.runBlocking {
+        val modelName = System.getenv("FILMLY_LIVE_MODEL")
+        org.junit.Assume.assumeTrue(!modelName.isNullOrBlank())
+        val f = makeFixture()
+        try {
+            f.mediaRepo.upsertAll(listOf(Media("fun", "夏日笑声", type = MediaType.MOVIE, path = "/fun.mkv",
+                rating = "8.2", genres = listOf("喜剧"))))
+            val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+            val prompt = "帮我安排周末，周五想笑一笑，周六想探索外太空，建个叫「双片夜」的片单"
+            val reply = AgentTurnLoop(f.toolbox, gateway).runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+            println("$prompt → ${reply.finalText} ${reply.toolTraces.map { it.toolName }}")
+            assertEquals(listOf("recommend_media","recommend_media","propose_smart_collection"), reply.toolTraces.map { it.toolName })
+            assertEquals(listOf("fun","m-dune"), reply.plan?.preview?.map { it.mediaId })
+            assertTrue(f.planService.collections.fetchAll().isEmpty())
+        } finally { f.close() }
+    }
+
+    @Test
+    fun weekendDoesNotRepeatOrProposePartialResults() = runTest {
+        val f = makeFixture()
+        try {
+            val loop = AgentTurnLoop(f.toolbox, isEntitled = false)
+            val prompt = "帮我安排周五科幻，周六科幻，建个叫「双片夜」的片单"
+            val partial = loop.runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+            assertNull(partial.plan)
+            assertEquals(listOf("m-dune"), partial.resultItems.map { it.mediaId })
+            assertTrue("周六" in partial.finalText)
+            f.seedDiscoveryLibrary()
+            val full = loop.runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+            assertEquals(2, full.plan?.preview?.map { it.mediaId }?.distinct()?.size)
+        } finally { f.close() }
+    }
+
+    @Test
+    fun liveOppositeTastesOnSameLibrary() = kotlinx.coroutines.runBlocking {
+        val modelName = System.getenv("FILMLY_LIVE_MODEL")
+        org.junit.Assume.assumeTrue(!modelName.isNullOrBlank())
+        val f = makeFixture()
+        try {
+            fun film(title: String, synopsis: String) = Media(title, title, year = "2022", type = MediaType.MOVIE,
+                rating = "8.6", path = "/library/$title.mkv", genres = listOf("剧情"), overview = synopsis)
+            f.mediaRepo.upsertAll(listOf(
+                film("空港", "侦探调查飞机失踪谜案，层层反转，结局令人震惊。"),
+                film("春日食堂", "母女经营小镇餐厅，在温暖的日常里彼此理解。"),
+                film("风铃", "暑假回乡的孩子陪伴祖父，平静治愈的田园生活。"),
+                film("陌生来电", "刑警追捕连环凶手，真相一再反转，节奏紧张。"),
+            ))
+            val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+            for ((taste, expected) in listOf(
+                "喜欢温馨治愈的家庭日常，避免紧张刺激的破案故事" to setOf("春日食堂", "风铃"),
+                "爱看紧张刺激、结局反转的破案故事，不喜欢温馨家庭日常" to setOf("空港", "陌生来电"),
+            )) {
+                AgentTurnLoop(f.toolbox).runTurn("记住我$taste").toList()
+                val fresh = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                val prompt = "按我的口味，挑两部2022年的电影，建一个叫「周末」的片单"
+                val reply = AgentTurnLoop(fresh, gateway).runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+                println("$taste → ${reply.finalText} ${reply.toolTraces.map { it.toolName }}")
+                assertTrue(reply.finalText, "简介匹配" in reply.finalText)
+                assertEquals(expected, reply.plan?.preview?.map { it.title }?.toSet())
+                assertTrue(f.planService.collections.fetchAll().isEmpty())
+            }
+        } finally { f.close() }
+    }
+
+    @Test
+    fun rejectInvalidModelChoices() {
+        for (picks in listOf("[1,1]", "[1,3]", "[1]", "[0,1]", "[1.2,2]", "[true,2]")) {
+            assertNull(com.openfilmly.core.agent.AgentCuration.validate("""{"picks":$picks,"reason":"按偏好"}""", 2, 2))
+        }
+    }
+    @Test
     fun curationBindsExactIdsAndStopsOnShortage() = runTest {
         val f = makeFixture()
         try {

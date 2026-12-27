@@ -10,19 +10,20 @@ internal data class AgentCuration(
     val copyAll: Boolean,
     val filters: JsonObject,
     val count: Int?,
+    val useTasteEvidence: Boolean,
 ) {
     companion object {
         private val namePattern = Regex("""[「“《"]([^」”》"]{1,64})[」”》"]""")
         private val previousPattern = Regex("这几部|这些|上面|刚才|上一轮|它们")
         private val select = Regex("挑|选|推荐|比较|对比")
+        private val temporary = Regex("这次|今晚|今天|暂时|临时|不要|不想|只看|想看|换个|排除")
         private val personal = Regex("按(?:照)?我的(?:口味|偏好)|根据我的(?:喜好|偏好)")
-
 
         fun parse(prompt: String): AgentCuration? {
             val quoted = namePattern.findAll(prompt).lastOrNull()
             val task = quoted?.let { prompt.removeRange(it.range) } ?: prompt
             val previous = previousPattern.containsMatchIn(task)
-            val choose = select.containsMatchIn(task)
+            val choose = select.containsMatchIn(task) || (previous && Regex("评分的?(?:更|最)(低|高)").containsMatchIn(task))
             val personalized = personal.containsMatchIn(task)
             val collection = Regex("片单|合集").containsMatchIn(task)
             if (collection) {
@@ -35,6 +36,7 @@ internal data class AgentCuration(
             return AgentCuration(
                 if (collection) quoted?.groupValues?.get(1)?.trim() else null, previous,
                 previous && !choose && count == null, JsonObject(filters - "preference"), count,
+                personalized && !previous && !temporary.containsMatchIn(task),
             )
         }
 

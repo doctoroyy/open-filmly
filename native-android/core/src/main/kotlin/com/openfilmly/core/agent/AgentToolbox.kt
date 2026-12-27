@@ -445,7 +445,9 @@ class AgentToolbox(
         val started = progressRepository.startedMediaIds(progressByMedia)
         val all = discoveryCandidates(args, started)
         val lowerPreference = preference.lowercase()
-        val saved = AgentPreferenceIntent.genres(memoryStore.listAll(limit = 200), trimmed(args["genre"]))
+        val entries = memoryStore.listAll(limit = 200)
+        val saved = AgentPreferenceIntent.genres(entries, trimmed(args["genre"]))
+        val taste = AgentTasteEvidence(entries)
 
         val scored = ArrayList<ScoredPick>()
         for (media in all) {
@@ -454,7 +456,7 @@ class AgentToolbox(
             if (progress != null && (progress.completed || progress.fractionWatched >= 0.9)) continue
 
             if (media.genres.any { label -> saved.excluded.any { it in label } }) continue
-            var score = rating(media)
+            var score = rating(media) + taste.match(media.overview).score
             val reasons = ArrayList<String>()
             args["genre"].agentString?.let { reasons += it }
             if (preference.isNotEmpty()) {

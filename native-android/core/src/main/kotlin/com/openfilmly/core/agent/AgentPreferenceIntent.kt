@@ -7,9 +7,9 @@ internal object AgentPreferenceIntent {
     private val update = Regex("""(?:把|将|更新|修改)(.+?)(?:改成|改为|换成|设为|为|[:：])(.+)""")
     private val save = Regex("""(?:记住|记一下|保存偏好)[:：，,\s]*(.+)""")
     private val stable = Regex("""以后(?:也)?(?:别再?|不要再?|不再|优先|多)(?:给我)?推荐.+""")
-    private val negative = Regex("不喜欢|讨厌|不看|不想看|不爱看|不要|排除|(?:别再?|不再|不)(?:给我)?推荐")
+    internal val negative = Regex("避免|避雷|不喜欢|讨厌|不看|不想看|不爱看|不要|排除|(?:别再?|不再|不)(?:给我)?推荐")
     private val positive = Regex("喜欢|偏爱|优先推荐|多推荐")
-    private val clauseBreak = Regex("""[，,。；;\n]|但是?|不过|可是|却""")
+    internal val clauseBreak = Regex("""[，,。；;\n]|但是?|不过|可是|却""")
     private val genre = Regex(AgentDiscovery.GENRES)
 
     private fun key(raw: String): String {
@@ -41,7 +41,7 @@ internal object AgentPreferenceIntent {
         val pair = content.split('：', ':', limit = 2)
         if (pair.size == 2) return command("save", key(pair[0]), pair[1])
         val types = genre.findAll(content).map { it.value }.toList()
-        val name = if (types.size == 1 && negative.containsMatchIn(content)) "排除" + types.first() else "观影偏好"
+        val name = if (types.size == 1 && !clauseBreak.containsMatchIn(content) && negative.containsMatchIn(content)) "排除" + types.first() else "观影偏好"
         return command("save", name, content)
     }
 

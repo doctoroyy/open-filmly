@@ -90,6 +90,10 @@ public final class AgentLoop: Sendable {
             await executeRoute(preference, cancelToken: cancelToken, emit: emit)
             return
         }
+        if let schedule = AgentSchedule.parse(trimmed) {
+            await runSchedule(schedule, cancelToken: cancelToken, emit: emit)
+            return
+        }
         if await runCuration(
             prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, emit: emit
         ) { return }
@@ -698,6 +702,71 @@ public final class AgentLoop: Sendable {
 
     // MARK: 多步选片和审批
 
+    private func runSchedule(
+        _ task: AgentSchedule, cancelToken: AgentCancellationToken?, emit: @escaping Emit
+    ) async {
+        var traces: [AgentToolTrace] = []
+        var selected: [AgentResultItem] = []
+        var lines: [String] = []
+        func finish(_ message: String = "", plan: AgentPlan? = nil) {
+            guard !isCancelled(cancelToken) else { return }
+            if let plan { emit(.planProposal(plan)) }
+            let text = (lines + [message]).filter { !$0.isEmpty }.joined(separator: "\n")
+            emit(.textDelta(text))
+            emit(.turnComplete(finalText: text, toolTraces: traces, resultItems: selected, plan: plan))
+        }
+        func invoke(_ name: String, _ args: [String: AnyCodableValue]) async -> AgentToolOutcome {
+            var intermediate: [AgentResultItem] = []
+            return await executeToolStep(
+                name, args, traces: &traces, resultItems: &intermediate, cancelToken: cancelToken, emit: emit
+            )
+        }
+
+        // 模型只负责将每个时段的自然语言要求映射为类型，影片和顺序由片库核对。
+        var answer: String?
+        if task.requiresModel, hasApiKey, let client = llmClient {
+            emit(.thinking("正在理解每个时段想看的类型…"))
+            if let response = try? await client.complete(task.request), response.toolCalls.isEmpty {
+                answer = response.text
+            }
+        }
+        if isCancelled(cancelToken) { return }
+        guard let genres = task.resolve(answer), !genres.isEmpty, genres.count == task.slots.count else {
+            return finish("请明确每个时段的电影类型，例如「周五看喜剧，周六看科幻」。")
+        }
+        var seen = Set<String>()
+        for (slot, genre) in zip(task.slots, genres) {
+            if isCancelled(cancelToken) { return }
+            var filters = AgentDiscovery.parse(slot, recommendation: true)
+            guard (filters["limit"]?.intValue ?? 1) == 1, filters["mediaType"]?.stringValue != "tv" else {
+                return finish("目前每个时段可安排一部电影，请确认各天的要求。")
+            }
+            filters.removeValue(forKey: "preference")
+            filters["genre"] = .string(genre)
+            filters["mediaType"] = .string("movie")
+            filters["limit"] = .int(12)
+            let result = await invoke("recommend_media", filters)
+            if isCancelled(cancelToken) { return }
+            guard result.success else { return finish("「\(slot)」选片失败，\(result.summary)") }
+            guard let movie = result.resultItems.first(where: { item in
+                guard let id = item.mediaId, !id.isEmpty else { return false }
+                return !seen.contains(id)
+            }), let id = movie.mediaId else {
+                return finish("「\(slot)」没有符合条件且不重复的\(genre)电影，未生成片单计划。")
+            }
+            seen.insert(id)
+            selected.append(movie)
+            lines.append("\(slot) → 《\(movie.title)》（\(genre)）")
+        }
+        guard let name = task.name else { return finish() }
+        if isCancelled(cancelToken) { return }
+        let proposal = await invoke("propose_smart_collection", [
+            "collectionName": .string(name), "query": .string("已核对的分时选片结果"),
+            "mediaIds": .array(selected.compactMap(\.mediaId).map(AnyCodableValue.string)),
+        ])
+        finish(formatLocalReply("propose_smart_collection", proposal), plan: proposal.plan)
+    }
+
     private func runCuration(
         prompt: String, history: [AgentModelContextMessage], previousResults: [AgentResultItem],
         cancelToken: AgentCancellationToken?, emit: @escaping Emit
@@ -755,13 +824,13 @@ public final class AgentLoop: Sendable {
                 guard result.success, !result.resultItems.isEmpty else { return finish(result.summary) }
                 candidates = result.resultItems
             }
-            let count = task.count ?? (task.usePrevious ? candidates.count : min(3, candidates.count))
+            var count = task.count ?? (task.usePrevious ? candidates.count : min(3, candidates.count))
             guard candidates.count >= count else {
                 return finish("只找到 \(candidates.count) 部符合条件的影片。要放宽哪些条件？", cards: candidates)
             }
-            if hasApiKey, let client = llmClient {
-                guard candidates.count <= 12 else { return finish("请先将候选缩小到 12 部以内。") }
-                var details: [[String: AnyCodableValue]] = []
+            var details: [[String: AnyCodableValue]] = []
+            if hasApiKey || task.ratingOrder != nil {
+                if task.ratingOrder == nil && candidates.count > 12 { return finish("请先将候选缩小到 12 部以内。") }
                 for item in candidates {
                     guard let id = item.mediaId else { return finish("候选影片缺少标识，请重新找片。") }
                     let detail = await invoke("get_media_detail", ["mediaId": .string(id)])
@@ -769,8 +838,46 @@ public final class AgentLoop: Sendable {
                     guard detail.success else { return finish("候选影片已失效，请重新找片。") }
                     details.append(detail.output)
                 }
+            }
+            if let order = task.ratingOrder {
+                let ranked = order.rankedIndices(details)
+                count = task.count ?? ranked.count
+                let chosen = ranked.prefix(count)
+                candidates = chosen.map { candidates[$0] }
+                details = chosen.map { details[$0] }
+                guard count > 0, candidates.count == count else {
+                    return finish("只有 \(ranked.count) 部影片有有效评分，无法按要求选片。请先补全评分或减少数量。", cards: candidates)
+                }
+                reason = order.explanation
+            }
+            // 有足够的明确匹配时，模型只在这些影片内排序。依据由本地核对的简介生成。
+            var evidenceByID: [String: String] = [:]
+            if task.useTasteEvidence && hasApiKey {
+                let entries = AgentContextPolicy.modelPreferences(memory.output["savedPreferences"]).map { entry in
+                    AgentMemoryEntry(
+                        key: entry["key"]?.stringValue ?? "", content: entry["content"]?.stringValue ?? "",
+                        category: entry["category"]?.stringValue ?? "preference"
+                    )
+                }
+                let profile = AgentTasteEvidence(entries)
+                let supported = details.indices.filter { index in
+                    let evidence = profile.match(details[index]["overview"]?.stringValue)
+                    guard evidence.supported, let id = candidates[index].mediaId else { return false }
+                    evidenceByID[id] = evidence.explanation
+                    return true
+                }
+                if supported.count >= count {
+                    candidates = supported.map { candidates[$0] }
+                    details = supported.map { details[$0] }
+                } else {
+                    evidenceByID.removeAll()
+                }
+            }
+            if task.ratingOrder == nil, hasApiKey, let client = llmClient {
+                guard candidates.count <= 12 else { return finish("请先将候选缩小到 12 部以内。") }
                 let request = AgentCuration.request(
-                    prompt: prompt, history: history, memory: memory.output, details: details, count: count
+                    prompt: prompt, history: history, memory: memory.output, details: details, count: count,
+                    fixedOrder: task.ratingOrder != nil
                 )
                 emit(.thinking("正在比较影片内容和你的要求…"))
                 do {
@@ -792,12 +899,17 @@ public final class AgentLoop: Sendable {
                     guard let decision, response.toolCalls.isEmpty else {
                         return finish("模型返回的片目未通过核对，未生成计划。请从候选中重新选择。", cards: candidates)
                     }
-                    candidates = decision.picks.map { candidates[$0 - 1] }
-                    reason = decision.reason
+                    if task.ratingOrder == nil {
+                        candidates = decision.picks.map { candidates[$0 - 1] }
+                        reason = evidenceByID.isEmpty ? decision.reason : candidates.compactMap { card -> String? in
+                            guard let id = card.mediaId, let hits = evidenceByID[id] else { return nil }
+                            return "《\(card.title)》简介匹配：\(hits)"
+                        }.joined(separator: "；")
+                    }
                 } catch {
                     return finish("模型暂时不可用，保留候选供你选择，未生成计划。", cards: candidates)
                 }
-            } else {
+            } else if task.ratingOrder == nil {
                 candidates = Array(candidates.prefix(count))
                 reason = task.usePrevious ? "本地模式按上一组影片的展示顺序选取。" : "已根据本地观影偏好、观看进度和评分选片。"
             }

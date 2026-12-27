@@ -82,6 +82,10 @@ class AgentTurnLoop(
             executeRoute(it, cancelToken)
             return@flow
         }
+        AgentSchedule.parse(trimmed)?.let {
+            runSchedule(it, cancelToken)
+            return@flow
+        }
         AgentCuration.parse(trimmed)?.let {
             runCuration(it, trimmed, history, previousResults, cancelToken)
             return@flow
@@ -860,6 +864,55 @@ class AgentTurnLoop(
     }
 
     // MARK: 工具步骤
+    private suspend fun FlowCollector<AgentEvent>.runSchedule(task: AgentSchedule, cancelToken: AgentCancellationToken?) {
+        val state = TurnState()
+        val selected = mutableListOf<AgentResultItem>()
+        suspend fun finish(text: String, plan: AgentPlan? = null) {
+            if (isCancelled(cancelToken)) return
+            if (plan != null) emit(AgentEvent.PlanProposal(plan))
+            emit(AgentEvent.TextDelta(text))
+            emit(AgentEvent.TurnComplete(text, state.traces.toList(), selected.toList(), plan))
+        }
+
+        emit(AgentEvent.Thinking("正在分解 ${task.slots.size} 个时段的观影要求…"))
+        val response = if (task.requiresModel && hasApiKey) {
+            try {
+                model?.complete(task.request)?.takeIf { it.toolCalls.isEmpty() }?.text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { null }
+        } else null
+        val genres = task.resolve(response) ?: return finish("请为每个时段指定一种电影类型，例如周五喜剧，周六科幻。")
+        val rows = mutableListOf<String>()
+        for ((index, slot) in task.slots.withIndex()) {
+            if (isCancelled(cancelToken)) return
+            val genre = genres[index]
+            val day = slot.take(if (slot.startsWith("星期")) 3 else 2)
+            emit(AgentEvent.Thinking("正在为$day 查找$genre 电影…"))
+            val args = AgentDiscovery.parse(slot, recommendation = true)
+            if ((args["limit"].agentInt ?: 1) != 1 || args["mediaType"].agentString == "tv") {
+                return finish("目前每个时段可安排一部电影，请确认各天的要求。")
+            }
+            val result = executeToolStep("recommend_media", JsonObject(args - "preference").agentWith(
+                "genre" to genre, "mediaType" to "movie", "limit" to 12,
+            ), state, cancelToken)
+            if (!result.success) return finish(result.summary)
+            val card = result.resultItems.firstOrNull { item ->
+                !item.mediaId.isNullOrBlank() && selected.none { it.mediaId == item.mediaId }
+            } ?: return finish("$day 暂时没有符合条件且不重复的$genre 电影。请调整这一天的要求，尚未生成片单。")
+            selected += card
+            rows += "$day · $genre · 《${card.title}》"
+        }
+        val reply = rows.joinToString("\n")
+        val name = task.name ?: return finish(reply)
+        if (isCancelled(cancelToken)) return
+        val result = executeToolStep("propose_smart_collection", AgentJson.obj(
+            "collectionName" to name, "mediaIds" to selected.map { it.mediaId }, "query" to reply,
+        ), state, cancelToken)
+        if (!result.success || result.plan == null) return finish(result.summary)
+        finish("$reply\n片单「$name」等待你审批后创建。", result.plan)
+    }
+
     private suspend fun FlowCollector<AgentEvent>.runCuration(
         task: AgentCuration, prompt: String, history: List<AgentModelContextMessage>,
         previousResults: List<AgentResultItem>, cancelToken: AgentCancellationToken?,
@@ -914,7 +967,15 @@ class AgentTurnLoop(
             detail.output
         }
         if (isCancelled(cancelToken)) return
-        val scope = if (ratingOrder == null) candidates.indices.toList() else {
+        val supported = if (task.useTasteEvidence && client != null) {
+            val profile = AgentTasteEvidence(requireNotNull(memory).output["savedPreferences"].agentObjectList.map {
+                AgentMemoryEntry(it["key"].agentString.orEmpty(), it["content"].agentString.orEmpty(),
+                    it["category"].agentString.orEmpty())
+            })
+            evidence.indices.associateWith { profile.match(evidence[it]["overview"].agentString) }
+                .filterValues { it.supported }.takeIf { it.size >= count }
+        } else null
+        val scope = if (ratingOrder == null) supported?.keys?.toList() ?: candidates.indices.toList() else {
             val ranked = evidence.indices.mapNotNull { index ->
                 val score = evidence[index]["rating"].agentDouble ?: return@mapNotNull null
                 if (score <= 0 || score > 10 || !score.isFinite()) return@mapNotNull null
@@ -925,9 +986,9 @@ class AgentTurnLoop(
             ranked.map { it.first }
         }
         var selected = scope.take(count).map { candidates[it] }
-        if (client != null) {
+        if (client != null && ratingOrder == null) {
             val options = scope.mapIndexed { number, index -> AgentCuration.evidence(number + 1, evidence[index]) }
-            val request = AgentCuration.request(prompt, if (ratingOrder == null) history else emptyList(), requireNotNull(memory).output, options, count)
+            val request = AgentCuration.request(prompt, history, requireNotNull(memory).output, options, count)
             fun verify(output: AgentModelResponse) = if (output.toolCalls.isNotEmpty()) null
                 else AgentCuration.validate(output.text, options.size, count)
             val choice = try {
@@ -944,8 +1005,13 @@ class AgentTurnLoop(
             } catch (_: Exception) {
                 return finish("模型暂时不可用，保留候选供你选择，未生成计划。", candidates)
             } ?: return finish("模型返回的片目未通过核对，未生成计划。请从候选中重新选择。", candidates)
-            if (ratingOrder == null) selected = choice.first.map { candidates[scope[it]] }
-            reason = choice.second
+            selected = choice.first.map { candidates[scope[it]] }
+            if (supported != null) {
+                reason = choice.first.joinToString("；") {
+                    val index = scope[it]
+                    "《${candidates[index].title}》简介匹配：" + supported.getValue(index).hits.take(3).joinToString("、")
+                }
+            } else reason = choice.second
         }
         if (isCancelled(cancelToken)) return
         val reply = selected.joinToString(" → ") { "《${it.title}》" } + "\n" + reason

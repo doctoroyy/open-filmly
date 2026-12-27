@@ -7,8 +7,8 @@ enum AgentPreferenceIntent {
     private static let update = AgentRegex.make(#"^(?:把|将|更新|修改)(.+?)(?:改成|改为|换成|设为|为|[:：])(.+)$"#)
     private static let save = AgentRegex.make(#"^(?:记住|记一下|保存偏好)[:：，,\s]*(.+)$"#)
     private static let stable = AgentRegex.make(#"^以后(?:也)?(?:别再?|不要再?|不再|优先|多)(?:给我)?推荐.+"#)
-    private static let negative = AgentRegex.make("不喜欢|讨厌|不看|不想看|不爱看|不要|排除|(?:别再?|不再|不)(?:给我)?推荐")
-    private static let clauseBreak = AgentRegex.make(#"[，,。；;\n]|但是?|不过|可是|却"#)
+    static let negative = AgentRegex.make("避免|不喜欢|讨厌|不看|不想看|不爱看|不要|排除|(?:别再?|不再|不)(?:给我)?推荐")
+    static let clauseBreak = AgentRegex.make(#"[，,。；;\n]|但是?|不过|可是|却"#)
     private static let genre = AgentRegex.make(AgentDiscovery.genres)
 
     private static func key(_ raw: String) -> String {
@@ -42,7 +42,7 @@ enum AgentPreferenceIntent {
         let pair = content.split(maxSplits: 1, whereSeparator: { $0 == "：" || $0 == ":" })
         if pair.count == 2 { return command("save", name: key(String(pair[0])), content: String(pair[1])) }
         let types = AgentRegex.allMatches(genre, content)
-        let name = types.count == 1 && AgentRegex.matches(negative, content) ? "排除" + types[0] : "观影偏好"
+        let name = types.count == 1 && !AgentRegex.matches(clauseBreak, content) && AgentRegex.matches(negative, content) ? "排除" + types[0] : "观影偏好"
         return command("save", name: name, content: content)
     }
 

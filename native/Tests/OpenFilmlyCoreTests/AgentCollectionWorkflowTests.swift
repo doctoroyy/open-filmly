@@ -20,6 +20,7 @@ final class AgentCollectionWorkflowTests: XCTestCase {
         try await library.upsertAllMedia([
             item("watched", "已看", "9.9"), item("series", "连载", "9.8", "科幻", .tv),
             item("comedy", "喜剧", "9.7", "喜剧"), item("low", "低分", "7.9"),
+            item("unknown", "无评分", ""),
             item("first", "星际穿越", "9.4"), item("second", "月球", "8.6"), item("third", "深空", "8.1"),
         ])
         try await progress.upsertProgress(PlaybackProgress(mediaId: "watched", positionMs: 420_000, durationMs: 9_000_000))
@@ -81,5 +82,92 @@ final class AgentCollectionWorkflowTests: XCTestCase {
         XCTAssertNil(plan)
         let runs = try await plans.runs.list()
         XCTAssertTrue(runs.isEmpty)
+    }
+
+    func testOfflineRatingOrderUsesLibraryDetailsAndOnlyProposesTheSelectedIDs() async throws {
+        let (loop, _) = try await makeLoop()
+        let cards = [
+            AgentResultItem(title: "无评分", subtitle: "★ 1.0", mediaId: "unknown"),
+            AgentResultItem(title: "星际穿越", subtitle: "★ 2.0", mediaId: "first"),
+            AgentResultItem(title: "月球", subtitle: "★ 9.9", mediaId: "second"),
+        ]
+        let prompt = "从这几部里选一部评分更低的，建一个叫「周末」的片单"
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: prompt, previousResults: cards) { events.append(event) }
+        guard case .turnComplete(let text, let traces, let selected, let plan)? = events.last else {
+            return XCTFail("未返回评分选片结果")
+        }
+        XCTAssertEqual(traces.filter { $0.toolName == "get_media_detail" }.count, 3)
+        XCTAssertTrue(text.contains("从低到高"))
+        XCTAssertEqual(selected.compactMap(\.mediaId), ["second"])
+        XCTAssertEqual(plan?.preview.compactMap(\.mediaId), ["second"])
+
+        events.removeAll()
+        for await event in loop.runTurn(prompt: "从这些中选两部评分的最高的", previousResults: Array(cards.reversed())) {
+            events.append(event)
+        }
+        guard case .turnComplete(_, _, let descending, _)? = events.last else { return XCTFail() }
+        XCTAssertEqual(descending.compactMap(\.mediaId), ["first", "second"])
+    }
+
+    func testInsufficientRatingsCannotProduceAnApprovalPlan() async throws {
+        let (loop, plans) = try await makeLoop()
+        let cards = [
+            AgentResultItem(title: "无评分", mediaId: "unknown"),
+            AgentResultItem(title: "月球", mediaId: "second"),
+        ]
+        var events: [AgentEvent] = []
+        let prompt = "从这几部里选两部评分最低的，建一个叫「周末」的片单"
+        for await event in loop.runTurn(prompt: prompt, previousResults: cards) { events.append(event) }
+        guard case .turnComplete(let text, let traces, _, let plan)? = events.last else { return XCTFail() }
+        XCTAssertTrue(text.contains("有效评分"))
+        XCTAssertFalse(traces.contains { $0.toolName == "propose_smart_collection" })
+        XCTAssertNil(plan)
+        let runs = try await plans.runs.list()
+        XCTAssertTrue(runs.isEmpty)
+    }
+
+    private struct ScheduleClient: LlmClient {
+        let providerId = "test"
+        let modelName = "schedule-test"
+        let text: String
+
+        func complete(_ request: LlmRequest) async throws -> LlmResponse {
+            XCTAssertTrue(request.tools.isEmpty)
+            return LlmResponse(text: text)
+        }
+    }
+
+    func testScheduleOnlyProposesExactMoviesInSlotOrder() async throws {
+        let (local, _) = try await makeLoop()
+        let client = ScheduleClient(text: #"{"genres":["喜剧","科幻"]}"#)
+        let loop = AgentLoop(toolbox: local.toolbox, llmClient: client)
+        let prompt = "帮我安排周末，周五想笑一笑，周六想探索外太空，建个叫「双片夜」的片单"
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: prompt) { events.append(event) }
+        guard case .turnComplete(let text, let traces, let cards, let plan)? = events.last else { return XCTFail() }
+        XCTAssertEqual(traces.map(\.toolName), ["recommend_media", "recommend_media", "propose_smart_collection"])
+        XCTAssertEqual(cards.compactMap(\.mediaId), ["comedy", "first"])
+        XCTAssertTrue(text.contains("周五") && text.contains("周六"))
+        XCTAssertEqual(plan?.preview.compactMap(\.mediaId), ["comedy", "first"])
+        XCTAssertEqual(plan?.parameters["name"]?.stringValue, "双片夜")
+    }
+
+    func testScheduleDoesNotRepeatMoviesOrCreatePartialPlans() async throws {
+        let (loop, plans) = try await makeLoop()
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: "安排周五看没看过的科幻片，周六看没看过的科幻片") { events.append(event) }
+        guard case .turnComplete(_, _, let movies, let plan)? = events.last else { return XCTFail() }
+        XCTAssertEqual(movies.compactMap(\.mediaId), ["first", "second"])
+        XCTAssertNil(plan)
+        events.removeAll()
+        for await event in loop.runTurn(prompt: "安排周五喜剧，周六喜剧，建个叫「双片夜」的片单") { events.append(event) }
+        guard case .turnComplete(let text, let traces, let partial, let incomplete)? = events.last else { return XCTFail() }
+        XCTAssertEqual(partial.compactMap(\.mediaId), ["comedy"])
+        XCTAssertTrue(text.contains("周六"))
+        XCTAssertNil(incomplete)
+        XCTAssertFalse(traces.contains { $0.toolName == "propose_smart_collection" })
+        let saved = try await plans.runs.list()
+        XCTAssertTrue(saved.isEmpty)
     }
 }
