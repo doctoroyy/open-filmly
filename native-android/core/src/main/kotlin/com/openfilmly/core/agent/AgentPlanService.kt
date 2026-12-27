@@ -101,6 +101,7 @@ class AgentPlanService(
         operation: AgentPlanOperation,
         query: String = "",
         collectionName: String? = null,
+        selectedIds: List<String>? = null,
     ): AgentPlan {
         val media = mediaRepository.fetchAllRaw()
         val metadataMatches = ArrayList<JsonObject>()
@@ -110,7 +111,16 @@ class AgentPlanService(
             AgentPlanOperation.BATCH_SUBTITLES -> subtitleCandidates(media, query)
             AgentPlanOperation.FIND_DUPLICATES -> duplicateCandidates(media)
             AgentPlanOperation.INSPECT_LOW_QUALITY -> media.filter(::isLowQuality)
-            AgentPlanOperation.SMART_COLLECTION, AgentPlanOperation.CUSTOM_FILTER -> collectionCandidates(media, query)
+            AgentPlanOperation.SMART_COLLECTION, AgentPlanOperation.CUSTOM_FILTER -> {
+                if (selectedIds == null) collectionCandidates(media, query)
+                else {
+                    if (selectedIds.size !in 1..50 || selectedIds.distinct().size != selectedIds.size) {
+                        throw AgentPlanError("请选择 1 至 50 部不重复的影片")
+                    }
+                    val byId = media.associateBy { it.id }
+                    selectedIds.map { byId[it] ?: throw AgentPlanError("影片已失效，请重新选片") }
+                }
+            }
             AgentPlanOperation.REMATCH_METADATA -> metadataRematchCandidates(media, query, metadataMatches)
             AgentPlanOperation.REBUILD_INTELLIGENCE_INDEX -> intelligenceRepairCandidates(media, query)
             AgentPlanOperation.LIST_UNWATCHED -> unwatchedCandidates(media)

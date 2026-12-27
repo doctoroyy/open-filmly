@@ -6,7 +6,7 @@ import com.openfilmly.core.agent.AgentCancellationToken
 import com.openfilmly.core.agent.AgentErrorKind
 import com.openfilmly.core.agent.AgentEvent
 import com.openfilmly.core.agent.AgentLlmClientGateway
-import com.openfilmly.core.agent.AgentModelContextMessage
+import com.openfilmly.core.agent.AgentContextPolicy
 import com.openfilmly.core.agent.AgentPlan
 import com.openfilmly.core.agent.AgentPlanError
 import com.openfilmly.core.agent.AgentPlanRun
@@ -966,7 +966,7 @@ class DesktopAppState(
                 )
                 val fullMsgs = agentConversationStore.listMessages(convId)
                 val priorMsgs = fullMsgs.filter { it.id != userMsg.id }
-                val boundedHistory = buildAgentModelContext(priorMsgs)
+                val boundedHistory = AgentContextPolicy.modelHistory(priorMsgs, convId)
                 val previousResults = priorMsgs.previousAgentResults()
                 val convs = agentConversationStore.list()
 
@@ -1297,18 +1297,6 @@ class DesktopAppState(
         if (error is AgentPlanError) return error.message
         return LlmHttpSupport.sanitizeErrorText(LlmHttpSupport.describe(error))
     }
-
-    private fun buildAgentModelContext(messages: List<AgentConversationMessage>): List<AgentModelContextMessage> =
-        messages.filter {
-            it.status == AgentConversationMessageStatus.COMPLETED &&
-                (it.role == AgentConversationRole.USER || it.role == AgentConversationRole.ASSISTANT) &&
-                it.content.trim().isNotEmpty()
-        }.takeLast(12).map {
-            AgentModelContextMessage(
-                isModel = it.role == AgentConversationRole.ASSISTANT,
-                content = it.content
-            )
-        }
 
     private fun mergeAgentResultItems(
         existing: List<AgentResultItem>,

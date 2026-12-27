@@ -63,6 +63,68 @@ import org.junit.Test
  * 逐条移植自 Swift `AgentSessionRuntimeTests.swift`。
  */
 class AgentSessionRuntimeTests {
+    @Test
+    fun curationBindsExactIdsAndStopsOnShortage() = runTest {
+        val f = makeFixture()
+        try {
+            f.seedDiscoveryLibrary()
+            val loop = AgentTurnLoop(f.toolbox, isEntitled = false)
+            suspend fun ask(text: String, cards: List<AgentResultItem> = emptyList()) =
+                loop.runTurn(text, previousResults = cards).toList().last() as AgentEvent.TurnComplete
+            val prompt = "按我的口味，选两部高分未看的科幻电影，建一个叫「周末」的片单"
+            val result = ask(prompt)
+            assertEquals(listOf("get_watch_memory", "recommend_media", "propose_smart_collection"),
+                result.toolTraces.map { it.toolName })
+            assertEquals(listOf("m-space","m-moon"), result.plan?.preview?.map { it.mediaId })
+            assertNull(ask(prompt.replace("两部", "三部")).plan)
+            val copy = "把这几部建成「周末」片单"
+            assertNull(ask(copy).plan)
+            assertEquals(listOf("m-moon"), ask("从这几部里选一部评分更低的", result.resultItems).resultItems.map { it.mediaId })
+            assertEquals(listOf("m-space"), ask("从这些里选一部9分以上的", result.resultItems).resultItems.map { it.mediaId })
+            assertEquals(listOf("m-moon","m-space"), ask(copy, result.resultItems.reversed()).plan?.preview?.map { it.mediaId })
+            assertNull(ask(copy, listOf(AgentResultItem(title="失效", mediaId="gone"))).plan)
+            assertTrue(f.planService.collections.fetchAll().isEmpty())
+        } finally { f.close() }
+    }
+
+    @Test
+    fun liveCurationFromReopenedConversation() = kotlinx.coroutines.runBlocking {
+        val modelName = System.getenv("FILMLY_LIVE_MODEL")
+        org.junit.Assume.assumeTrue(!modelName.isNullOrBlank())
+        val f = makeFixture()
+        try {
+            f.seedDiscoveryLibrary()
+            val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+            AgentTurnLoop(f.toolbox).runTurn("记住我喜欢科幻电影").toList()
+            val store = AgentConversationStore(f.intelDb)
+            val cid = store.create(id = "curation", title = "家庭放映").id
+            val prompt = "按我的口味，推荐两部高分未看的科幻电影"
+            val first = AgentTurnLoop(f.toolbox, gateway).runTurn(prompt).toList().last() as AgentEvent.TurnComplete
+            println("$prompt → ${first.finalText} ${first.toolTraces.map { it.toolName }}")
+            assertTrue(first.finalText, first.finalText.contains("→"))
+            assertEquals(setOf("m-space","m-moon"), first.resultItems.map { it.mediaId }.toSet())
+            store.appendMessage(cid, id = "u1", role = AgentConversationRole.USER, content = prompt)
+            store.appendMessage(cid, id = "a1", role = AgentConversationRole.ASSISTANT, content = first.finalText,
+                resultItems = first.resultItems, toolTraces = first.toolTraces)
+            val restored = AgentConversationStore(f.intelDb).listMessages(cid)
+            val history = com.openfilmly.core.agent.AgentContextPolicy.modelHistory(restored, cid)
+            val followUp = "从这几部里选一部评分更低的，建一个叫「周末」的片单"
+            val last = AgentTurnLoop(f.toolbox, gateway).runTurn(followUp, history, restored.last().items)
+                .toList().last() as AgentEvent.TurnComplete
+            println("$followUp → ${last.finalText} ${last.toolTraces.map { it.toolName }}")
+            val plan = requireNotNull(last.plan) { last.finalText }
+            assertEquals(listOf("m-moon"), plan.preview.map { it.mediaId })
+            assertTrue(f.planService.collections.fetchAll().isEmpty())
+            f.planService.confirm(plan.id)
+            f.planService.execute(plan.id)
+            assertEquals(listOf("m-moon"), f.planService.collections.fetchAll().single().mediaIds)
+            f.planService.undo(plan.id)
+            assertTrue(f.planService.collections.fetchAll().isEmpty())
+            println("verified approval → [m-moon] → undo → []")
+        } finally { f.close() }
+    }
+
 
     private class Fixture(
         val appDb: AppDatabase,

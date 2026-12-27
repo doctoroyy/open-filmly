@@ -68,7 +68,15 @@ class AgentToolbox(
     private val quickSearch = LibraryQuickSearchService(mediaRepository, intelligenceStore)
 
     val modelToolDeclarations: List<AgentModelToolDeclaration>
-        get() = definitions.map { it.modelDeclaration }
+        get() = definitions.map {
+            if (it.name != "remember_preference") it.modelDeclaration else AgentModelToolDeclaration(
+                name = it.name, description = "只读查看长期观影偏好。修改由用户在客户端直接发起。",
+                parametersJsonSchema = schema(
+                    mapOf("action" to property("string", "查看已保存的偏好", enumValues = listOf("list"))),
+                    required = listOf("action"),
+                ),
+            )
+        }
 
     // MARK: 调度
 
@@ -156,7 +164,7 @@ class AgentToolbox(
             "rating" -> MediaSort.RATING
             else -> MediaSort.TITLE
         }
-        val limit = (args["limit"].agentInt ?: 12).coerceIn(1, 30)
+        val limit = (args["limit"].agentInt ?: 12).coerceIn(1, if ("mediaIds" in args) 50 else 30)
         val progressByMedia = progressRepository.getAll()
         val started = progressRepository.startedMediaIds(progressByMedia)
         val eligible = discoveryCandidates(args, started)
@@ -397,6 +405,9 @@ class AgentToolbox(
             topGenres = genreCounts.entries.sortedByDescending { it.value }.take(5).map { it.key }
         }
 
+        val saved = memoryStore.listAll(limit = 20).map {
+            mapOf("key" to it.key, "content" to it.content, "category" to it.category)
+        }
         val summaryText = if (continuePayload.isNotEmpty()) {
             "读取到 ${continuePayload.size} 部继续观看记录，常看类型：" +
                 if (topGenres.isEmpty()) "暂无" else topGenres.take(3).joinToString("、")
@@ -412,6 +423,7 @@ class AgentToolbox(
                 "continueWatching" to continuePayload,
                 "topGenres" to topGenres,
                 "memory" to memoryPayload,
+                "savedPreferences" to saved,
             ),
             resultItems = resultItems,
         )
@@ -433,6 +445,7 @@ class AgentToolbox(
         val started = progressRepository.startedMediaIds(progressByMedia)
         val all = discoveryCandidates(args, started)
         val lowerPreference = preference.lowercase()
+        val saved = AgentPreferenceIntent.genres(memoryStore.listAll(limit = 200), trimmed(args["genre"]))
 
         val scored = ArrayList<ScoredPick>()
         for (media in all) {
@@ -440,6 +453,7 @@ class AgentToolbox(
             val watched = media.id in started
             if (progress != null && (progress.completed || progress.fractionWatched >= 0.9)) continue
 
+            if (media.genres.any { label -> saved.excluded.any { it in label } }) continue
             var score = rating(media)
             val reasons = ArrayList<String>()
             args["genre"].agentString?.let { reasons += it }
@@ -451,6 +465,10 @@ class AgentToolbox(
                     score += 6.0
                     reasons += "贴合“$preference”"
                 }
+            }
+            media.genres.firstOrNull { label -> saved.liked.any { it in label } }?.let { liked ->
+                score += 5.0
+                reasons += "已保存偏好 $liked"
             }
             media.genres.firstOrNull { it in favoriteGenres }?.let { favoriteGenre ->
                 score += 3.0
@@ -599,6 +617,7 @@ class AgentToolbox(
             AgentPlanOperation.SMART_COLLECTION,
             query = query,
             collectionName = collectionName.ifEmpty { null },
+            selectedIds = args["mediaIds"]?.agentStringList,
         )
         return AgentToolOutcome(
             success = true,
@@ -970,19 +989,21 @@ class AgentToolbox(
                 )
             }
 
-            else -> {
+            "list" -> {
                 val entries = memoryStore.listAll(limit = 30)
                 val payload = entries.map {
                     mapOf("key" to it.key, "content" to it.content, "category" to it.category)
                 }
                 AgentToolOutcome(
                     success = true,
-                    summary = if (entries.isEmpty()) "当前还没有手动保存的长期观影偏好" else "已保存 ${entries.size} 条长期观影偏好",
+                    summary = if (entries.isEmpty()) "当前还没有手动保存的长期观影偏好"
+                        else entries.joinToString("\n", prefix = "已保存的长期观影偏好：\n") { "· ${it.key}：${it.content}" },
                     output = AgentJson.wrap(
                         mapOf("action" to "list", "count" to entries.size, "entries" to payload)
                     ) as JsonObject,
                 )
             }
+            else -> AgentToolOutcome(false, "请选择保存、查看或忘记偏好。", AgentJson.obj("error" to "invalid_action"))
         }
     }
 

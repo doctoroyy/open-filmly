@@ -78,6 +78,14 @@ class AgentTurnLoop(
             runSlashCommand(slash, cancelToken)
             return@flow
         }
+        AgentPreferenceIntent.route(trimmed)?.let {
+            executeRoute(it, cancelToken)
+            return@flow
+        }
+        AgentCuration.parse(trimmed)?.let {
+            runCuration(it, trimmed, history, previousResults, cancelToken)
+            return@flow
+        }
         // 1b. 仅针对上一条回复的结果卡片定位序号追问，不让模型猜测影片 ID
         val selection = AgentResultSelection.parse(trimmed)
         if (selection != null) {
@@ -377,6 +385,16 @@ class AgentTurnLoop(
                             "success" to item.outcome.success,
                             "summary" to item.outcome.summary,
                         )
+                        if (item.call.name in setOf("get_watch_memory", "remember_preference")) {
+                            val key = if (item.call.name == "get_watch_memory") "savedPreferences" else "entries"
+                            val safe = payload[key].agentObjectList.filterNot { entry ->
+                                entry.values.any { AgentContextPolicy.hasLocation.containsMatchIn(it.agentString.orEmpty()) }
+                            }
+                            payload = payload.agentWith(key to safe)
+                            if (key == "entries" && item.outcome.success) {
+                                payload = payload.agentWith("count" to safe.size, "summary" to "读取到 ${safe.size} 条可用偏好")
+                            }
+                        }
                         if (item.warningNotice != null) {
                             payload = payload.agentWith("loopWarning" to item.warningNotice)
                         }
@@ -562,6 +580,13 @@ class AgentTurnLoop(
         return JsonObject(args + constraints)
     }
 
+    private fun validateModelCall(name: String, args: JsonObject): String? {
+        if (name == "remember_preference" && args["action"].agentString != "list") {
+            return "长期偏好只能由用户通过明确的记住、修改或忘记指令更改。"
+        }
+        return AgentToolPreflight.validate(name, args, AgentToolbox.definitions)
+    }
+
     private suspend fun FlowCollector<AgentEvent>.executeToolBatch(
         calls: List<AgentModelToolCall>,
         constraints: JsonObject?,
@@ -608,7 +633,7 @@ class AgentTurnLoop(
 
             emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
 
-            val validationError = AgentToolPreflight.validate(call.name, args, AgentToolbox.definitions)
+            val validationError = validateModelCall(call.name, args)
             if (validationError != null) {
                 val isUnknown = AgentToolbox.find(call.name) == null
                 loopDetector.record(call.name, args, validationError, isUnknown)
@@ -723,7 +748,7 @@ class AgentTurnLoop(
         val displayName = AgentToolbox.displayName(call.name)
         val encodedArgs = AgentJson.encode(args)
 
-        val validationError = AgentToolPreflight.validate(call.name, args, AgentToolbox.definitions)
+        val validationError = validateModelCall(call.name, args)
         if (validationError != null) {
             val isUnknown = AgentToolbox.find(call.name) == null
             loopDetector.record(call.name, args, validationError, isUnknown)
@@ -835,6 +860,103 @@ class AgentTurnLoop(
     }
 
     // MARK: 工具步骤
+    private suspend fun FlowCollector<AgentEvent>.runCuration(
+        task: AgentCuration, prompt: String, history: List<AgentModelContextMessage>,
+        previousResults: List<AgentResultItem>, cancelToken: AgentCancellationToken?,
+    ) {
+        val state = TurnState()
+        suspend fun finish(text: String, cards: List<AgentResultItem> = emptyList(), plan: AgentPlan? = null) {
+            if (isCancelled(cancelToken)) return
+            if (plan != null) emit(AgentEvent.PlanProposal(plan))
+            emit(AgentEvent.TextDelta(text))
+            emit(AgentEvent.TurnComplete(text, state.traces.toList(), cards, plan))
+        }
+        suspend fun step(name: String, args: JsonObject = AgentJson.emptyObject) =
+            executeToolStep(name, args, state, cancelToken)
+
+        if (task.previous && previousResults.none { !it.mediaId.isNullOrBlank() }) {
+            return finish("上一条回复没有可选的影片，请先搜索或推荐一组影片。")
+        }
+        if (task.count != null && task.count !in 1..12) return finish("一次可挑选 1 至 12 部影片。")
+        val client = model.takeIf { hasApiKey && !task.copyAll }
+        emit(AgentEvent.Thinking(if (task.copyAll) "正在核对上轮片目…" else "正在读取偏好、筛选候选并安排观影顺序…"))
+        val memory = if (task.copyAll) null else step("get_watch_memory")
+        if (isCancelled(cancelToken)) return
+        if (memory?.success == false) return finish(memory.summary)
+        val candidates = if (task.previous) {
+            val cards = previousResults.filter { !it.mediaId.isNullOrBlank() }.distinctBy { it.mediaId }
+            if ((task.filters - "limit").isEmpty()) cards else {
+                if (cards.size > 50) return finish("请先将候选缩小到 50 部以内。")
+                val matches = step("search_library", task.filters.agentWith(
+                    "limit" to 50, "mediaIds" to cards.map { it.mediaId },
+                ))
+                if (!matches.success || matches.resultItems.isEmpty()) return finish(matches.summary)
+                val allowed = matches.resultItems.mapNotNull { it.mediaId }.toSet()
+                cards.filter { it.mediaId in allowed }
+            }
+        } else {
+            val result = step("recommend_media", task.filters.agentWith("limit" to if (client == null) task.count ?: 3 else 12))
+            if (!result.success || result.resultItems.isEmpty()) return finish(result.summary)
+            result.resultItems
+        }
+        if (isCancelled(cancelToken)) return
+        val count = task.count ?: if (task.previous) candidates.size else minOf(3, candidates.size)
+        if (candidates.size < count) return finish("只找到 ${candidates.size} 部符合条件的影片。要放宽哪些条件？", candidates)
+        val ratingOrder = if (task.previous && !task.copyAll) {
+            Regex("评分的?(?:更|最)(低|高)").find(prompt)?.groupValues?.get(1)
+        } else null
+        if ((client != null || ratingOrder != null) && candidates.size > 12) return finish("请先将候选缩小到 12 部以内。")
+        var reason = if (task.previous) "沿用上轮片目顺序。" else "已按本地偏好和评分排序。"
+        val evidence = if (client == null && ratingOrder == null) emptyList() else candidates.map { card ->
+            if (isCancelled(cancelToken)) return
+            val detail = step("get_media_detail", AgentJson.obj("mediaId" to card.mediaId))
+            if (!detail.success) return finish(detail.summary)
+            detail.output
+        }
+        if (isCancelled(cancelToken)) return
+        val scope = if (ratingOrder == null) candidates.indices.toList() else {
+            val ranked = evidence.indices.mapNotNull { index ->
+                val score = evidence[index]["rating"].agentDouble ?: return@mapNotNull null
+                if (score <= 0 || score > 10 || !score.isFinite()) return@mapNotNull null
+                index to if (ratingOrder == "低") score else -score
+            }.sortedBy { it.second }.take(count)
+            if (ranked.size < count) return finish("有明确评分的影片不足，未生成计划。", candidates)
+            reason = "已按评分从${if (ratingOrder == "低") "低到高" else "高到低"}筛选。"
+            ranked.map { it.first }
+        }
+        var selected = scope.take(count).map { candidates[it] }
+        if (client != null) {
+            val options = scope.mapIndexed { number, index -> AgentCuration.evidence(number + 1, evidence[index]) }
+            val request = AgentCuration.request(prompt, if (ratingOrder == null) history else emptyList(), requireNotNull(memory).output, options, count)
+            fun verify(output: AgentModelResponse) = if (output.toolCalls.isNotEmpty()) null
+                else AgentCuration.validate(output.text, options.size, count)
+            val choice = try {
+                val first = client.complete(request)
+                if (isCancelled(cancelToken)) return
+                verify(first) ?: run {
+                    emit(AgentEvent.Thinking("正在复核候选编号与数量…"))
+                    val correction = AgentModelMessage(AgentModelRole.USER,
+                        "上次格式或数量有误。picks 必须是 $count 个不重复整数，范围 1 至 ${options.size}，reason 为中文字符串。")
+                    verify(client.complete(request.copy(messages = request.messages + correction)))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return finish("模型暂时不可用，保留候选供你选择，未生成计划。", candidates)
+            } ?: return finish("模型返回的片目未通过核对，未生成计划。请从候选中重新选择。", candidates)
+            if (ratingOrder == null) selected = choice.first.map { candidates[scope[it]] }
+            reason = choice.second
+        }
+        if (isCancelled(cancelToken)) return
+        val reply = selected.joinToString(" → ") { "《${it.title}》" } + "\n" + reason
+        val name = task.name ?: return finish(reply, selected)
+        val proposed = step("propose_smart_collection", AgentJson.obj(
+            "collectionName" to name, "mediaIds" to selected.map { it.mediaId }, "query" to "已核对的选片结果",
+        ))
+        if (!proposed.success || proposed.plan == null) return finish(proposed.summary, selected)
+        finish("$reply\n「$name」共 ${selected.size} 部，等待你审批后创建。", selected, proposed.plan)
+    }
+
 
     private suspend fun FlowCollector<AgentEvent>.executeToolStep(
         toolName: String,
@@ -906,13 +1028,17 @@ class AgentTurnLoop(
                 }
             }
 
+            "remember_preference" -> result.summary
             "get_watch_memory" -> {
+                val saved = out["savedPreferences"].agentObjectList.take(5).joinToString("\n") {
+                    "· ${it["key"].agentString}：${it["content"].agentString}"
+                }
                 val topGenres = out["topGenres"].agentStringList
                 val genreText = if (topGenres.isEmpty()) "暂无明显偏好" else topGenres.take(4).joinToString("、")
                 "观看记忆摘要：\n" +
                     "· 正在追看 / 可继续播放：${int("continueWatchingCount")} 部\n" +
                     "· 常看类型：$genreText\n" +
-                    "点击下方条目可直接续播。"
+                    (if (saved.isEmpty()) "" else "$saved\n") + "点击下方条目可直接续播。"
             }
 
             "recommend_media" -> {
@@ -1033,6 +1159,7 @@ class AgentTurnLoop(
         private val quotedName = Regex("""[《「"“](.+?)[》」"”]""")
 
         fun routeLocalIntent(prompt: String): LocalToolRoute? {
+            AgentPreferenceIntent.route(prompt)?.let { return it }
             val lower = prompt.lowercase()
 
             // 破坏性删除意图：绝不静默删文件，改为只读重复/体检报告

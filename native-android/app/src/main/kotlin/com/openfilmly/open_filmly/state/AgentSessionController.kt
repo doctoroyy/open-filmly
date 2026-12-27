@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.openfilmly.core.agent.AgentCancellationToken
+import com.openfilmly.core.agent.AgentContextPolicy
 import com.openfilmly.core.agent.AgentErrorKind
 import com.openfilmly.core.agent.AgentEvent
 import com.openfilmly.core.agent.AgentLlmClientGateway
@@ -374,7 +375,7 @@ class AgentSessionController internal constructor(
             )
             val history = store.listMessages(activeConversationId)
             val priorMessages = history.filter { it.id != userMessage.id }
-            boundedHistory = boundedContext(priorMessages)
+            boundedHistory = AgentContextPolicy.modelHistory(priorMessages, activeConversationId)
             previousResults = priorMessages.previousAgentResults()
             val list = store.list()
 
@@ -807,21 +808,6 @@ class AgentSessionController internal constructor(
         private fun describe(error: Throwable): String {
             if (error is AgentPlanError) return error.message
             return LlmHttpSupport.sanitizeErrorText(LlmHttpSupport.describe(error))
-        }
-
-        /** 只把最近 12 条已完成的用户 / 助手可见文本回传给模型。 */
-        private fun boundedContext(messages: List<AgentConversationMessage>): List<AgentModelContextMessage> {
-            val visible = messages.filter {
-                it.status == AgentConversationMessageStatus.COMPLETED &&
-                    (it.role == AgentConversationRole.USER || it.role == AgentConversationRole.ASSISTANT) &&
-                    it.content.trim().isNotEmpty()
-            }
-            return visible.takeLast(12).map {
-                AgentModelContextMessage(
-                    isModel = it.role == AgentConversationRole.ASSISTANT,
-                    content = it.content
-                )
-            }
         }
 
         private fun mergeResultItems(
