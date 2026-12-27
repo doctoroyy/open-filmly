@@ -49,7 +49,7 @@ public struct AgentWorkbenchView: View {
         guard let first = message.items.first, let id = first.mediaId, !id.isEmpty else {
             return ["查看已接入片源", "查看我的观看记忆与口味"]
         }
-        let saved = appState.allMedia.first { $0.id == id }?.isFavorite ?? (first.metadata["isFavorite"] == "true")
+        let saved = appState.media(byId: id)?.isFavorite ?? (first.metadata["isFavorite"] == "true")
         var choices = ["播放第一部", saved ? "取消收藏第一部" : "收藏第一部"]
         if message.items.count > 1, let secondId = message.items[1].mediaId, !secondId.isEmpty {
             choices.append("播放第二部")

@@ -102,6 +102,18 @@ jobs:
         working-directory: native
         run: xcodegen generate
 
+      - name: Install sentry-cli for dSYM upload
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if [[ -z "${SENTRY_AUTH_TOKEN}" ]]; then
+            echo "::warning::Repository secret SENTRY_AUTH_TOKEN is not set; Sentry dSYM upload will be skipped."
+            exit 0
+          fi
+          curl -sL https://sentry.io/get-cli/ | INSTALL_DIR="${RUNNER_TEMP}/sentry-cli-bin" sh
+          echo "${RUNNER_TEMP}/sentry-cli-bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/sentry-cli-bin/sentry-cli" --version
+
       - name: Archive, audit, and cloud-sign via App Store Connect API
         env:
           INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
@@ -112,6 +124,9 @@ jobs:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: open-filmly
+          SENTRY_PROJECT: open-filmly
         run: |
           set -euo pipefail
           case "${INPUT_PLATFORM}" in
@@ -165,6 +180,26 @@ jobs:
             VER="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "${ARCHIVE_PLIST}")"
             BLD="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "${ARCHIVE_PLIST}")"
             echo "- **${PLATFORM}**: \`${VER} (${BLD})\` — OK" >> "${GITHUB_STEP_SUMMARY}"
+
+            echo "::group::Upload ${PLATFORM} dSYMs to Sentry"
+            DSYM_DIR="${ARCHIVE_PATH}/dSYMs"
+            if [[ -z "${SENTRY_AUTH_TOKEN}" ]]; then
+              echo "::warning::SENTRY_AUTH_TOKEN is not set; skipping ${PLATFORM} dSYM upload to Sentry."
+              echo "- **${PLATFORM} dSYMs**: skipped (SENTRY_AUTH_TOKEN not set)" >> "${GITHUB_STEP_SUMMARY}"
+            elif [[ ! -d "${DSYM_DIR}" ]] || [[ -z "$(find "${DSYM_DIR}" -name '*.dSYM' -print -quit)" ]]; then
+              echo "::error::No .dSYM bundles found in ${DSYM_DIR} for ${PLATFORM}; cannot upload debug symbols to Sentry." >&2
+              ls -laR "${ARCHIVE_PATH}" >&2 || true
+              exit 1
+            else
+              find "${DSYM_DIR}" -name '*.dSYM' -maxdepth 1 -print
+              sentry-cli debug-files upload \
+                --org "${SENTRY_ORG}" \
+                --project "${SENTRY_PROJECT}" \
+                --include-sources \
+                "${DSYM_DIR}"
+              echo "- **${PLATFORM} dSYMs**: uploaded to Sentry ${SENTRY_ORG}/${SENTRY_PROJECT}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            echo "::endgroup::"
 
             rm -rf "${DERIVED_PATH}" "${ARCHIVE_PATH}"
           done

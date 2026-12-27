@@ -221,4 +221,115 @@ final class FilmlyDiagnosticsTests: XCTestCase {
         client.configure(dsn: FilmlySentryClient.builtInDefaultDSN, enabled: false)
         XCTAssertNil(client.activeDSN)
     }
+
+    func testSentryEnvelopeIncludesUserIdStacktraceAndDebugMeta() throws {
+        let dsnStr = ["https://", "demo", "@", "example.invalid", "/789"].joined()
+        let dsn = try XCTUnwrap(FilmlySentryDSN.parse(dsnStr))
+
+        let frames = FilmlyBacktrace.captureCurrentThread(skipFrames: 0, maxFrames: 16)
+        XCTAssertFalse(frames.isEmpty, "应当采集到当前线程调用栈帧")
+
+        let debugImages = FilmlyBacktrace.collectDebugImages(forAddresses: frames.map(\.instructionAddr))
+        XCTAssertFalse(debugImages.isEmpty, "应当采集到 Mach-O debug_meta 镜像信息")
+
+        let user = FilmlySentryUser(id: "user-test-1234", username: "xiaoyu")
+        let envelope = try XCTUnwrap(
+            FilmlySentryClient.buildEnvelopeData(
+                dsn: dsn,
+                level: .error,
+                category: "hang",
+                message: nil,
+                exceptionType: "AppHang",
+                exceptionValue: "疑似卡死：主线程无响应 ≥ 3200ms",
+                stackSymbols: nil,
+                stackFrames: frames,
+                debugImages: debugImages,
+                user: user,
+                threadName: "main",
+                metadata: ["elapsedMs": "3200"],
+                breadcrumbs: ["[INFO] [navigation] shellPush dest=agent"]
+            )
+        )
+        let lines = try XCTUnwrap(String(data: envelope, encoding: .utf8))
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        XCTAssertGreaterThanOrEqual(lines.count, 3)
+
+        let payloadData = Data(lines[2].utf8)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payloadData) as? [String: Any])
+        let userObj = try XCTUnwrap(json["user"] as? [String: Any])
+        XCTAssertEqual(userObj["id"] as? String, "user-test-1234")
+        XCTAssertEqual(userObj["username"] as? String, "xiaoyu")
+
+        let debugMeta = try XCTUnwrap(json["debug_meta"] as? [String: Any])
+        let images = try XCTUnwrap(debugMeta["images"] as? [[String: Any]])
+        XCTAssertFalse(images.isEmpty)
+        XCTAssertEqual(images.first?["type"] as? String, "macho")
+        XCTAssertNotNil(images.first?["debug_id"] as? String)
+
+        let exceptionObj = try XCTUnwrap(json["exception"] as? [String: Any])
+        let values = try XCTUnwrap(exceptionObj["values"] as? [[String: Any]])
+        let stacktrace = try XCTUnwrap(values.first?["stacktrace"] as? [String: Any])
+        let serializedFrames = try XCTUnwrap(stacktrace["frames"] as? [[String: Any]])
+        XCTAssertEqual(serializedFrames.count, frames.count)
+        XCTAssertTrue((serializedFrames.first?["instruction_addr"] as? String)?.hasPrefix("0x") == true)
+    }
+
+    func testUserIdentityPersistenceAndHeartbeatThrottling() async throws {
+        let suiteName = "com.openfilmly.tests.identity.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let id1 = FilmlyUserIdentity(userDefaults: defaults).userId
+        let id2 = FilmlyUserIdentity(userDefaults: defaults).userId
+        XCTAssertFalse(id1.isEmpty)
+        XCTAssertEqual(id1, id2, "同一安装应返回稳定持久化匿名用户 ID")
+
+        final class RequestRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func append(_ body: [String: Any]) {
+                lock.lock()
+                bodies.append(body)
+                lock.unlock()
+            }
+            var count: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return bodies.count
+            }
+        }
+        let recorder = RequestRecorder()
+        let transport = MockHTTPTransport { req in
+            XCTAssertEqual(req.httpMethod, "POST")
+            XCTAssertEqual(req.url?.absoluteString, "https://api.filmly.doctoroyy.net/api/users/heartbeat")
+            XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            if let data = req.httpBody,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                recorder.append(obj)
+            }
+            return HTTPResponseData(statusCode: 200, body: Data("{\"ok\":true}".utf8))
+        }
+
+        let heartbeat = FilmlyUserHeartbeat(
+            identity: FilmlyUserIdentity(userDefaults: defaults),
+            userDefaults: defaults,
+            transport: transport,
+            skipInUnitTests: false
+        )
+
+        let first = await heartbeat.sendHeartbeatAndWait()
+        XCTAssertTrue(first)
+        XCTAssertEqual(recorder.count, 1)
+        XCTAssertEqual(recorder.bodies.first?["userId"] as? String, id1)
+        XCTAssertNotNil(recorder.bodies.first?["platform"] as? String)
+        XCTAssertNotNil(recorder.bodies.first?["appVersion"] as? String)
+        XCTAssertNotNil(recorder.bodies.first?["appBuild"] as? String)
+        XCTAssertNotNil(recorder.bodies.first?["osVersion"] as? String)
+        XCTAssertNotNil(recorder.bodies.first?["locale"] as? String)
+
+        // 1 小时节流窗口内不重复发送
+        let second = await heartbeat.sendHeartbeatAndWait()
+        XCTAssertFalse(second)
+        XCTAssertEqual(recorder.count, 1)
+    }
 }

@@ -52,6 +52,30 @@ public enum FilmlySentryLevel: String, Sendable {
     case fatal
 }
 
+/// Sentry 事件关联用户信息（默认绑定本机持久化匿名安装 ID，不含敏感凭据）。
+public struct FilmlySentryUser: Sendable, Equatable {
+    public let id: String
+    public let username: String?
+    public let email: String?
+
+    public init(id: String, username: String? = nil, email: String? = nil) {
+        self.id = id
+        self.username = username
+        self.email = email
+    }
+
+    func toSentryDictionary() -> [String: String] {
+        var dict: [String: String] = ["id": FilmlySentryClient.sanitizeString(id)]
+        if let username, !username.isEmpty {
+            dict["username"] = FilmlySentryClient.sanitizeString(username)
+        }
+        if let email, !email.isEmpty {
+            dict["email"] = FilmlySentryClient.sanitizeString(email)
+        }
+        return dict
+    }
+}
+
 /// 零外部依赖的官方 Sentry Envelope v7 客户端。
 ///
 /// 功能涵盖：
@@ -63,7 +87,7 @@ public enum FilmlySentryLevel: String, Sendable {
 public final class FilmlySentryClient: @unchecked Sendable {
     public static let shared = FilmlySentryClient()
 
-    private static let sdkClientHeader = "open-filmly/2.0.0"
+    private static let sdkClientHeader = "open-filmly/2.0.2"
 
     /// Open Filmly 官方 Sentry 项目的内置默认 DSN（open-filmly.sentry.io）。
     /// DSN 仅含公开写入密钥，用于匿名崩溃、错误与卡顿诊断上报；用户可在设置中关闭上报或填写自有 DSN。
@@ -88,6 +112,7 @@ public final class FilmlySentryClient: @unchecked Sendable {
     private var lastSentByFingerprint: [String: TimeInterval] = [:]
     private var recentEventTimestamps: [TimeInterval] = []
     private var isFlushingOutbox = false
+    private var configuredUser: FilmlySentryUser?
 
     private nonisolated(unsafe) static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
     private nonisolated(unsafe) static var crashHandlerInstalled = false
@@ -121,6 +146,24 @@ public final class FilmlySentryClient: @unchecked Sendable {
         }
     }
 
+    /// 设置当前上报关联的 Sentry 用户标识；传 `nil` 时回退到本机持久化匿名安装 ID。
+    public func setUser(_ user: FilmlySentryUser?) {
+        lock.lock()
+        configuredUser = user
+        lock.unlock()
+    }
+
+    /// 当前生效的 Sentry 用户信息（始终保证携带稳定的 `id`）。
+    public var currentUser: FilmlySentryUser {
+        lock.lock()
+        let explicit = configuredUser
+        lock.unlock()
+        if let explicit, !explicit.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return explicit
+        }
+        return FilmlySentryUser(id: FilmlyUserIdentity.shared.userId)
+    }
+
     /// 当前解析出的有效 DSN（若未开启或无有效 DSN 返回 nil）。
     public var activeDSN: FilmlySentryDSN? {
         lock.lock()
@@ -143,26 +186,46 @@ public final class FilmlySentryClient: @unchecked Sendable {
         }
     }
 
-    /// 异步上报一般告警、卡顿或错误消息。
+    /// 异步上报一般告警、卡顿或错误消息（默认附带调用栈与 Mach-O 镜像元信息以支持源码符号化）。
     public func captureMessage(
         _ message: String,
         level: FilmlySentryLevel = .error,
         category: String = "app",
         metadata: [String: String] = [:],
-        fingerprint: String? = nil
+        fingerprint: String? = nil,
+        attachStacktrace: Bool = true,
+        stackFrames: [FilmlyStackFrame]? = nil,
+        exceptionType: String? = nil,
+        threadName: String? = nil
     ) {
         guard let dsn = activeDSN else { return }
         let fp = fingerprint ?? "\(category):\(level.rawValue):\(message.prefix(120))"
         guard allowEvent(fingerprint: fp) else { return }
 
+        let frames: [FilmlyStackFrame]?
+        if let stackFrames {
+            frames = stackFrames
+        } else if attachStacktrace {
+            frames = FilmlyBacktrace.captureCurrentThread(skipFrames: 2)
+        } else {
+            frames = nil
+        }
+        let debugImages = frames.flatMap { list in
+            list.isEmpty ? nil : FilmlyBacktrace.collectDebugImages(forAddresses: list.map(\.instructionAddr))
+        }
+
         guard let envelopeData = Self.buildEnvelopeData(
             dsn: dsn,
             level: level,
             category: category,
-            message: message,
-            exceptionType: nil,
-            exceptionValue: nil,
+            message: exceptionType == nil ? message : nil,
+            exceptionType: exceptionType,
+            exceptionValue: exceptionType == nil ? nil : message,
             stackSymbols: nil,
+            stackFrames: frames,
+            debugImages: debugImages,
+            user: currentUser,
+            threadName: threadName,
             metadata: metadata,
             breadcrumbs: FilmlyLog.recentBreadcrumbs(Self.maxBreadcrumbs)
         ) else { return }
@@ -170,11 +233,12 @@ public final class FilmlySentryClient: @unchecked Sendable {
         enqueueDelivery(envelopeData: envelopeData, dsn: dsn)
     }
 
-    /// 异步上报结构化异常（含堆栈符号）。
+    /// 异步上报结构化异常（含指令地址栈帧与 Mach-O 镜像元信息）。
     public func captureException(
         type: String,
         value: String,
         stackSymbols: [String] = [],
+        stackFrames: [FilmlyStackFrame]? = nil,
         level: FilmlySentryLevel = .error,
         category: String = "app",
         metadata: [String: String] = [:]
@@ -182,6 +246,11 @@ public final class FilmlySentryClient: @unchecked Sendable {
         guard let dsn = activeDSN else { return }
         let fp = "\(category):\(type):\(value.prefix(120))"
         guard allowEvent(fingerprint: fp) else { return }
+
+        let frames = stackFrames ?? (stackSymbols.isEmpty ? FilmlyBacktrace.captureCurrentThread(skipFrames: 2) : nil)
+        let debugImages = frames.flatMap { list in
+            list.isEmpty ? nil : FilmlyBacktrace.collectDebugImages(forAddresses: list.map(\.instructionAddr))
+        }
 
         guard let envelopeData = Self.buildEnvelopeData(
             dsn: dsn,
@@ -191,6 +260,9 @@ public final class FilmlySentryClient: @unchecked Sendable {
             exceptionType: type,
             exceptionValue: value,
             stackSymbols: stackSymbols,
+            stackFrames: frames,
+            debugImages: debugImages,
+            user: currentUser,
             metadata: metadata,
             breadcrumbs: FilmlyLog.recentBreadcrumbs(Self.maxBreadcrumbs)
         ) else { return }
@@ -203,9 +275,17 @@ public final class FilmlySentryClient: @unchecked Sendable {
         let name = exception.name.rawValue
         let reason = exception.reason ?? "Unknown NSException"
         let symbols = exception.callStackSymbols
+        let returnAddresses = exception.callStackReturnAddresses.map(\.uint64Value)
+        let frames = returnAddresses.isEmpty
+            ? FilmlyBacktrace.captureCurrentThread(skipFrames: 1)
+            : FilmlyBacktrace.frames(fromAddresses: returnAddresses)
+        let debugImages = frames.isEmpty
+            ? nil
+            : FilmlyBacktrace.collectDebugImages(forAddresses: frames.map(\.instructionAddr))
+
         FilmlyLog.fault(.app, "捕获未处理 NSException: \(name)", [
             "reason": Self.sanitizeString(reason),
-            "frames": "\(symbols.count)",
+            "frames": "\(max(symbols.count, frames.count))",
             "_skipSentry": "1",
         ])
         FilmlyLog.flush()
@@ -219,6 +299,9 @@ public final class FilmlySentryClient: @unchecked Sendable {
             exceptionType: name,
             exceptionValue: reason,
             stackSymbols: symbols,
+            stackFrames: frames,
+            debugImages: debugImages,
+            user: currentUser,
             metadata: ["mechanism": "NSUncaughtExceptionHandler"],
             breadcrumbs: FilmlyLog.recentBreadcrumbs(Self.maxBreadcrumbs)
         ) else { return }
@@ -327,6 +410,10 @@ public final class FilmlySentryClient: @unchecked Sendable {
         exceptionType: String?,
         exceptionValue: String?,
         stackSymbols: [String]?,
+        stackFrames: [FilmlyStackFrame]? = nil,
+        debugImages: [FilmlyDebugImage]? = nil,
+        user: FilmlySentryUser? = nil,
+        threadName: String? = nil,
         metadata: [String: String],
         breadcrumbs: [String]
     ) -> Data? {
@@ -396,8 +483,25 @@ public final class FilmlySentryClient: @unchecked Sendable {
             event["extra"] = cleanMeta
         }
 
+        let effectiveUser = user ?? FilmlySentryUser(id: FilmlyUserIdentity.shared.userId)
+        event["user"] = effectiveUser.toSentryDictionary()
+
         if let message, !message.isEmpty {
             event["message"] = ["formatted": sanitizeString(message)]
+        }
+
+        let sentryFrames: [[String: Any]]?
+        if let stackFrames, !stackFrames.isEmpty {
+            sentryFrames = stackFrames.reversed().map { $0.toSentryDictionary() }
+        } else if let stackSymbols, !stackSymbols.isEmpty {
+            sentryFrames = stackSymbols.reversed().map { sym in
+                [
+                    "function": sanitizeString(sym),
+                    "in_app": sym.contains("OpenFilmly"),
+                ]
+            }
+        } else {
+            sentryFrames = nil
         }
 
         if let exceptionType {
@@ -405,16 +509,28 @@ public final class FilmlySentryClient: @unchecked Sendable {
                 "type": sanitizeString(exceptionType),
                 "value": sanitizeString(exceptionValue ?? ""),
             ]
-            if let stackSymbols, !stackSymbols.isEmpty {
-                let frames: [[String: Any]] = stackSymbols.reversed().map { sym in
-                    [
-                        "function": sanitizeString(sym),
-                        "in_app": sym.contains("OpenFilmly"),
-                    ]
-                }
-                exDict["stacktrace"] = ["frames": frames]
+            if let sentryFrames {
+                exDict["stacktrace"] = ["frames": sentryFrames]
             }
             event["exception"] = ["values": [exDict]]
+        } else if let sentryFrames {
+            event["threads"] = [
+                "values": [
+                    [
+                        "id": 0,
+                        "name": threadName ?? "main",
+                        "current": true,
+                        "crashed": false,
+                        "stacktrace": ["frames": sentryFrames],
+                    ],
+                ],
+            ]
+        }
+
+        if let debugImages, !debugImages.isEmpty {
+            event["debug_meta"] = [
+                "images": debugImages.map { $0.toSentryDictionary() },
+            ]
         }
 
         let envelopeHeader: [String: Any] = [

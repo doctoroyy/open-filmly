@@ -7,9 +7,15 @@
   <a href="https://apps.apple.com/us/app/open-filmly/id6836397538"><img src="docs/badges/download-on-the-app-store-zh-cn.svg" alt="在 App Store 下载" height="40" /></a>
 </p>
 
+<p align="left">
+  <strong>官方网站：</strong><a href="https://filmly.doctoroyy.net">https://filmly.doctoroyy.net</a> ·
+  <strong>App Store：</strong><a href="https://apps.apple.com/us/app/open-filmly/id6836397538">在 App Store 下载 Open Filmly</a> ·
+  <strong>桌面端与 Android 下载：</strong><a href="https://github.com/doctoroyy/open-filmly/releases">GitHub Releases</a>
+</p>
+
 Open Filmly 是一个本地优先、自托管的开源 **AI-native Personal Media OS（AI 原生个人媒体操作系统）**。它连接你本地、SMB、WebDAV、Emby 与 Jellyfin 中的私人影视库，提供 TMDB 元数据刮削、持久化观看记忆、原生硬件加速播放以及内置的 **Filmly Agent**。
 
-> **Open Filmly 1.0：覆盖 Apple、Android 与 Windows 桌面的纯原生 AI 私人影视操作系统。**
+> **Open Filmly：覆盖 Apple、Android 与 Windows 桌面的纯原生 AI 私人影视操作系统。**
 
 ### 桌面端（macOS）
 

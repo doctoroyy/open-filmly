@@ -447,7 +447,7 @@ public struct AppShellView: View {
         case .destination(let dest):
             switch dest {
             case .mediaDetail(let id):
-                if let media = appState.allMedia.first(where: { $0.id == id }), !media.title.isEmpty {
+                if let media = appState.media(byId: id), !media.title.isEmpty {
                     return media.title
                 }
                 return "影片详情"

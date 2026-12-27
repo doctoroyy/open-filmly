@@ -168,12 +168,20 @@ jobs:
         run: |
           mkdir -p build
           find native-android/app/build/outputs/apk -name '*.apk' -print0 | xargs -0 zip -j "build/Open-Filmly-${{ github.ref_name }}-android-apks.zip"
+          if [ -f native-android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp native-android/app/build/outputs/apk/debug/app-debug.apk "build/Open-Filmly-${{ github.ref_name }}-android-debug.apk"
+          fi
+          if [ -f native-android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp native-android/app/build/outputs/apk/release/app-release-unsigned.apk "build/Open-Filmly-${{ github.ref_name }}-android-release-unsigned.apk"
+          fi
 
       - name: Upload Android release asset
         uses: actions/upload-artifact@v4
         with:
           name: open-filmly-android-release-asset
-          path: build/Open-Filmly-${{ github.ref_name }}-android-apks.zip
+          path: |
+            build/Open-Filmly-${{ github.ref_name }}-android-apks.zip
+            build/Open-Filmly-${{ github.ref_name }}-android-*.apk
           if-no-files-found: error
 
   build-windows:

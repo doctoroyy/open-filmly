@@ -80,7 +80,7 @@ private struct AgentPosterCard: View {
     private var posterPath: String? {
         if let direct = item.posterPath { return direct }
         guard let mediaId = item.mediaId else { return nil }
-        return appState.allMedia.first { $0.id == mediaId }?.posterPath
+        return appState.media(byId: mediaId)?.posterPath
     }
 
     var body: some View {
