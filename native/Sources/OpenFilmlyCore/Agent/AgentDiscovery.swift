@@ -2,7 +2,7 @@ import Foundation
 
 /// 把明确的筛选条件与用于排序的口味词分开。带书名号的片名不拆词。
 enum AgentDiscovery {
-    private static let genres = "科幻|悬疑|犯罪|惊悚|恐怖|动作|喜剧|爱情|动画|冒险|奇幻|剧情|战争|历史|家庭|音乐|西部|纪录"
+    static let genres = "科幻|悬疑|犯罪|惊悚|恐怖|动作|喜剧|爱情|动画|冒险|奇幻|剧情|战争|历史|家庭|音乐|西部|纪录"
 
     /// 仅处理明确针对上一轮的筛选，不能把无法理解的追问变成全库操作。
     static func refinement(_ prompt: String) -> [String: AnyCodableValue]? {

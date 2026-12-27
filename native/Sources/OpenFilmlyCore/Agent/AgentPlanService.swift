@@ -108,7 +108,8 @@ public final class AgentPlanService: Sendable {
     public func plan(
         _ operation: AgentPlanOperation,
         query: String = "",
-        collectionName: String? = nil
+        collectionName: String? = nil,
+        selectedIds: [String]? = nil
     ) async throws -> AgentPlan {
         let media = try await mediaRepository.fetchAllMedia()
         var metadataMatches: [[String: Any]] = []
@@ -123,7 +124,18 @@ public final class AgentPlanService: Sendable {
         case .inspectLowQuality:
             candidates = media.filter(Self.isLowQuality)
         case .smartCollection, .customFilter:
-            candidates = try await collectionCandidates(media, query: query)
+            if let selectedIds {
+                guard (1...50).contains(selectedIds.count), Set(selectedIds).count == selectedIds.count else {
+                    throw AgentPlanError("请选择 1 至 50 部不重复的影片")
+                }
+                let byId = Dictionary(media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                candidates = try selectedIds.map { id in
+                    guard let item = byId[id] else { throw AgentPlanError("影片已失效，请重新选片") }
+                    return item
+                }
+            } else {
+                candidates = try await collectionCandidates(media, query: query)
+            }
         case .rematchMetadata:
             candidates = try await metadataRematchCandidates(media, query: query, matches: &metadataMatches)
         case .rebuildIntelligenceIndex:

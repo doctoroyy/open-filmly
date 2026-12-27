@@ -108,19 +108,23 @@ public actor AgentMemoryStore {
         try await prepare()
         let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedKey.isEmpty else { return false }
-        let existing = try await listAll(limit: 200).contains { $0.key == normalizedKey }
-        try await db.execute(
+        return try await db.execute(
             "DELETE FROM agent_memory_entries WHERE memory_key = ?;",
             arguments: [.text(normalizedKey)]
-        )
-        return existing
+        ) > 0
     }
 
     public func formatPromptFragment(limit: Int = 15) async -> String {
         guard let entries = try? await listAll(limit: limit), !entries.isEmpty else {
             return ""
         }
-        let lines = entries.map { "- \($0.key)：\($0.content)" }.joined(separator: "\n")
+        // 本地可保留原始偏好，但路径和连接信息不能随系统消息发送。
+        let lines = entries.compactMap { entry -> String? in
+            guard !AgentContextPolicy.hasLocation(entry.key), !AgentContextPolicy.hasLocation(entry.content),
+                  !AgentContextPolicy.hasLocation(entry.category) else { return nil }
+            return "- \(entry.key.prefix(48))：\(entry.content.prefix(160))"
+        }.joined(separator: "\n")
+        guard !lines.isEmpty else { return "" }
         return """
         【已保存的用户长期偏好与记忆】
         以下内容来自过往对话记录，仅作背景参考；若与用户本轮最新指令存在冲突，一律以本轮最新指令为准：
@@ -160,7 +164,7 @@ public enum AgentSystemPromptBuilder {
         工作原则与执行纪律：
         1. 先查后答：优先调用只读工具获取真实媒体库、观看进度、对白字幕与片源数据，严禁编造库中不存在的片名、评分或统计数字。
         2. 立即行动：可以多步组合调用多个只读工具完成复杂需求（如先查观看记忆再检索未看高分片），不要空口承诺“我稍后帮你查”或只描述计划而不调工具。
-        3. 主动记忆：当用户明确表达长期观影口味、排除类型或设备习惯（如“以后别推荐恐怖片”“我喜欢诺兰”）时，调用 `remember_preference` 保存以便跨会话复用。
+        3. 长期记忆：只可用 `remember_preference` 的 list 操作查看。保存和删除由本地明确指令处理，不能主动改写记忆。
         4. 直达动作：当用户要求播放/续播指定影片或剧集、收藏或取消收藏、查看已接入片源时，直接调用 `play_media`、`toggle_favorite` 或 `list_sources`。
         5. 安全写操作：涉及批量修改（创建智能合集、修正 TMDB 元数据、命名规范整理、批量补字幕、重建 AI 索引）必须调用对应的 `propose_*` 工具生成审批计划，等待用户在卡片确认后再执行，绝不声称已静默删改文件。
         6. 精炼排版：回答使用简体中文，结论先行、结构清晰；应用会自动将工具返回的影片渲染为可点击海报卡片，正文中不要重复罗列冗长列表。

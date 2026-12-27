@@ -321,7 +321,15 @@ public final class AgentToolbox: Sendable {
     ]
 
     public var llmToolDeclarations: [LlmToolDeclaration] {
-        Self.definitions.map(\.llmDeclaration)
+        Self.definitions.map { definition in
+            guard definition.name == "remember_preference" else { return definition.llmDeclaration }
+            return LlmToolDeclaration(
+                name: definition.name, description: "只读查看长期观影偏好。修改由用户在客户端直接发起。",
+                parametersJsonSchema: Self.schema(
+                    ["action": Self.property("string", "查看已保存的偏好", enumValues: ["list"])], required: ["action"]
+                )
+            )
+        }
     }
 
     public static func find(_ name: String) -> AgentToolDefinition? {
@@ -480,7 +488,7 @@ public final class AgentToolbox: Sendable {
         case "rating": .rating
         default: .title
         }
-        let limit = min(30, max(1, args["limit"]?.intValue ?? 12))
+        let limit = min(args["mediaIds"] == nil ? 30 : 50, max(1, args["limit"]?.intValue ?? 12))
         let progressByMedia = try await progressRepository.getAllProgress()
         let started = try await progressRepository.startedMediaIDs(progressByMedia)
         let eligible = try await discoveryCandidates(args, started: started)
@@ -809,12 +817,16 @@ public final class AgentToolbox: Sendable {
         }
         var scored: [Scored] = []
         let lowerPreference = preference.lowercased()
+        let saved = AgentPreferenceIntent.genres(
+            try await memoryStore.listAll(limit: 200), requested: Self.trimmed(args["genre"])
+        )
 
         for media in all {
             let progress = progressByMedia[media.id]
             let watched = started.contains(media.id)
             if let progress, progress.completed || progress.fractionWatched >= 0.9 { continue }
 
+            if media.genres.contains(where: { label in saved.excluded.contains(where: { label.contains($0) }) }) { continue }
             var score = Self.rating(media)
             var reasons: [String] = []
             if let genre = args["genre"]?.stringValue { reasons.append(genre) }
@@ -826,6 +838,10 @@ public final class AgentToolbox: Sendable {
                     score += 6.0
                     reasons.append("贴合“\(preference)”")
                 }
+            }
+            if let liked = media.genres.first(where: { label in saved.liked.contains(where: { label.contains($0) }) }) {
+                score += 5.0
+                reasons.append("已保存偏好 \(liked)")
             }
             if let favoriteGenre = media.genres.first(where: favoriteGenres.contains) {
                 score += 3.0
@@ -1011,21 +1027,23 @@ public final class AgentToolbox: Sendable {
             }
             let deleted = try await memoryStore.delete(key: key)
             return AgentToolOutcome(
-                success: true,
+                success: deleted,
                 summary: deleted ? "已忘记记忆「\(key)」" : "未找到名为「\(key)」的已保存记忆",
                 output: AnyCodableValue.wrappingObject(["action": "delete", "key": key, "deleted": deleted])
             )
 
-        default:
+        case "list":
             let entries = try await memoryStore.listAll(limit: 30)
             let payload: [[String: Any]] = entries.map {
                 ["key": $0.key, "content": $0.content, "category": $0.category]
             }
             return AgentToolOutcome(
                 success: true,
-                summary: entries.isEmpty ? "当前还没有手动保存的长期观影偏好" : "已保存 \(entries.count) 条长期观影偏好",
+                summary: entries.isEmpty ? "当前还没有手动保存的长期观影偏好" : "已保存的长期观影偏好：\n" + entries.map { "· \($0.key)：\($0.content)" }.joined(separator: "\n"),
                 output: AnyCodableValue.wrappingObject(["action": "list", "count": entries.count, "entries": payload])
             )
+        default:
+            return AgentToolOutcome(success: false, summary: "请选择保存、查看或忘记偏好。", output: ["error": .string("invalid_action")])
         }
     }
 
@@ -1046,7 +1064,8 @@ public final class AgentToolbox: Sendable {
         let plan = try await planService.plan(
             .smartCollection,
             query: query,
-            collectionName: collectionName.isEmpty ? nil : collectionName
+            collectionName: collectionName.isEmpty ? nil : collectionName,
+            selectedIds: args["mediaIds"]?.stringListValue
         )
         return AgentToolOutcome(
             success: true,
