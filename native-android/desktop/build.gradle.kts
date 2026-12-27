@@ -42,7 +42,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Exe
             )
             packageName = "Open Filmly"
-            packageVersion = "1.1.0"
+            packageVersion = "2.0.2"
             description = "Open Filmly Desktop Media Player and Personal Media OS"
             vendor = "Open Filmly"
             licenseFile.set(project.file("packaging/THIRD-PARTY-LICENSES.txt"))
