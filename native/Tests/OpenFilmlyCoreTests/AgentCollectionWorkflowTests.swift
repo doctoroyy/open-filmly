@@ -127,30 +127,95 @@ final class AgentCollectionWorkflowTests: XCTestCase {
         XCTAssertTrue(runs.isEmpty)
     }
 
-    private struct ScheduleClient: LlmClient {
-        let providerId = "test"
-        let modelName = "schedule-test"
-        let text: String
+    private actor ScriptedClient: LlmClient {
+        nonisolated let providerId = "test"
+        nonisolated let modelName = "scripted"
+        var requests: [LlmRequest] = []
+        var rounds: [[LlmToolCall]]
+        let reply: String
+
+        init(_ rounds: [[LlmToolCall]], reply: String = "") {
+            self.rounds = rounds
+            self.reply = reply
+        }
 
         func complete(_ request: LlmRequest) async throws -> LlmResponse {
-            XCTAssertTrue(request.tools.isEmpty)
-            return LlmResponse(text: text)
+            requests.append(request)
+            if rounds.isEmpty { return LlmResponse(text: reply) }
+            return LlmResponse(text: "", toolCalls: rounds.removeFirst())
         }
     }
 
-    func testScheduleOnlyProposesExactMoviesInSlotOrder() async throws {
-        let (local, _) = try await makeLoop()
-        let client = ScheduleClient(text: #"{"genres":["喜剧","科幻"]}"#)
+    func testOnlineScheduleReplansAfterEmptySearchAndOnlyProposesVerifiedMovies() async throws {
+        let (local, plans) = try await makeLoop()
+        let client = ScriptedClient([
+            [
+                .init(name: "update_task_plan", argumentsJson: #"{"steps":["找片","建单"],"current":1,"reason":"按时段选片"}"#),
+                .init(name: "search_library", argumentsJson: #"{"query":"一部不存在的电影"}"#),
+            ],
+            [
+                .init(name: "update_task_plan", argumentsJson: #"{"steps":["查看片库","建单"],"current":1,"reason":"片名无匹配，核对类型"}"#),
+                .init(name: "search_library", argumentsJson: #"{"mediaType":"movie","limit":12}"#),
+            ],
+            [
+                .init(name: "present_selection", argumentsJson: #"{"mediaIds":["first","comedy"]}"#),
+                .init(name: "propose_smart_collection", argumentsJson: #"{"mediaIds":["comedy","first"],"collectionName":"双片夜"}"#),
+            ],
+        ], reply: "周五看喜剧，周六看星际穿越。请确认片单。")
         let loop = AgentLoop(toolbox: local.toolbox, llmClient: client)
         let prompt = "帮我安排周末，周五想笑一笑，周六想探索外太空，建个叫「双片夜」的片单"
         var events: [AgentEvent] = []
         for await event in loop.runTurn(prompt: prompt) { events.append(event) }
         guard case .turnComplete(let text, let traces, let cards, let plan)? = events.last else { return XCTFail() }
-        XCTAssertEqual(traces.map(\.toolName), ["recommend_media", "recommend_media", "propose_smart_collection"])
+        XCTAssertEqual(traces.filter { $0.toolName == "update_task_plan" && $0.succeeded }.count, 2)
+        XCTAssertTrue(events.contains { if case .thinking(let message) = $0 { return message.contains("核对类型") }; return false })
+        let requests = await client.requests
+        let schemas = try XCTUnwrap(requests.first?.tools)
+        XCTAssertTrue(schemas.contains { $0.name == "update_task_plan" })
+        XCTAssertTrue(schemas.contains { $0.name == "present_selection" })
+        let collection = try XCTUnwrap(schemas.first { $0.name == "propose_smart_collection" })
+        XCTAssertTrue(collection.parametersJsonSchema["required"]?.stringListValue.contains("mediaIds") == true)
+        let response = try XCTUnwrap(requests.dropFirst().first?.messages.last)
+        XCTAssertEqual(response.toolName, "search_library")
+        XCTAssertEqual(AgentJson.decodeObject(response.text)["empty"], .bool(true))
+        XCTAssertNotNil(AgentJson.decodeObject(response.text)["nextStep"])
         XCTAssertEqual(cards.compactMap(\.mediaId), ["comedy", "first"])
         XCTAssertTrue(text.contains("周五") && text.contains("周六"))
         XCTAssertEqual(plan?.preview.compactMap(\.mediaId), ["comedy", "first"])
         XCTAssertEqual(plan?.parameters["name"]?.stringValue, "双片夜")
+        let saved = try await plans.runs.list()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved.first?.status, .planned)
+    }
+
+    func testOnlineSelectionRequiresEvidenceAndCanReusePriorCardsInOrder() async throws {
+        let (local, plans) = try await makeLoop()
+        let client = ScriptedClient([
+            [
+                .init(name: "update_task_plan", argumentsJson: #"{"steps":["查看"],"current":2,"reason":"核对"}"#),
+                .init(name: "present_selection", argumentsJson: #"{"mediaIds":["second","second"]}"#),
+                .init(name: "propose_smart_collection", argumentsJson: #"{"mediaIds":["comedy"],"collectionName":"未核实"}"#),
+                .init(name: "propose_smart_collection", argumentsJson: #"{"collectionName":"缺少编号"}"#),
+            ],
+            [
+                .init(name: "search_library", argumentsJson: #"{"minRating":9}"#),
+                .init(name: "present_selection", argumentsJson: #"{"mediaIds":["second","first"]}"#),
+            ],
+        ], reply: "按顺序展示月球和星际穿越。")
+        let loop = AgentLoop(toolbox: local.toolbox, llmClient: client)
+        let previous = [AgentResultItem(title: "月球", mediaId: "second")]
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: "按我的口味挑两部，先展示月球", previousResults: previous) { events.append(event) }
+        guard case .turnComplete(_, let traces, let cards, let plan)? = events.last else { return XCTFail() }
+        XCTAssertEqual(traces.map(\.succeeded), [false, false, false, false, true, true])
+        XCTAssertEqual(cards.compactMap(\.mediaId), ["second", "first"])
+        XCTAssertNil(plan)
+        let requests = await client.requests
+        let failures = try XCTUnwrap(requests.dropFirst().first?.messages.filter { $0.role == .tool })
+        XCTAssertEqual(failures.count, 4)
+        XCTAssertTrue(failures.allSatisfy { AgentJson.decodeObject($0.text)["nextStep"] != nil })
+        let saved = try await plans.runs.list()
+        XCTAssertTrue(saved.isEmpty)
     }
 
     func testScheduleDoesNotRepeatMoviesOrCreatePartialPlans() async throws {

@@ -321,7 +321,7 @@ public final class AgentToolbox: Sendable {
     ]
 
     public var llmToolDeclarations: [LlmToolDeclaration] {
-        Self.definitions.map { definition in
+        AgentTurnTools.definitions.map { definition in
             guard definition.name == "remember_preference" else { return definition.llmDeclaration }
             return LlmToolDeclaration(
                 name: definition.name, description: "只读查看长期观影偏好。修改由用户在客户端直接发起。",

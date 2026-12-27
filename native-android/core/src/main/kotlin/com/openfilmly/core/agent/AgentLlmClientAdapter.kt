@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 class AgentLlmClientGateway(
     private val client: LlmClient,
     apiKeyForSanitize: String = "",
+    override val supportsToolCalling: Boolean = client !is com.openfilmly.core.llm.EmbeddedLlamaLlmClient,
 ) : AgentModelGateway {
     private val apiKey = apiKeyForSanitize.trim()
 

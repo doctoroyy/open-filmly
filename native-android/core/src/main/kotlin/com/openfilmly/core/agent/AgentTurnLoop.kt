@@ -82,11 +82,11 @@ class AgentTurnLoop(
             executeRoute(it, cancelToken)
             return@flow
         }
-        AgentSchedule.parse(trimmed)?.let {
+        if (!hasApiKey || model?.supportsToolCalling != true) AgentSchedule.parse(trimmed)?.let {
             runSchedule(it, cancelToken)
             return@flow
         }
-        AgentCuration.parse(trimmed)?.let {
+        if (!hasApiKey || model?.supportsToolCalling != true) AgentCuration.parse(trimmed)?.let {
             runCuration(it, trimmed, history, previousResults, cancelToken)
             return@flow
         }
@@ -112,7 +112,7 @@ class AgentTurnLoop(
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         val client = model
         if (hasApiKey && client != null) {
-            runRemoteReactLoop(client, trimmed, history, cancelToken)
+            runRemoteReactLoop(client, trimmed, history, previousResults, cancelToken)
             return@flow
         }
         // 3. 否则走本地规则执行器，严格输出同一事件流
@@ -314,11 +314,13 @@ class AgentTurnLoop(
         client: AgentModelGateway,
         prompt: String,
         history: List<AgentModelContextMessage>,
+        previousResults: List<AgentResultItem>,
         cancelToken: AgentCancellationToken?,
     ) {
         emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
 
-        val systemPrompt = AgentSystemPromptBuilder.build(toolbox)
+        val task = AgentTaskState(previousResults)
+        val systemPrompt = AgentSystemPromptBuilder.build(toolbox) + AgentTaskState.instruction
         val compactedHistory = AgentContextPolicy.compactHistory(history)
         val messages = ArrayList<AgentModelMessage>()
         messages += AgentModelMessage(AgentModelRole.SYSTEM, systemPrompt)
@@ -334,7 +336,9 @@ class AgentTurnLoop(
         val constraints = if (routeLocalIntent(prompt)?.toolName == "recommend_media") {
             AgentDiscovery.parse(prompt, recommendation = true).takeIf { "preference" !in it }
         } else null
-        val tools = toolbox.modelToolDeclarations
+        val tools = toolbox.modelToolDeclarations.map {
+            if (it.name == AgentTaskState.collection.name) AgentTaskState.collection.modelDeclaration else it
+        } + AgentTaskState.extra.map { it.modelDeclaration }
         val loopDetector = AgentToolLoopDetector()
         val state = TurnState()
         var latestPlan: AgentPlan? = null
@@ -363,6 +367,7 @@ class AgentTurnLoop(
                     )
 
                     val executed = executeToolBatch(
+                        task = task,
                         calls = output.toolCalls,
                         constraints = constraints,
                         traceOffset = state.traces.size,
@@ -388,6 +393,7 @@ class AgentTurnLoop(
                         var payload = item.outcome.output.agentWith(
                             "success" to item.outcome.success,
                             "summary" to item.outcome.summary,
+                            "progress" to task.feedback(item.call.name, item.outcome, stepsLimit - step - 1),
                         )
                         if (item.call.name in setOf("get_watch_memory", "remember_preference")) {
                             val key = if (item.call.name == "get_watch_memory") "savedPreferences" else "entries"
@@ -443,7 +449,7 @@ class AgentTurnLoop(
             if (isCancelled(cancelToken)) return
 
             val resolvedText = finalReply.ifEmpty {
-                if (latestPlan != null) "已为你生成可审批的操作计划，请在下方确认后再执行。" else "处理完成。"
+                if (latestPlan != null) "已为你生成可审批的操作计划，请在下方确认后再执行。" else "未获得可核实的完整答复，请查看工具执行记录。"
             }
             if (finalReply.isEmpty()) {
                 for (chunk in chunkText(resolvedText)) {
@@ -455,7 +461,7 @@ class AgentTurnLoop(
                 AgentEvent.TurnComplete(
                     finalText = resolvedText,
                     toolTraces = state.traces.toList(),
-                    resultItems = dedupeResultItems(state.resultItems),
+                    resultItems = task.cards(dedupeResultItems(state.resultItems)),
                     plan = latestPlan,
                 )
             )
@@ -579,7 +585,7 @@ class AgentTurnLoop(
      * 当批量调用均为并发安全只读工具时并发执行，并严格按原始顺序发送结果事件与回填历史；否则顺序执行。
      */
     private fun checkedArguments(call: AgentModelToolCall, constraints: JsonObject?): JsonObject {
-        val args = AgentToolPreflight.repair(call.name, call.argumentsJson, AgentToolbox.definitions).arguments
+        val args = AgentToolPreflight.repair(call.name, call.argumentsJson, AgentTaskState.definitions).arguments
         if (constraints == null || call.name !in setOf("recommend_media", "search_library")) return args
         return JsonObject(args + constraints)
     }
@@ -588,10 +594,11 @@ class AgentTurnLoop(
         if (name == "remember_preference" && args["action"].agentString != "list") {
             return "长期偏好只能由用户通过明确的记住、修改或忘记指令更改。"
         }
-        return AgentToolPreflight.validate(name, args, AgentToolbox.definitions)
+        return AgentToolPreflight.validate(name, args, AgentTaskState.definitions)
     }
 
     private suspend fun FlowCollector<AgentEvent>.executeToolBatch(
+        task: AgentTaskState,
         calls: List<AgentModelToolCall>,
         constraints: JsonObject?,
         traceOffset: Int,
@@ -604,6 +611,7 @@ class AgentTurnLoop(
             for ((offset, call) in calls.withIndex()) {
                 if (isCancelled(cancelToken)) return results
                 val item = runCheckedToolCallSequential(
+                    task = task,
                     call = call,
                     constraints = constraints,
                     index = offset,
@@ -611,6 +619,7 @@ class AgentTurnLoop(
                     loopDetector = loopDetector,
                     cancelToken = cancelToken,
                 )
+                task.observe(call.name, item.outcome)
                 results += item
                 if (item.outcome.requiresSelection) break
             }
@@ -632,7 +641,7 @@ class AgentTurnLoop(
         val prepared = calls.mapIndexed { offset, call ->
             val args = checkedArguments(call, constraints)
             val callId = "call-${System.nanoTime() / 1000}-${traceOffset + offset}"
-            val displayName = AgentToolbox.displayName(call.name)
+            val displayName = AgentTaskState.extra.find { it.name == call.name }?.displayName ?: AgentToolbox.displayName(call.name)
             val encodedArgs = AgentJson.encode(args)
 
             emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
@@ -736,10 +745,12 @@ class AgentTurnLoop(
                 )
             }
         }
+        resolved.forEach { task.observe(it.call.name, it.outcome) }
         return resolved
     }
 
     private suspend fun FlowCollector<AgentEvent>.runCheckedToolCallSequential(
+        task: AgentTaskState,
         call: AgentModelToolCall,
         constraints: JsonObject?,
         index: Int,
@@ -749,7 +760,7 @@ class AgentTurnLoop(
     ): ResolvedToolExecution {
         val args = checkedArguments(call, constraints)
         val callId = "call-${System.nanoTime() / 1000}-$traceSequence"
-        val displayName = AgentToolbox.displayName(call.name)
+        val displayName = AgentTaskState.extra.find { it.name == call.name }?.displayName ?: AgentToolbox.displayName(call.name)
         val encodedArgs = AgentJson.encode(args)
 
         val validationError = validateModelCall(call.name, args)
@@ -780,7 +791,10 @@ class AgentTurnLoop(
 
         emit(AgentEvent.ToolCallStart(callId, call.name, displayName, encodedArgs))
         val started = System.nanoTime()
-        val outcome = toolbox.invoke(call.name, args)
+        val outcome = task.invoke(toolbox, call.name, args)
+        if (call.name == "update_task_plan" && outcome.success && !isCancelled(cancelToken)) {
+            emit(AgentEvent.Thinking(outcome.summary))
+        }
         val durationMs = ((System.nanoTime() - started) / 1_000_000).toInt()
         loopDetector.record(call.name, args, outcome.summary, isUnknown = false)
 

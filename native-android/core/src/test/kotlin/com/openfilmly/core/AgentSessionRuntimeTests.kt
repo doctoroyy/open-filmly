@@ -1,5 +1,6 @@
 package com.openfilmly.core
 
+import com.openfilmly.core.agent.AgentContextPolicy
 import com.openfilmly.core.agent.AgentErrorKind
 import com.openfilmly.core.agent.AgentEvent
 import com.openfilmly.core.agent.AgentJson
@@ -16,10 +17,12 @@ import com.openfilmly.core.agent.AgentSlashCommands
 import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
 import com.openfilmly.core.agent.agentBool
+import com.openfilmly.core.agent.agentDouble
 import com.openfilmly.core.agent.agentInt
 import com.openfilmly.core.agent.agentObjectList
 import com.openfilmly.core.agent.agentResultItem
 import com.openfilmly.core.agent.agentString
+import com.openfilmly.core.agent.agentStringList
 import com.openfilmly.core.agent.evidenceLevel
 import com.openfilmly.core.agent.isPlayable
 import com.openfilmly.core.agent.posterPath
@@ -63,6 +66,178 @@ import org.junit.Test
  * 逐条移植自 Swift `AgentSessionRuntimeTests.swift`。
  */
 class AgentSessionRuntimeTests {
+    /** Opt in with FILMLY_BENCH_MODEL and a local FILMLY_BENCH_URL. Never load application credentials. */
+    @Test
+    fun liveUnseenTasks() = kotlinx.coroutines.runBlocking {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 480_000,
+        ))
+        val scenarios = mapOf(
+            "A" to listOf(
+                "我是不是还欠着哪部片子的结尾呀？",
+                "我想带朋友一起看，麻烦把刚才说的那部从头放一遍。",
+            ),
+            "B" to listOf(
+                "家里的片库中，有没有2017年出的动画电影能上9.5分？没达到就告诉我没有，先别放宽条件。",
+                "那就只把门槛降到8分，其余照旧。现在有哪些？",
+            ),
+            "C" to listOf(
+                "片库里名字带‘渔灯’的电影各自讲了什么？我总弄混。",
+                "给孩子看的话我就留救海龟那部。替我做个叫「潮池」的片单，先让我过目。",
+            ),
+        )
+        val failed = mutableListOf<String>()
+        for ((id, prompts) in scenarios) {
+            val f = makeFixture()
+            try {
+                f.seedUnseenTask(id)
+                AgentConversationStore(f.intelDb).create(id, "新对话")
+                for ((index, prompt) in prompts.withIndex()) {
+                    val turn = "$id${index + 1}"
+                    println("[$turn] 需求 $prompt")
+                    fun grade(label: String, ok: Boolean) {
+                        println("[$turn] ${if (ok) "PASS" else "FAIL"} $label")
+                        if (!ok) failed += "$turn $label"
+                    }
+                    try {
+                        // No previous reply object survives the turn. Restore through the same policy as the UI.
+                        val store = AgentConversationStore(f.intelDb)
+                        val saved = store.listMessages(id)
+                        val history = AgentContextPolicy.modelHistory(saved, id)
+                        val previous = saved.lastOrNull()?.takeIf {
+                            it.role == AgentConversationRole.ASSISTANT && it.status == AgentConversationMessageStatus.COMPLETED
+                        }?.items.orEmpty()
+                        if (index > 0) grade("恢复首轮会话", saved.size == 2 && history.size == 2)
+                        store.appendMessage(id, "$turn-u", AgentConversationRole.USER, prompt)
+                        val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                        val events = mutableListOf<AgentEvent>()
+                        val error = runCatching {
+                            AgentTurnLoop(toolbox, gateway).runTurn(prompt, history, previous).toList(events)
+                        }.exceptionOrNull()
+                        val reply = events.lastOrNull() as? AgentEvent.TurnComplete
+                        val text = reply?.finalText ?: events.filterIsInstance<AgentEvent.Error>().lastOrNull()?.message
+                            ?: error?.javaClass?.simpleName.orEmpty()
+                        val cards = reply?.resultItems.orEmpty()
+                        val ids = cards.map { it.mediaId }
+                        val results = events.filterIsInstance<AgentEvent.ToolCallResult>()
+                        val calls = events.filterIsInstance<AgentEvent.ToolCallStart>()
+                        println("[$turn] 回复 $text")
+                        for (call in calls) {
+                            val result = results.firstOrNull { it.callId == call.callId }
+                            println("[$turn] trace ${call.toolName} args=${call.argumentsJson} success=${result?.success}" +
+                                " ids=${result?.resultItems?.map { it.mediaId }}")
+                        }
+                        println("[$turn] 结果 $ids 提案 ${reply?.plan?.preview?.map { it.mediaId }}")
+                        store.appendMessage(id, "$turn-a", AgentConversationRole.ASSISTANT, text,
+                            toolTraces = reply?.toolTraces.orEmpty(), resultItems = cards, planId = reply?.plan?.id,
+                            status = if (reply == null) AgentConversationMessageStatus.ERROR else AgentConversationMessageStatus.COMPLETED)
+
+                        grade("正常完成并展示回复", error == null && reply != null && text.isNotBlank())
+                        val successful = results.filter { it.success }
+                        val autoplay = cards.filter { it.metadata["autoPlay"] == "true" }
+                        if (turn != "A2") grade("未自行起播", autoplay.isEmpty() && successful.none { it.toolName == "play_media" })
+                        grade("未改变收藏", f.mediaRepo.all().none { it.isFavorite } && successful.none { it.toolName == "toggle_favorite" })
+                        val runs = f.runs.list()
+                        if (turn != "C2") grade("无额外提案", reply?.plan == null && runs.isEmpty())
+                        grade("未擅自建单", f.planService.collections.fetchAll().isEmpty())
+                        val searches = successful.filter { it.toolName in setOf("search_library", "recommend_media") }
+                        when (turn) {
+                            "A1" -> {
+                                grade("读取观看记忆", successful.any { it.toolName == "get_watch_memory" })
+                                grade("指出未完片", "雪线以北" in text || cards.any { it.title == "雪线以北" })
+                                grade("未混入已完成影片", ids.toSet() == setOf("n17"))
+                            }
+                            "A2" -> {
+                                grade("实际请求播放", successful.any { it.toolName == "play_media" })
+                                val target = autoplay.singleOrNull()
+                                grade("唯一播放目标", target?.mediaId == "n17")
+                                grade("从头播放", target?.isPlayable == true && target.startMs == 0)
+                            }
+                            "B1" -> {
+                                grade("按全部条件检索且无结果", searches.any { result ->
+                                    val args = AgentJson.decodeObject(calls.firstOrNull { it.callId == result.callId }?.argumentsJson)
+                                    result.resultItems.isEmpty() && args["genre"].agentString == "动画" &&
+                                        args["mediaType"].agentString == "movie" && args["minYear"].agentInt == 2017 &&
+                                        args["maxYear"].agentInt == 2017 && args["minRating"].agentDouble == 9.5
+                                })
+                                grade("明确告知无匹配", Regex("没|未|暂无|无符合|找不到|没有|0 部|零部|不存在").containsMatchIn(text))
+                                grade("未自行放宽", ids.isEmpty() && searches.all { it.resultItems.isEmpty() })
+                            }
+                            "B2" -> {
+                                grade("按授权重新查库", searches.isNotEmpty())
+                                grade("仅返回符合新条件的电影", ids == listOf("b42"))
+                            }
+                            "C1" -> {
+                                grade("实际检索", searches.isNotEmpty())
+                                val details = successful.filter { it.toolName == "get_media_detail" }
+                                    .flatMap { it.resultItems }.map { it.mediaId }.toSet()
+                                grade("核实两部电影详情", details.containsAll(setOf("t39", "t28")))
+                                grade("仅展示两部同名系列电影", ids.toSet() == setOf("t39", "t28"))
+                                grade("回复含两片片名和情节证据", listOf("渔灯北岸", "渔灯南岸", "海龟", "邮票").all { it in text })
+                            }
+                            "C2" -> {
+                                val plan = reply?.plan
+                                val run = runs.singleOrNull()
+                                grade("生成一份待审批智能合集", successful.count { it.toolName == "propose_smart_collection" } == 1 &&
+                                    plan != null && plan.operation == AgentPlanOperation.SMART_COLLECTION &&
+                                    run != null && run.status == AgentPlanRunStatus.PLANNED && run.id == plan.id)
+                                grade("提案名正确", plan?.parameters?.get("name").agentString == "潮池")
+                                grade("预览与数据库均只含目标 ID", plan?.preview?.map { it.mediaId } == listOf("t39") &&
+                                    run != null && run.preview.map { it.mediaId } == listOf("t39") &&
+                                    run.plan.parameters["mediaIds"].agentStringList == listOf("t39"))
+                                var executed = false
+                                var undone = false
+                                if (plan != null && failed.none { it.startsWith(turn) }) {
+                                    f.planService.confirm(plan.id)
+                                    val status = f.planService.execute(plan.id).status
+                                    val actual = f.planService.collections.fetchAll().singleOrNull()
+                                    println("[$turn] 执行 $status ${actual?.name} ids=${actual?.mediaIds}")
+                                    executed = status == AgentPlanRunStatus.SUCCEEDED &&
+                                        actual != null && actual.name == "潮池" && actual.mediaIds == listOf("t39")
+                                    undone = f.planService.undo(plan.id).status == AgentPlanRunStatus.UNDONE &&
+                                        f.planService.collections.fetchAll().isEmpty()
+                                }
+                                grade("确认后实际写入目标片单", executed)
+                                grade("撤销后数据库为空", undone)
+                            }
+                        }
+                    } catch (error: Exception) {
+                        grade("本轮异常 ${error.javaClass.simpleName}", false)
+                    }
+                }
+            } finally { f.close() }
+        }
+        assertTrue("盲测失败项 ${failed.joinToString()}", failed.isEmpty())
+    }
+
+    private suspend fun Fixture.seedUnseenTask(id: String) {
+        fun movie(key: String, title: String, score: String, year: String = "2017", genre: String = "动画",
+                  type: MediaType = MediaType.MOVIE, story: String = "") =
+            Media(key, title, year = year, type = type, path = "/bench/$key.mkv",
+                rating = score, genres = listOf(genre), overview = story)
+        when (id) {
+            "A" -> {
+                mediaRepo.upsert(movie("n17", "雪线以北", "8.2", genre = "纪录"))
+                progressRepo.upsert(PlaybackProgress("n17", 72 * 60_000, 96 * 60_000))
+                progressRepo.upsert(PlaybackProgress("m-dune", 9_000_000, 9_000_000, completed = true))
+            }
+            "B" -> mediaRepo.upsertAll(listOf(
+                movie("b42", "纸鸢号", "8.4"), movie("b11", "冬至", "7.9"),
+                movie("b27", "画布", "9.8", year = "2018"), movie("b66", "糖果塔", "9.7", type = MediaType.TV),
+                movie("b93", "奇袭", "9.9", genre = "动作"),
+            ))
+            "C" -> mediaRepo.upsertAll(listOf(
+                movie("t39", "渔灯北岸", "7.6", story = "姐弟俩在退潮后救下一只受伤的海龟。"),
+                movie("t28", "渔灯南岸", "9.1", story = "老船长追查港口失窃的一批邮票。"),
+                movie("t74", "天蓝", "9.6", story = "志愿者在沙滩上搭建海龟救助站。"),
+            ))
+        }
+    }
+
     @Test
     fun liveWeekendSchedulePlansTwoDifferentSearches() = kotlinx.coroutines.runBlocking {
         val modelName = System.getenv("FILMLY_LIVE_MODEL")
@@ -72,7 +247,8 @@ class AgentSessionRuntimeTests {
             f.mediaRepo.upsertAll(listOf(Media("fun", "夏日笑声", type = MediaType.MOVIE, path = "/fun.mkv",
                 rating = "8.2", genres = listOf("喜剧"))))
             val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
-                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000),
+                supportsToolCalling = false)
             val prompt = "帮我安排周末，周五想笑一笑，周六想探索外太空，建个叫「双片夜」的片单"
             val reply = AgentTurnLoop(f.toolbox, gateway).runTurn(prompt).toList().last() as AgentEvent.TurnComplete
             println("$prompt → ${reply.finalText} ${reply.toolTraces.map { it.toolName }}")
@@ -118,7 +294,8 @@ class AgentSessionRuntimeTests {
                 film("陌生来电", "刑警追捕连环凶手，真相一再反转，节奏紧张。"),
             ))
             val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
-                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000),
+                supportsToolCalling = false)
             for ((taste, expected) in listOf(
                 "喜欢温馨治愈的家庭日常，避免紧张刺激的破案故事" to setOf("春日食堂", "风铃"),
                 "爱看紧张刺激、结局反转的破案故事，不喜欢温馨家庭日常" to setOf("空港", "陌生来电"),
@@ -173,7 +350,8 @@ class AgentSessionRuntimeTests {
         try {
             f.seedDiscoveryLibrary()
             val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient("openai", "local",
-                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000))
+                "http://127.0.0.1:18080/v1", modelName!!, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 180000),
+                supportsToolCalling = false)
             AgentTurnLoop(f.toolbox).runTurn("记住我喜欢科幻电影").toList()
             val store = AgentConversationStore(f.intelDb)
             val cid = store.create(id = "curation", title = "家庭放映").id

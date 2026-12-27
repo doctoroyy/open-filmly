@@ -71,6 +71,7 @@ class AgentModelException(
 ) : Exception(message)
 
 interface AgentModelGateway {
+    val supportsToolCalling: Boolean get() = true
     val providerId: String
     val modelName: String
 

@@ -90,13 +90,6 @@ public final class AgentLoop: Sendable {
             await executeRoute(preference, cancelToken: cancelToken, emit: emit)
             return
         }
-        if let schedule = AgentSchedule.parse(trimmed) {
-            await runSchedule(schedule, cancelToken: cancelToken, emit: emit)
-            return
-        }
-        if await runCuration(
-            prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, emit: emit
-        ) { return }
         // 只在当前会话上一条回复的卡片中定位，不让模型猜测影片 ID。
         if let selection = AgentResultSelection(trimmed) {
             await runSelection(selection, cards: previousResults, cancelToken: cancelToken, emit: emit)
@@ -117,9 +110,16 @@ public final class AgentLoop: Sendable {
         }
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         if hasApiKey, let client = llmClient {
-            await runRemoteReactLoop(client: client, prompt: trimmed, history: history, cancelToken: cancelToken, emit: emit)
+            await runRemoteReactLoop(client: client, prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, emit: emit)
             return
         }
+        if let schedule = AgentSchedule.parse(trimmed) {
+            await runSchedule(schedule, cancelToken: cancelToken, emit: emit)
+            return
+        }
+        if await runCuration(
+            prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, emit: emit
+        ) { return }
         // 3. 否则走本地规则执行器，严格输出同一事件流
         await runLocalExecutor(prompt: trimmed, cancelToken: cancelToken, emit: emit)
     }
@@ -254,6 +254,7 @@ public final class AgentLoop: Sendable {
         client: LlmClient,
         prompt: String,
         history: [AgentModelContextMessage],
+        previousResults: [AgentResultItem],
         cancelToken: AgentCancellationToken?,
         emit: @escaping Emit
     ) async {
@@ -275,6 +276,10 @@ public final class AgentLoop: Sendable {
         let loopDetector = AgentToolLoopDetector()
         var traces: [AgentToolTrace] = []
         var resultItems: [AgentResultItem] = []
+        var turnTools = AgentTurnTools(previous: previousResults)
+        var selectedCards: [AgentResultItem]?
+        var proposalCards: [AgentResultItem]?
+        var unresolved: String?
         var latestPlan: AgentPlan?
         var finalReply = ""
         var exhaustedSteps = false
@@ -302,6 +307,7 @@ public final class AgentLoop: Sendable {
                     let executed = await executeToolBatch(
                         output.toolCalls,
                         constraints: constraints,
+                        turnTools: turnTools,
                         traceOffset: traces.count,
                         loopDetector: loopDetector,
                         cancelToken: cancelToken,
@@ -317,7 +323,13 @@ public final class AgentLoop: Sendable {
                             emit(.turnComplete(finalText: reply, toolTraces: traces, resultItems: item.outcome.resultItems, plan: latestPlan))
                             return
                         }
-                        resultItems.append(contentsOf: item.outcome.resultItems)
+                        turnTools.record(item.outcome)
+                        if item.call.name == "present_selection" || item.call.name == "propose_smart_collection" {
+                            selectedCards = item.outcome.resultItems
+                            if item.outcome.plan != nil { proposalCards = item.outcome.resultItems }
+                        } else if item.outcome.success {
+                            resultItems.append(contentsOf: item.outcome.resultItems)
+                        }
                         if let plan = item.outcome.plan {
                             latestPlan = plan
                             emit(.planProposal(plan))
@@ -335,6 +347,13 @@ public final class AgentLoop: Sendable {
                                 payload["count"] = .int(visible.count)
                                 payload["summary"] = .string("已读取可用的长期偏好")
                             }
+                        }
+                        if let recovery = AgentTurnTools.recovery(item.call.name, result: item.outcome) {
+                            payload["nextStep"] = .string(recovery)
+                            if item.outcome.success { payload["empty"] = .bool(true) }
+                            unresolved = item.outcome.summary
+                        } else if item.call.name != "update_task_plan" {
+                            unresolved = nil
                         }
                         if let warning = item.warningNotice {
                             payload["loopWarning"] = .string(warning)
@@ -382,9 +401,9 @@ public final class AgentLoop: Sendable {
 
             if isCancelled(cancelToken) { return }
 
-            let resolvedText = !finalReply.isEmpty
-                ? finalReply
-                : (latestPlan != nil ? "已为你生成可审批的操作计划，请在下方确认后再执行。" : "处理完成。")
+            let fallback = latestPlan != nil ? "已生成可审批的操作计划，请在下方确认后再执行。"
+                : (unresolved ?? "尚未获得完整答复，请检查已有结果后重试。")
+            let resolvedText = finalReply.isEmpty ? fallback : finalReply
             if finalReply.isEmpty {
                 for chunk in Self.chunkText(resolvedText) {
                     if isCancelled(cancelToken) { return }
@@ -395,7 +414,7 @@ public final class AgentLoop: Sendable {
                 .turnComplete(
                     finalText: resolvedText,
                     toolTraces: traces,
-                    resultItems: Self.dedupeResultItems(resultItems),
+                    resultItems: proposalCards ?? selectedCards ?? Self.dedupeResultItems(resultItems),
                     plan: latestPlan
                 )
             )
@@ -533,6 +552,7 @@ public final class AgentLoop: Sendable {
     private func executeToolBatch(
         _ calls: [LlmToolCall],
         constraints: [String: AnyCodableValue],
+        turnTools: AgentTurnTools,
         traceOffset: Int,
         loopDetector: AgentToolLoopDetector,
         cancelToken: AgentCancellationToken?,
@@ -540,12 +560,14 @@ public final class AgentLoop: Sendable {
     ) async -> [ResolvedToolExecution] {
         let allReadOnly = calls.count > 1 && calls.allSatisfy { AgentToolbox.find($0.name)?.isConcurrencySafe == true }
         guard allReadOnly else {
+            var verified = turnTools
             var results: [ResolvedToolExecution] = []
             for (offset, call) in calls.enumerated() {
                 if isCancelled(cancelToken) { return results }
                 let item = await runCheckedToolCall(
                     call,
                     constraints: constraints,
+                    turnTools: verified,
                     index: offset,
                     traceSequence: traceOffset + offset,
                     loopDetector: loopDetector,
@@ -553,6 +575,7 @@ public final class AgentLoop: Sendable {
                     emit: emit
                 )
                 results.append(item)
+                verified.record(item.outcome)
                 if item.requiresSelection { break }
             }
             return results
@@ -564,6 +587,7 @@ public final class AgentLoop: Sendable {
                     await self.runCheckedToolCall(
                         call,
                         constraints: constraints,
+                        turnTools: turnTools,
                         index: offset,
                         traceSequence: traceOffset + offset,
                         loopDetector: loopDetector,
@@ -583,22 +607,28 @@ public final class AgentLoop: Sendable {
     private func runCheckedToolCall(
         _ call: LlmToolCall,
         constraints: [String: AnyCodableValue],
+        turnTools: AgentTurnTools,
         index: Int,
         traceSequence: Int,
         loopDetector: AgentToolLoopDetector,
         cancelToken: AgentCancellationToken?,
         emit: Emit
     ) async -> ResolvedToolExecution {
-        let repaired = AgentToolPreflight.repair(
-            toolName: call.name,
-            rawArgumentsJson: call.argumentsJson,
-            definitions: AgentToolbox.definitions
-        )
-        let args = call.name == "recommend_media" || call.name == "search_library"
-            ? repaired.arguments.merging(constraints) { _, requested in requested }
-            : repaired.arguments
+        let args: [String: AnyCodableValue]
+        if AgentTurnTools.handles(call.name) {
+            // 不能根据截断结果、近似字段名或类型转换猜测用户要保留的影片。
+            args = (try? JSONDecoder().decode([String: AnyCodableValue].self, from: Data(call.argumentsJson.utf8))) ?? [:]
+        } else {
+            let repaired = AgentToolPreflight.repair(
+                toolName: call.name, rawArgumentsJson: call.argumentsJson, definitions: AgentTurnTools.definitions
+            )
+            args = call.name == "recommend_media" || call.name == "search_library"
+                ? repaired.arguments.merging(constraints) { _, requested in requested }
+                : repaired.arguments
+        }
         let callId = "call-\(Int64(Date().timeIntervalSince1970 * 1_000_000))-\(traceSequence)"
-        let displayName = AgentToolbox.displayName(for: call.name)
+        let definition = AgentTurnTools.definitions.first { $0.name == call.name }
+        let displayName = definition?.displayName ?? AgentToolbox.displayName(for: call.name)
         let encodedArgs = AgentJson.encode(args)
 
         // 即使模型绕过只读声明，也不能添加或删除长期偏好。
@@ -606,9 +636,9 @@ public final class AgentLoop: Sendable {
         if let validationError = memoryWrite ? "长期偏好只能由用户明确要求客户端保存或忘记。" : AgentToolPreflight.validate(
             toolName: call.name,
             arguments: args,
-            definitions: AgentToolbox.definitions
+            definitions: AgentTurnTools.definitions
         ) {
-            let isUnknown = AgentToolbox.find(call.name) == nil
+            let isUnknown = definition == nil
             loopDetector.record(toolName: call.name, arguments: args, resultSummary: validationError, isUnknown: isUnknown)
             let outcome = AgentToolOutcome(
                 success: false,
@@ -636,7 +666,13 @@ public final class AgentLoop: Sendable {
 
         emit(.toolCallStart(callId: callId, toolName: call.name, displayName: displayName, argumentsJson: encodedArgs))
         let started = DispatchTime.now().uptimeNanoseconds
-        let outcome = await toolbox.invoke(call.name, arguments: args)
+        let outcome: AgentToolOutcome
+        if AgentTurnTools.handles(call.name) {
+            outcome = await turnTools.invoke(call.name, args: args, toolbox: toolbox)
+            if call.name == "update_task_plan", outcome.success { emit(.thinking(outcome.summary)) }
+        } else {
+            outcome = await toolbox.invoke(call.name, arguments: args)
+        }
         let durationMs = Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000)
 
         loopDetector.record(toolName: call.name, arguments: args, resultSummary: outcome.summary, isUnknown: false)
