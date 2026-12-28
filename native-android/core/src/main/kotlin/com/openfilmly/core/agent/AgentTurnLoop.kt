@@ -368,17 +368,24 @@ class AgentTurnLoop(
                     )
 
                     var applied = constraints
-                    if (!searched && output.toolCalls.any { it.name in AgentFilterReview.discovery }) {
+                    val calls = output.toolCalls.toList()
+                    val single = calls.singleOrNull()?.takeIf { it.name in AgentFilterReview.discovery }
+                    val checked = single?.let {
+                        AgentFilterReview.fromPlan(task.activeStep, prompt, compactedHistory.lastOrNull { !it.isModel }?.content, it)
+                    }
+                    if (!searched && calls.any { it.name in AgentFilterReview.discovery }) {
                         searched = true
-                        if (constraints == null && output.toolCalls.size == 1) {
-                            applied = AgentFilterReview.review(client, output.toolCalls.single(), prompt, compactedHistory)
+                        if (checked == null && constraints == null && single != null) {
+                            applied = AgentFilterReview.review(client, single, prompt, compactedHistory)
                             if (isCancelled(cancelToken)) return
-                            if (applied != null) emit(AgentEvent.Thinking("已交叉核对检索条件：${applied.keys.joinToString()}"))
+                            if (applied != null) emit(AgentEvent.Thinking("已交叉核对检索条件。"))
                         }
                     }
+                    // Keep the original assistant call in history. The trace and response
+                    // report the effective arguments, including omitted or removed fields.
                     val executed = executeToolBatch(
                         task = task,
-                        calls = output.toolCalls,
+                        calls = if (checked == null) calls else listOf(calls.single().copy(argumentsJson = AgentJson.encode(checked))),
                         constraints = applied,
                         traceOffset = state.traces.size,
                         loopDetector = loopDetector,
@@ -405,8 +412,8 @@ class AgentTurnLoop(
                             "summary" to item.outcome.summary,
                             "progress" to task.feedback(item.call.name, item.outcome, stepsLimit - step - 1),
                         )
-                        if (applied != null && item.call.name in AgentFilterReview.discovery) {
-                            payload = payload.agentWith("appliedFilters" to applied)
+                        if ((applied != null || checked != null) && item.call.name in AgentFilterReview.discovery) {
+                            payload = payload.agentWith("appliedFilters" to AgentJson.decodeObject(item.encodedArgs))
                         }
                         if (item.call.name in setOf("get_watch_memory", "remember_preference")) {
                             val key = if (item.call.name == "get_watch_memory") "savedPreferences" else "entries"

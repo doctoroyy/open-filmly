@@ -3,7 +3,36 @@ import Foundation
 enum AgentFilterReview {
     static let discovery: Set<String> = ["search_library", "recommend_media"]
     private static let fields: Set<String> = ["genre", "excludeGenre", "mediaType", "minYear", "maxYear", "minRating", "unwatchedOnly"]
+    private static let numberPattern = AgentRegex.make(#"\d+(?:\.\d+)?"#)
     private static let instruction = "把用户最后一条请求转换为完整的检索条件。先还原省略的历史要求，然后逐个维度检查。只提取明确条件，不猜测。忽略排序和数量。只输出 JSON 对象，不要解释。支持字段：genre(类型名)、excludeGenre、mediaType(movie或tv)、minYear、maxYear、minRating、unwatchedOnly。"
+
+    static func argumentsForActiveStep(
+        _ step: String, call: LlmToolCall, prompt: String, previousPrompt: String?
+    ) -> [String: AnyCodableValue]? {
+        guard discovery.contains(call.name) else { return nil }
+        let activeFilters = AgentDiscovery.parse(step, recommendation: true)
+        let requested = AgentDiscovery.parse(prompt, recommendation: true)
+        let genres = activeFilters.filter { key, value in
+            guard key == "genre" || key == "excludeGenre", let genre = value.stringValue else { return false }
+            return requested[key] == value || prompt.contains(genre)
+        }
+        guard !genres.isEmpty else { return nil }
+
+        var args = AgentToolPreflight.repair(
+            toolName: call.name, rawArgumentsJson: call.argumentsJson, definitions: AgentTurnTools.definitions
+        ).arguments
+        args.merge(genres) { existing, _ in existing }
+
+        let previousFilters = previousPrompt.map { AgentDiscovery.parse($0, recommendation: true) } ?? [:]
+        let texts = [prompt, previousPrompt ?? "", step]
+        let mentionedNumbers = Set(texts.flatMap { AgentRegex.allMatches(numberPattern, $0) }.compactMap(Double.init))
+        for key in ["minYear", "maxYear", "minRating"] {
+            guard let value = args[key], requested[key] == nil, previousFilters[key] == nil, activeFilters[key] == nil else { continue }
+            if let number = value.stringValue.flatMap(Double.init), mentionedNumbers.contains(number) { continue }
+            args.removeValue(forKey: key)
+        }
+        return args
+    }
 
     static func review(
         client: LlmClient, call: LlmToolCall, prompt: String, history: [AgentModelContextMessage]

@@ -420,6 +420,7 @@ final class AgentSessionRuntimeTests: XCTestCase {
         let modelName = "test"
         var toolBatches: [[LlmToolCall]]
         private(set) var reviewRequests: [LlmRequest] = []
+        private(set) var toolRequests: [LlmRequest] = []
 
         init(_ toolBatches: [[LlmToolCall]]) { self.toolBatches = toolBatches }
 
@@ -428,6 +429,7 @@ final class AgentSessionRuntimeTests: XCTestCase {
                 reviewRequests.append(request)
                 return LlmResponse(text: #"{"genre":"剧情","minRating":9,"unwatchedOnly":true,"maxYear":2024}"#)
             }
+            toolRequests.append(request)
             guard !toolBatches.isEmpty else { return LlmResponse(text: "已找到候选影片。") }
             return LlmResponse(text: "", toolCalls: toolBatches.removeFirst())
         }
@@ -468,6 +470,41 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertTrue(traces.allSatisfy { AgentJson.decodeObject($0.argumentsJson)["minRating"] == nil })
         let reviews = await client.reviewRequests
         XCTAssertTrue(reviews.isEmpty)
+    }
+
+    func testRemoteSearchChecksFiltersAgainstEachActivePlanStep() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        func plan(_ current: Int) -> LlmToolCall {
+            LlmToolCall(name: "update_task_plan", argumentsJson: AgentJson.encode([
+                "steps": .array([.string("搜索科幻电影"), .string("搜索喜剧电影")]),
+                "current": .int(current), "reason": .string("按用户要求分组搜索"),
+            ]))
+        }
+        let first = LlmToolCall(id: "scifi", name: "search_library", argumentsJson: #"{"mediaType":"movie","minRating":9,"maxYear":2023}"#)
+        let second = LlmToolCall(id: "comedy", name: "recommend_media", argumentsJson: #"{"minYear":2020,"minRating":8}"#)
+        let client = FilterReviewClient([[plan(1)], [first], [plan(2)], [second]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "帮我找科幻电影和喜剧电影各一组，2023 也可以", history: [
+            AgentModelContextMessage(isModel: false, content: "之前提到 2020"),
+        ]))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        let checked = traces.filter { AgentFilterReview.discovery.contains($0.toolName) }
+        XCTAssertEqual(checked.count, 2)
+        let firstArgs = AgentJson.decodeObject(try XCTUnwrap(checked.first?.argumentsJson))
+        let secondArgs = AgentJson.decodeObject(try XCTUnwrap(checked.last?.argumentsJson))
+        XCTAssertEqual(firstArgs["genre"], .string("科幻"))
+        XCTAssertNil(firstArgs["minRating"])
+        XCTAssertEqual(firstArgs["maxYear"]?.intValue, 2023)
+        XCTAssertEqual(secondArgs["genre"], .string("喜剧"))
+        XCTAssertNil(secondArgs["minRating"])
+        XCTAssertEqual(secondArgs["minYear"]?.intValue, 2020)
+        let reviews = await client.reviewRequests
+        XCTAssertTrue(reviews.isEmpty)
+        let requests = await client.toolRequests
+        let messages = try XCTUnwrap(requests.last?.messages)
+        XCTAssertTrue(messages.flatMap(\.toolCalls).contains(second))
+        let reply = try XCTUnwrap(messages.first { $0.toolCallId == second.id })
+        XCTAssertEqual(AgentJson.decodeObject(reply.text)["appliedFilters"]?.objectValue, secondArgs)
     }
 
     func testRemoteReactLoopStreamsToolCallsAndFinalAnswer() async throws {

@@ -12,6 +12,7 @@ internal class AgentTaskState(previous: List<AgentResultItem>) {
     private var proposed: List<AgentResultItem>? = null
     private var steps = emptyList<String>()
     private var current = 0
+    val activeStep: String? get() = steps.getOrNull(current - 1)
     private var misses = 0
     private var successfulReads = 0
 

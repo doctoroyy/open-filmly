@@ -272,6 +272,7 @@ public final class AgentLoop: Sendable {
         let requested = Self.routeLocalIntent(prompt)?.toolName == "recommend_media"
             ? AgentDiscovery.parse(prompt, recommendation: true) : [:]
         let constraints = requested["preference"] == nil ? requested : [:]
+        let previousPrompt = history.last(where: { !$0.isModel })?.content
         let tools = toolbox.llmToolDeclarations
         let loopDetector = AgentToolLoopDetector()
         var traces: [AgentToolTrace] = []
@@ -284,6 +285,7 @@ public final class AgentLoop: Sendable {
         var finalReply = ""
         var exhaustedSteps = false
         var searched = false
+        var activeStep: String?
 
         do {
             for step in 0..<maxSteps {
@@ -306,9 +308,17 @@ public final class AgentLoop: Sendable {
                 if !output.toolCalls.isEmpty {
                     messages.append(LlmMessage(role: .assistant, text: output.text, toolCalls: output.toolCalls))
                     var applied = constraints
+                    let checkedArguments: [String: AnyCodableValue]?
+                    if let activeStep, output.toolCalls.count == 1 {
+                        checkedArguments = AgentFilterReview.argumentsForActiveStep(
+                            activeStep, call: output.toolCalls[0], prompt: prompt, previousPrompt: previousPrompt
+                        )
+                    } else {
+                        checkedArguments = nil
+                    }
                     if !searched && output.toolCalls.contains(where: { AgentFilterReview.discovery.contains($0.name) }) {
                         searched = true
-                        if constraints.isEmpty, output.toolCalls.count == 1 {
+                        if checkedArguments == nil, constraints.isEmpty, output.toolCalls.count == 1 {
                             applied = try await AgentFilterReview.review(
                                 client: client, call: output.toolCalls[0], prompt: prompt, history: compactedHistory
                             )
@@ -321,6 +331,7 @@ public final class AgentLoop: Sendable {
                     let executed = await executeToolBatch(
                         output.toolCalls,
                         constraints: applied,
+                        checkedArguments: checkedArguments,
                         turnTools: turnTools,
                         traceOffset: traces.count,
                         loopDetector: loopDetector,
@@ -338,6 +349,12 @@ public final class AgentLoop: Sendable {
                             return
                         }
                         turnTools.record(item.outcome)
+                        if item.call.name == "update_task_plan", item.outcome.success,
+                           case .int(let current)? = item.outcome.output["current"],
+                           let steps = item.outcome.output["steps"]?.stringListValue,
+                           current > 0, current <= steps.count {
+                            activeStep = steps[current - 1]
+                        }
                         if item.call.name == "present_selection" || item.call.name == "propose_smart_collection" {
                             selectedCards = item.outcome.resultItems
                             if item.outcome.plan != nil { proposalCards = item.outcome.resultItems }
@@ -351,7 +368,9 @@ public final class AgentLoop: Sendable {
                         var payload = item.outcome.output
                         payload["success"] = .bool(item.outcome.success)
                         payload["summary"] = .string(item.outcome.summary)
-                        if !applied.isEmpty, AgentFilterReview.discovery.contains(item.call.name) {
+                        if let checkedArguments {
+                            payload["appliedFilters"] = .object(checkedArguments)
+                        } else if !applied.isEmpty, AgentFilterReview.discovery.contains(item.call.name) {
                             payload["appliedFilters"] = .object(applied)
                         }
                         if item.outcome.success && (item.call.name == "remember_preference" || item.call.name == "get_watch_memory") {
@@ -569,6 +588,7 @@ public final class AgentLoop: Sendable {
     private func executeToolBatch(
         _ calls: [LlmToolCall],
         constraints: [String: AnyCodableValue],
+        checkedArguments: [String: AnyCodableValue]?,
         turnTools: AgentTurnTools,
         traceOffset: Int,
         loopDetector: AgentToolLoopDetector,
@@ -584,6 +604,7 @@ public final class AgentLoop: Sendable {
                 let item = await runCheckedToolCall(
                     call,
                     constraints: constraints,
+                    checkedArguments: checkedArguments,
                     turnTools: verified,
                     index: offset,
                     traceSequence: traceOffset + offset,
@@ -624,6 +645,7 @@ public final class AgentLoop: Sendable {
     private func runCheckedToolCall(
         _ call: LlmToolCall,
         constraints: [String: AnyCodableValue],
+        checkedArguments: [String: AnyCodableValue]? = nil,
         turnTools: AgentTurnTools,
         index: Int,
         traceSequence: Int,
@@ -632,7 +654,9 @@ public final class AgentLoop: Sendable {
         emit: Emit
     ) async -> ResolvedToolExecution {
         let args: [String: AnyCodableValue]
-        if AgentTurnTools.handles(call.name) {
+        if let checkedArguments {
+            args = checkedArguments
+        } else if AgentTurnTools.handles(call.name) {
             // 不能根据截断结果、近似字段名或类型转换猜测用户要保留的影片。
             args = (try? JSONDecoder().decode([String: AnyCodableValue].self, from: Data(call.argumentsJson.utf8))) ?? [:]
         } else {

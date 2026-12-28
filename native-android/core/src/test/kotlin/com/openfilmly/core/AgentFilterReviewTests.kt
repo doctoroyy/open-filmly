@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentFilterReviewTests {
+    @Test fun bindsOnlyTheCurrentStepToUserEvidence() {
+        val goal = "先看冒险片，再试历史片"
+        val call = AgentModelToolCall("id", "search_library", """{"minRating":7.1,"limit":4}""")
+        assertEquals(AgentJson.obj("genre" to "冒险", "limit" to 4),
+            AgentFilterReview.fromPlan("查冒险片", goal, null, call))
+        assertEquals(AgentJson.obj("genre" to "历史", "limit" to 4),
+            AgentFilterReview.fromPlan("查历史片", goal, null, call))
+        assertNull(AgentFilterReview.fromPlan("查动作片", goal, null, call))
+        assertEquals(7.1, AgentFilterReview.fromPlan("查冒险片", goal, "不低于7.1分", call)?.get("minRating").agentDouble)
+    }
     @Test fun onlyMatchesMissingFieldsAndNeverOverwritesAnUpdatedThreshold() = runTest {
         val gateway = object : AgentModelGateway {
             override val providerId = "test"
