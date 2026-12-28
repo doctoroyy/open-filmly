@@ -426,7 +426,21 @@ class AgentTurnLoop(
                                 "candidates" to item.outcome.resultItems.map { it.title })
                         } else if (favorite && item.outcome.success) {
                             favoriteChanged = true
-                            payload = payload.agentWith("nextStep" to "这只确认单个条目的变更。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。用户要求验证时，完成后调用 search_library(favoritesOnly=true) 或 get_media_detail 读回状态。")
+                            // Keep verification visible in the trace, without adding duplicate cards
+                            // or inventing another model-issued call in the provider transcript.
+                            val id = item.outcome.output["mediaId"].agentString
+                            val expected = item.outcome.output["isFavorite"].agentBool
+                            val verification = TurnState()
+                            val detail = id?.let {
+                                executeToolStep("get_media_detail", AgentJson.obj("mediaId" to it), verification, cancelToken)
+                            }
+                            if (isCancelled(cancelToken)) return
+                            state.traces += verification.traces
+                            val verified = expected != null && detail?.success == true &&
+                                detail.output["id"].agentString == id && detail.output["isFavorite"].agentBool == expected
+                            payload = payload.agentWith("verified" to verified, "success" to verified,
+                                "nextStep" to if (verified) "已按 ID 回读当前条目。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。单项回读不能证明完整列表。" else "回读未确认目标状态。先重新检查实际状态，不得直接重复切换或声称已完成。")
+                            if (!verified) payload = payload.agentWith("summary" to "无法确认收藏状态")
                         }
                         if ((applied != null || checked != null) && item.call.name in AgentFilterReview.discovery) {
                             payload = payload.agentWith("appliedFilters" to AgentJson.decodeObject(item.encodedArgs))

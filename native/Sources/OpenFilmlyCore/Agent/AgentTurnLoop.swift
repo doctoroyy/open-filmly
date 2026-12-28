@@ -411,7 +411,21 @@ public final class AgentLoop: Sendable {
                             payload["candidates"] = .array(item.outcome.resultItems.map { .string($0.title) })
                         } else if favorite && item.outcome.success {
                             favoriteChanged = true
-                            payload["nextStep"] = .string("这只确认单个条目的变更。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。用户要求验证时，完成后调用 search_library(favoritesOnly=true) 或 get_media_detail 读回状态。")
+                            var verified = false
+                            if let id = payload["mediaId"]?.stringValue, let expected = payload["isFavorite"]?.boolValue {
+                                var verificationCards: [AgentResultItem] = []
+                                let detail = await executeToolStep(
+                                    "get_media_detail", ["mediaId": .string(id)], traces: &traces,
+                                    resultItems: &verificationCards, cancelToken: cancelToken, emit: emit
+                                )
+                                if isCancelled(cancelToken) { return }
+                                verified = detail.success && detail.output["id"]?.stringValue == id &&
+                                    detail.output["isFavorite"]?.boolValue == expected
+                            }
+                            payload["verified"] = .bool(verified)
+                            payload["success"] = .bool(verified)
+                            payload["nextStep"] = .string(verified ? "已按 ID 回读当前条目。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。单项回读不能证明完整列表。" : "回读未确认目标状态。先重新检查实际状态，不得直接重复切换或声称已完成。")
+                            if !verified { payload["summary"] = .string("无法确认收藏状态") }
                         }
                         if let warning = item.warningNotice {
                             payload["loopWarning"] = .string(warning)

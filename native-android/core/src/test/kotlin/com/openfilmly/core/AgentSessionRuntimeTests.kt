@@ -1209,7 +1209,9 @@ class AgentSessionRuntimeTests {
             ).toList().last() as AgentEvent.TurnComplete
             assertEquals(3, transport.requestBodies.size)
             assertTrue(transport.requestBodies.last().contains("candidates"))
-            assertEquals(listOf(true, false, false), reply.toolTraces.map { it.succeeded })
+            assertEquals("get_media_detail", reply.toolTraces[1].toolName)
+            assertTrue(transport.requestBodies[1].contains("verified"))
+            assertEquals(listOf(true, true, false, false), reply.toolTraces.map { it.succeeded })
             assertEquals(listOf("m-dune"), fixture.mediaRepo.all().filter { it.isFavorite }.map { it.id })
             assertEquals(2, reply.resultItems.size)
         } finally {
