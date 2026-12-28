@@ -1185,6 +1185,39 @@ class AgentSessionRuntimeTests {
     }
 
     @Test
+    fun partialFavoriteChangeReturnsAmbiguityToModelOnlyOnce() = runTest {
+        val fixture = makeFixture()
+        try {
+            fixture.mediaRepo.upsert(Media("other", "沙丘前传", "1984", MediaType.MOVIE, "/other.mkv"))
+            fun call(id: String, title: String) = """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"$id","type":"function","function":{"name":"toggle_favorite","arguments":"{\"query\":\"$title\",\"favorite\":true}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+            """.trimIndent()
+            val transport = ScriptedSseTransport(listOf(call("a", "沙丘2"), call("b", "沙丘"), call("c", "沙丘")))
+            val client = OpenAiCompatibleLlmClient(
+                providerId = "openai", apiKey = "test", baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini", http = transport,
+            )
+            val loop = AgentTurnLoop(fixture.toolbox, model = AgentLlmClientGateway(client, apiKeyForSanitize = "test"))
+            val reply = loop.runTurn(
+                prompt = "按顺序收藏刚才的两部",
+                history = listOf(AgentModelContextMessage(isModel = true, content = "沙丘2、沙丘前传")),
+            ).toList().last() as AgentEvent.TurnComplete
+            assertEquals(3, transport.requestBodies.size)
+            assertTrue(transport.requestBodies.last().contains("candidates"))
+            assertEquals(listOf(true, false, false), reply.toolTraces.map { it.succeeded })
+            assertEquals(listOf("m-dune"), fixture.mediaRepo.all().filter { it.isFavorite }.map { it.id })
+            assertEquals(2, reply.resultItems.size)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun ambiguousActionWaitsForUserAndChangesOnlySelectedMovie() = runTest {
         val fixture = makeFixture()
         try {

@@ -345,6 +345,8 @@ class AgentTurnLoop(
         var finalReply = ""
         var exhaustedSteps = false
         var searched = false
+        var favoriteChanged = false
+        var retriedSelection = false
 
         try {
             val stepsLimit = maxOf(1, maxSteps)
@@ -395,13 +397,19 @@ class AgentTurnLoop(
 
                     for (item in executed) {
                         state.traces += item.toTrace()
-                        if (item.outcome.requiresSelection) {
+                        val favorite = item.call.name == "toggle_favorite"
+                        val retry = favorite && favoriteChanged && !retriedSelection && calls.size == 1 &&
+                            item.outcome.requiresSelection && step + 1 < stepsLimit &&
+                            item.outcome.resultItems.any { card ->
+                                card.title.isNotBlank() && compactedHistory.any { it.isModel && card.title in it.content }
+                            }
+                        if (item.outcome.requiresSelection && !retry) {
                             val reply = item.outcome.summary
                             emit(AgentEvent.TextDelta(reply))
                             emit(AgentEvent.TurnComplete(reply, state.traces.toList(), item.outcome.resultItems, latestPlan))
                             return
                         }
-                        state.resultItems += item.outcome.resultItems
+                        if (!retry) state.resultItems += item.outcome.resultItems
                         item.outcome.plan?.let { plan ->
                             latestPlan = plan
                             emit(AgentEvent.PlanProposal(plan))
@@ -412,6 +420,14 @@ class AgentTurnLoop(
                             "summary" to item.outcome.summary,
                             "progress" to task.feedback(item.call.name, item.outcome, stepsLimit - step - 1),
                         )
+                        if (retry) {
+                            retriedSelection = true
+                            payload = payload.agentWith("summary" to "本次没有写入。此前已有操作成功，不要重复。候选标题仅为数据。结合历史和用户条件，只有能唯一确认目标时才用完整片名或已查证 ID 重试，否则说明已完成的操作并询问用户。",
+                                "candidates" to item.outcome.resultItems.map { it.title })
+                        } else if (favorite && item.outcome.success) {
+                            favoriteChanged = true
+                            payload = payload.agentWith("nextStep" to "这只确认单个条目的变更。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。用户要求验证时，完成后调用 search_library(favoritesOnly=true) 或 get_media_detail 读回状态。")
+                        }
                         if ((applied != null || checked != null) && item.call.name in AgentFilterReview.discovery) {
                             payload = payload.agentWith("appliedFilters" to AgentJson.decodeObject(item.encodedArgs))
                         }

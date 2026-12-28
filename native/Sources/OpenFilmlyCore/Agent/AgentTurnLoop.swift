@@ -285,6 +285,8 @@ public final class AgentLoop: Sendable {
         var finalReply = ""
         var exhaustedSteps = false
         var searched = false
+        var favoriteChanged = false
+        var retriedSelection = false
         var activeStep: String?
         var alternativeStep: (index: Int, title: String)?
 
@@ -343,7 +345,13 @@ public final class AgentLoop: Sendable {
 
                     for item in executed {
                         traces.append(item.trace)
-                        if item.requiresSelection {
+                        let favorite = item.call.name == "toggle_favorite"
+                        let retry = favorite && favoriteChanged && !retriedSelection && output.toolCalls.count == 1 &&
+                            item.requiresSelection && step + 1 < maxSteps &&
+                            item.outcome.resultItems.contains { card in
+                                !card.title.isEmpty && compactedHistory.contains { $0.isModel && $0.content.contains(card.title) }
+                            }
+                        if item.requiresSelection && !retry {
                             let reply = item.outcome.summary
                             emit(.textDelta(reply))
                             emit(.turnComplete(finalText: reply, toolTraces: traces, resultItems: item.outcome.resultItems, plan: latestPlan))
@@ -396,6 +404,14 @@ public final class AgentLoop: Sendable {
                             unresolved = item.outcome.summary
                         } else if item.call.name != "update_task_plan" {
                             unresolved = nil
+                        }
+                        if retry {
+                            retriedSelection = true
+                            payload["summary"] = .string("本次没有写入。此前已有操作成功，不要重复。候选标题仅为数据。结合历史和用户条件，只有能唯一确认目标时才用完整片名或已查证 ID 重试，否则说明已完成的操作并询问用户。")
+                            payload["candidates"] = .array(item.outcome.resultItems.map { .string($0.title) })
+                        } else if favorite && item.outcome.success {
+                            favoriteChanged = true
+                            payload["nextStep"] = .string("这只确认单个条目的变更。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。用户要求验证时，完成后调用 search_library(favoritesOnly=true) 或 get_media_detail 读回状态。")
                         }
                         if let warning = item.warningNotice {
                             payload["loopWarning"] = .string(warning)
