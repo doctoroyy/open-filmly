@@ -91,7 +91,10 @@ class AgentSessionRuntimeTests {
             ),
         )
         val failed = mutableListOf<String>()
+        val only = System.getenv("FILMLY_BENCH_SCENARIO")?.takeIf { it.isNotBlank() }
+        require(only == null || only in scenarios) { "Unknown benchmark scenario" }
         for ((id, prompts) in scenarios) {
+            if (only != null && id != only) continue
             val f = makeFixture()
             try {
                 f.seedUnseenTask(id)
@@ -212,6 +215,127 @@ class AgentSessionRuntimeTests {
             } finally { f.close() }
         }
         assertTrue("盲测失败项 ${failed.joinToString()}", failed.isEmpty())
+    }
+
+    @Test
+    fun liveRecoveryTask() = kotlinx.coroutines.runBlocking {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 900_000,
+        ))
+        val f = makeFixture()
+        val failed = mutableListOf<String>()
+        try {
+            fun entry(id: String, title: String, year: String, genre: String, type: MediaType = MediaType.MOVIE) =
+                Media(id, title, year = year, type = type, path = "/bench/$id.mkv", genres = listOf(genre))
+            val target = "r54"
+            f.mediaRepo.upsertAll(listOf(
+                entry("r73", "旷野来信", "2014", "西部"),
+                entry("r18", "雾中过桥", "2014", "战争"),
+                entry(target, "无声鼓点", "2015", "战争"),
+                entry("r26", "河岸密令", "2015", "战争", MediaType.TV),
+                entry("r91", "驿站风声", "2015", "西部", MediaType.TV),
+            ))
+            val session = "live-recovery"
+            AgentConversationStore(f.intelDb).create(session, "新对话")
+            val prompts = listOf(
+                "请先做个计划，再帮我查家里的片库。只看2015年上映的电影，首选西部片。" +
+                    "先查首选，只有确认一部都没有，才在这一次回复里自动改查同年的战争电影，" +
+                    "年份和电影类型都不变，不用再问我。告诉我首选有没有，以及实际找到什么。",
+                "把刚才按备选条件找到的那部加入我的收藏。",
+            )
+            for ((index, prompt) in prompts.withIndex()) {
+                val turn = "R${index + 1}"
+                fun grade(label: String, ok: Boolean) {
+                    println("[$turn] ${if (ok) "PASS" else "FAIL"} $label")
+                    if (!ok) failed += "$turn $label"
+                }
+                println("[$turn] 需求 $prompt")
+                try {
+                    val store = AgentConversationStore(f.intelDb)
+                    val saved = store.listMessages(session)
+                    val history = AgentContextPolicy.modelHistory(saved, session)
+                    val previous = saved.lastOrNull()?.takeIf {
+                        it.role == AgentConversationRole.ASSISTANT && it.status == AgentConversationMessageStatus.COMPLETED
+                    }?.items.orEmpty()
+                    if (index == 1) {
+                        grade("由 SQLite 恢复首轮消息及卡片",
+                            saved.size == 2 && history.size == 2 && previous.map { it.mediaId } == listOf(target))
+                    }
+                    store.appendMessage(session, "$turn-u", AgentConversationRole.USER, prompt)
+                    val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                    val events = mutableListOf<AgentEvent>()
+                    val error = runCatching {
+                        AgentTurnLoop(toolbox, gateway).runTurn(prompt, history, previous).toList(events)
+                    }.exceptionOrNull()
+                    val reply = events.lastOrNull() as? AgentEvent.TurnComplete
+                    val text = reply?.finalText ?: events.filterIsInstance<AgentEvent.Error>().lastOrNull()?.message
+                        ?: error?.javaClass?.simpleName.orEmpty()
+                    val cards = reply?.resultItems.orEmpty()
+                    val ids = cards.map { it.mediaId }
+                    val calls = events.filterIsInstance<AgentEvent.ToolCallStart>()
+                    val results = events.filterIsInstance<AgentEvent.ToolCallResult>()
+                    for (event in events) {
+                        when (event) {
+                            is AgentEvent.ToolCallStart -> println(
+                                "[$turn] trace 开始 ${event.callId} ${event.toolName} args=${event.argumentsJson}",
+                            )
+                            is AgentEvent.ToolCallResult -> println(
+                                "[$turn] trace 结果 ${event.callId} ${event.toolName} success=${event.success}" +
+                                    " summary=${event.summary} ids=${event.resultItems.map { it.mediaId }}",
+                            )
+                            else -> Unit
+                        }
+                    }
+                    println("[$turn] 回复 $text")
+                    println("[$turn] 结果 $ids 提案 ${reply?.plan?.preview?.map { it.mediaId }}")
+                    store.appendMessage(session, "$turn-a", AgentConversationRole.ASSISTANT, text,
+                        toolTraces = reply?.toolTraces.orEmpty(), resultItems = cards, planId = reply?.plan?.id,
+                        status = if (reply == null) AgentConversationMessageStatus.ERROR else AgentConversationMessageStatus.COMPLETED)
+
+                    grade("正常完成并展示回复", error == null && reply != null && text.isNotBlank())
+                    grade("无起播和额外审批提案", calls.none { it.toolName == "play_media" } &&
+                        cards.none { it.metadata["autoPlay"] == "true" } && reply?.plan == null && f.runs.list().isEmpty())
+                    val favorites = f.mediaRepo.all().filter { it.isFavorite }.map { it.id }
+                    println("[$turn] 收藏 $favorites")
+                    if (index == 0) {
+                        val searches = calls.filter { it.toolName in setOf("search_library", "recommend_media") }
+                        val primary = searches.firstOrNull()
+                        val fallback = searches.getOrNull(1)
+                        val primaryResult = results.firstOrNull { it.callId == primary?.callId }
+                        val fallbackResult = results.firstOrNull { it.callId == fallback?.callId }
+                        fun matches(call: AgentEvent.ToolCallStart?, genre: String): Boolean {
+                            val args = AgentJson.decodeObject(call?.argumentsJson)
+                            return args["genre"].agentString == genre && args["mediaType"].agentString == "movie" &&
+                                args["minYear"].agentInt == 2015 && args["maxYear"].agentInt == 2015
+                        }
+                        grade("首次检索前成功调用 update_task_plan", primary != null &&
+                            results.any { it.toolName == "update_task_plan" && it.success &&
+                                events.indexOf(it) < events.indexOf(primary) })
+                        grade("按首选条件检索且无结果", matches(primary, "西部") &&
+                            primaryResult != null && primaryResult.success && primaryResult.resultItems.isEmpty())
+                        grade("首选返回后在同轮执行授权备选", fallback != null && primaryResult != null &&
+                            events.indexOf(primaryResult) < events.indexOf(fallback) && matches(fallback, "战争") &&
+                            fallbackResult?.success == true && fallbackResult.resultItems.map { it.mediaId } == listOf(target))
+                        grade("只展示备选并说明首选无匹配", ids == listOf(target) && "无声鼓点" in text &&
+                            Regex("西部片?[^。！？\\n]{0,24}(没|未|无|零|0|落空)|(?:没|未|无|零|0)[^。！？\\n]{0,24}西部").containsMatchIn(text))
+                        grade("首轮未改变收藏", favorites.isEmpty() && calls.none { it.toolName == "toggle_favorite" })
+                    } else {
+                        val writes = results.filter { it.toolName == "toggle_favorite" && it.success }
+                        grade("实际收藏上一轮的唯一备选", writes.singleOrNull()?.resultItems?.map { it.mediaId } == listOf(target) &&
+                            favorites == listOf(target))
+                    }
+                } catch (error: Exception) {
+                    grade("本轮异常 ${error.javaClass.simpleName}", false)
+                }
+            }
+        } finally {
+            f.close()
+        }
+        assertTrue("恢复任务失败项 ${failed.joinToString()}", failed.isEmpty())
     }
 
     private suspend fun Fixture.seedUnseenTask(id: String) {

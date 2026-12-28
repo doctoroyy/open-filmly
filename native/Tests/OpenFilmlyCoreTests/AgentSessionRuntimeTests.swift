@@ -415,6 +415,61 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(picks.compactMap { $0["id"] as? String }, expected)
     }
 
+    private actor FilterReviewClient: LlmClient {
+        let providerId = "test"
+        let modelName = "test"
+        var toolBatches: [[LlmToolCall]]
+        private(set) var reviewRequests: [LlmRequest] = []
+
+        init(_ toolBatches: [[LlmToolCall]]) { self.toolBatches = toolBatches }
+
+        func complete(_ request: LlmRequest) async throws -> LlmResponse {
+            if request.tools.isEmpty {
+                reviewRequests.append(request)
+                return LlmResponse(text: #"{"genre":"剧情","minRating":9,"unwatchedOnly":true,"maxYear":2024}"#)
+            }
+            guard !toolBatches.isEmpty else { return LlmResponse(text: "已找到候选影片。") }
+            return LlmResponse(text: "", toolCalls: toolBatches.removeFirst())
+        }
+    }
+
+    func testRemoteFilterReviewOnlyFillsAgreedConditionsOnFirstSearch() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let first = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻","mediaType":"movie"}"#)
+        let fallback = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻"}"#)
+        let client = FilterReviewClient([[first], [fallback]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "接着找9分以上的", history: [
+            AgentModelContextMessage(isModel: false, content: "推荐没看过的科幻电影"),
+        ]))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        XCTAssertEqual(traces.count, 2)
+        let firstArgs = AgentJson.decodeObject(try XCTUnwrap(traces.first?.argumentsJson))
+        XCTAssertEqual(firstArgs["genre"], .string("科幻"))
+        XCTAssertEqual(firstArgs["minRating"]?.stringValue.flatMap(Double.init), 9)
+        XCTAssertEqual(firstArgs["unwatchedOnly"], .bool(true))
+        XCTAssertNil(firstArgs["maxYear"])
+        XCTAssertEqual(AgentJson.decodeObject(traces.last?.argumentsJson), ["genre": .string("科幻")])
+        let reviews = await client.reviewRequests
+        XCTAssertEqual(reviews.count, 1)
+        XCTAssertTrue(reviews.first?.messages.last?.text.contains("推荐没看过的科幻电影\n接着找9分以上的") == true)
+    }
+
+    func testRemoteFilterReviewSkipsMultipleSearchesAndTheirFallback() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let scifi = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻"}"#)
+        let history = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"历史"}"#)
+        let fallback = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻","mediaType":"movie"}"#)
+        let client = FilterReviewClient([[scifi, history], [fallback]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "找9分以上的电影"))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        XCTAssertEqual(traces.count, 3)
+        XCTAssertTrue(traces.allSatisfy { AgentJson.decodeObject($0.argumentsJson)["minRating"] == nil })
+        let reviews = await client.reviewRequests
+        XCTAssertTrue(reviews.isEmpty)
+    }
+
     func testRemoteReactLoopStreamsToolCallsAndFinalAnswer() async throws {
         let fixture = try await makeFixture()
         let first = """

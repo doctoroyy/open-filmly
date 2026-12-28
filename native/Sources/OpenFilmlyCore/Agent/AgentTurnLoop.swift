@@ -283,6 +283,7 @@ public final class AgentLoop: Sendable {
         var latestPlan: AgentPlan?
         var finalReply = ""
         var exhaustedSteps = false
+        var searched = false
 
         do {
             for step in 0..<maxSteps {
@@ -304,9 +305,22 @@ public final class AgentLoop: Sendable {
 
                 if !output.toolCalls.isEmpty {
                     messages.append(LlmMessage(role: .assistant, text: output.text, toolCalls: output.toolCalls))
+                    var applied = constraints
+                    if !searched && output.toolCalls.contains(where: { AgentFilterReview.discovery.contains($0.name) }) {
+                        searched = true
+                        if constraints.isEmpty, output.toolCalls.count == 1 {
+                            applied = try await AgentFilterReview.review(
+                                client: client, call: output.toolCalls[0], prompt: prompt, history: compactedHistory
+                            )
+                            if isCancelled(cancelToken) { return }
+                            if !applied.isEmpty {
+                                emit(.thinking("已交叉核对检索条件：\(applied.keys.sorted().joined(separator: "、"))"))
+                            }
+                        }
+                    }
                     let executed = await executeToolBatch(
                         output.toolCalls,
-                        constraints: constraints,
+                        constraints: applied,
                         turnTools: turnTools,
                         traceOffset: traces.count,
                         loopDetector: loopDetector,
@@ -337,6 +351,9 @@ public final class AgentLoop: Sendable {
                         var payload = item.outcome.output
                         payload["success"] = .bool(item.outcome.success)
                         payload["summary"] = .string(item.outcome.summary)
+                        if !applied.isEmpty, AgentFilterReview.discovery.contains(item.call.name) {
+                            payload["appliedFilters"] = .object(applied)
+                        }
                         if item.outcome.success && (item.call.name == "remember_preference" || item.call.name == "get_watch_memory") {
                             let listing = item.call.name == "remember_preference"
                             let key = listing ? "entries" : "savedPreferences"

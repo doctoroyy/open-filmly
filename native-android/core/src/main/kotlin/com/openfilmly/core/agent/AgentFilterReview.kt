@@ -1,0 +1,40 @@
+package com.openfilmly.core.agent
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonObject
+
+/** Check omissions independently. Never override a value, apply a patch to a batch,
+ * or carry it forward to a later search (which may be an authorized fallback). */
+internal object AgentFilterReview {
+    val discovery = setOf("search_library", "recommend_media")
+    private val fields = setOf("genre", "excludeGenre", "mediaType", "minYear", "maxYear", "minRating", "unwatchedOnly")
+    private const val instruction = "把用户最后一条请求转换为完整的检索条件。先还原省略的历史要求，然后逐个维度检查。只提取明确条件，不猜测。忽略排序和数量。只输出 JSON 对象，不要解释。支持字段：genre(类型名)、excludeGenre、mediaType(movie或tv)、minYear、maxYear、minRating、unwatchedOnly、favoritesOnly。"
+
+    suspend fun review(client: AgentModelGateway, call: AgentModelToolCall, prompt: String,
+                       history: List<AgentModelContextMessage>): JsonObject? {
+        val args = AgentToolPreflight.repair(call.name, call.argumentsJson).arguments
+        if (call.name !in discovery || args.keys.none { it in fields }) return null
+        val turns = listOfNotNull(history.lastOrNull { !it.isModel }?.content, prompt)
+            .filterNot(AgentContextPolicy.hasLocation::containsMatchIn).map { it.take(512) }
+        if (turns.lastOrNull() != prompt) return null
+        val possible = turns.flatMap { AgentDiscovery.parse(it, recommendation = true).entries }
+            .associate { it.key to it.value }.filterKeys { it in fields && it !in args }
+        if (possible.isEmpty()) return null
+        val request = AgentModelRequest(listOf(
+            AgentModelMessage(AgentModelRole.SYSTEM, instruction),
+            AgentModelMessage(AgentModelRole.USER, "用户请求（从旧到新）\n" + turns.joinToString("\n")),
+        ), temperature = 0.0, maxOutputTokens = 180)
+        val output = try {
+            client.complete(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) { return null }
+        if (output.toolCalls.isNotEmpty()) return null
+        val extracted = AgentJson.decodeObject(output.text.trim().removePrefix("```json").removeSuffix("```").trim())
+        val agreed = possible.filter { (key, candidate) ->
+            val proposed = extracted[key]
+            proposed == candidate || (candidate.agentDouble != null && candidate.agentDouble == proposed.agentDouble)
+        }
+        return agreed.takeIf { it.isNotEmpty() }?.let(::JsonObject)
+    }
+}

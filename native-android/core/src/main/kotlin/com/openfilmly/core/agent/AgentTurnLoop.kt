@@ -344,6 +344,7 @@ class AgentTurnLoop(
         var latestPlan: AgentPlan? = null
         var finalReply = ""
         var exhaustedSteps = false
+        var searched = false
 
         try {
             val stepsLimit = maxOf(1, maxSteps)
@@ -366,10 +367,19 @@ class AgentTurnLoop(
                         toolCalls = output.toolCalls.toList(),
                     )
 
+                    var applied = constraints
+                    if (!searched && output.toolCalls.any { it.name in AgentFilterReview.discovery }) {
+                        searched = true
+                        if (constraints == null && output.toolCalls.size == 1) {
+                            applied = AgentFilterReview.review(client, output.toolCalls.single(), prompt, compactedHistory)
+                            if (isCancelled(cancelToken)) return
+                            if (applied != null) emit(AgentEvent.Thinking("已交叉核对检索条件：${applied.keys.joinToString()}"))
+                        }
+                    }
                     val executed = executeToolBatch(
                         task = task,
                         calls = output.toolCalls,
-                        constraints = constraints,
+                        constraints = applied,
                         traceOffset = state.traces.size,
                         loopDetector = loopDetector,
                         cancelToken = cancelToken,
@@ -395,6 +405,9 @@ class AgentTurnLoop(
                             "summary" to item.outcome.summary,
                             "progress" to task.feedback(item.call.name, item.outcome, stepsLimit - step - 1),
                         )
+                        if (applied != null && item.call.name in AgentFilterReview.discovery) {
+                            payload = payload.agentWith("appliedFilters" to applied)
+                        }
                         if (item.call.name in setOf("get_watch_memory", "remember_preference")) {
                             val key = if (item.call.name == "get_watch_memory") "savedPreferences" else "entries"
                             val safe = payload[key].agentObjectList.filterNot { entry ->
