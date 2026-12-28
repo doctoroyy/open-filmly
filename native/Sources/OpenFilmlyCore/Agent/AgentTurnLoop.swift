@@ -286,6 +286,7 @@ public final class AgentLoop: Sendable {
         var exhaustedSteps = false
         var searched = false
         var activeStep: String?
+        var alternativeStep: (index: Int, title: String)?
 
         do {
             for step in 0..<maxSteps {
@@ -354,6 +355,7 @@ public final class AgentLoop: Sendable {
                            let steps = item.outcome.output["steps"]?.stringListValue,
                            current > 0, current <= steps.count {
                             activeStep = steps[current - 1]
+                            alternativeStep = current < steps.count ? (current + 1, steps[current]) : nil
                         }
                         if item.call.name == "present_selection" || item.call.name == "propose_smart_collection" {
                             selectedCards = item.outcome.resultItems
@@ -385,7 +387,11 @@ public final class AgentLoop: Sendable {
                             }
                         }
                         if let recovery = AgentTurnTools.recovery(item.call.name, result: item.outcome) {
-                            payload["nextStep"] = .string(recovery)
+                            if let next = alternativeStep, maxSteps - step > 2 {
+                                payload["nextStep"] = .string("当前步骤未达成。不要重复相同调用。核对后续步骤「\(next.title)」是否获用户授权。若允许，先调用 update_task_plan，将 current 设为 \(next.index)，再按新步骤执行。否则说明缺口。")
+                            } else {
+                                payload["nextStep"] = .string(recovery)
+                            }
                             if item.outcome.success { payload["empty"] = .bool(true) }
                             unresolved = item.outcome.summary
                         } else if item.call.name != "update_task_plan" {

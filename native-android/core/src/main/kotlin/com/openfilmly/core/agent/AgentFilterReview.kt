@@ -58,9 +58,15 @@ internal object AgentFilterReview {
         } catch (_: Exception) { return null }
         if (output.toolCalls.isNotEmpty()) return null
         val extracted = AgentJson.decodeObject(output.text.trim().removePrefix("```json").removeSuffix("```").trim())
+        // The reviewer may copy a superseded value. For the same confirmed field,
+        // prefer an explicit replacement from the newest user turn.
+        val prior = turns.dropLast(1).lastOrNull()?.let { AgentDiscovery.parse(it, recommendation = true) }
+        val latest = AgentDiscovery.parse(prompt, recommendation = true)
         val agreed = possible.filter { (key, candidate) ->
             val proposed = extracted[key]
-            proposed == candidate || (candidate.agentDouble != null && candidate.agentDouble == proposed.agentDouble)
+            fun matches(value: kotlinx.serialization.json.JsonElement?) = proposed != null &&
+                (value == proposed || (value.agentDouble != null && value.agentDouble == proposed.agentDouble))
+            matches(candidate) || (matches(prior?.get(key)) && latest[key] == candidate)
         }
         return agreed.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }

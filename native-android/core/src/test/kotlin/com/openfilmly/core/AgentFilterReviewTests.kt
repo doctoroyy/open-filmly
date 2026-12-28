@@ -34,5 +34,8 @@ class AgentFilterReviewTests {
         assertNull(AgentFilterReview.review(gateway, call, "找7分以上的", emptyList()))
         assertNull(AgentFilterReview.review(gateway, call.copy(name = "play_media"), "纪录电影", prior))
         assertEquals(1, gateway.count)
+        val missing = call.copy(argumentsJson = """{"mediaType":"movie"}""")
+        val updated = AgentFilterReview.review(gateway, missing, "换成7分以上", prior)
+        assertEquals(7.0, updated?.get("minRating").agentDouble)
     }
 }

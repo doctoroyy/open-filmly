@@ -83,7 +83,11 @@ internal class AgentTaskState(previous: List<AgentResultItem>) {
         val next = when {
             !outcome.success || empty -> {
                 misses++
-                "未达成。根据错误或空结果改用其他参数或工具，保留硬条件。只有用户授权才能放宽。无可行路径就说明缺口。"
+                val alternative = steps.getOrNull(current)
+                if (alternative != null && current > 0 && remaining >= 2) {
+                    "当前步骤未达成。不要重复相同调用。核对后续步骤「$alternative」是否获用户授权。" +
+                        "若允许，下一次先调用 update_task_plan，保留步骤并将 current 设为 ${current + 1}，再按新步骤重新检索。否则说明缺口。"
+                } else "未达成。改用其他参数或工具，保留硬条件。只有用户授权才能放宽。无可行路径就说明缺口。"
             }
             outcome.plan != null -> "仅已生成预览，等待用户审批，不得声称已执行。"
             name == "update_task_plan" -> "计划不是执行结果，请执行当前步骤。"

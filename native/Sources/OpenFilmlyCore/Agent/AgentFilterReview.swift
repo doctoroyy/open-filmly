@@ -76,9 +76,12 @@ enum AgentFilterReview {
             json = String(json.dropFirst(7).dropLast(3))
         }
         let extracted = AgentJson.decodeObject(json)
+        let prior = turns.dropLast().last.map { AgentDiscovery.parse($0, recommendation: true) }
+        let latest = AgentDiscovery.parse(prompt, recommendation: true)
         return possible.filter { key, candidate in
             guard let proposed = extracted[key] else { return false }
             if proposed == candidate { return true }
+            if prior?[key] == proposed, latest[key] == candidate { return true }
             switch (candidate, proposed) {
             case (.int(let integer), .double(let number)), (.double(let number), .int(let integer)):
                 return Double(integer) == number
