@@ -732,7 +732,7 @@ final class AgentSessionRuntimeTests: XCTestCase {
         ])
         func sseCall(_ id: String, _ query: String) -> String {
             #"""
-            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"#(id)","type":"function","function":{"name":"toggle_favorite","arguments":"{\"query\":\"#(query)\",\"favorite\":true}"}}]}}]}
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"\#(id)","type":"function","function":{"name":"toggle_favorite","arguments":"{\"query\":\"\#(query)\",\"favorite\":true}"}}]}}]}
 
             data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
 
