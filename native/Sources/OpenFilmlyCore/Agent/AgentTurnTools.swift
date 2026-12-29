@@ -3,6 +3,7 @@ import Foundation
 /// 仅在当前在线轮次中使用。模型只能引用上一条回复和本轮成功工具提供的影片。
 struct AgentTurnTools: Sendable {
     private var cards: [String: AgentResultItem] = [:]
+    private var hasProposedCollection = false
 
     init(previous: [AgentResultItem]) {
         register(previous)
@@ -16,7 +17,10 @@ struct AgentTurnTools: Sendable {
     }
 
     mutating func record(_ result: AgentToolOutcome) {
-        if result.success { register(result.resultItems) }
+        if result.success {
+            register(result.resultItems)
+            if result.plan != nil { hasProposedCollection = true }
+        }
     }
 
     static let definitions: [AgentToolDefinition] = {
@@ -73,9 +77,10 @@ struct AgentTurnTools: Sendable {
         }
         if name == "update_task_plan" {
             guard let steps = strings(args["steps"], maximum: 8),
+                  steps.allSatisfy({ $0.count <= 120 }),
                   case .int(let current)? = args["current"], (1...steps.count).contains(current),
                   case .string(let reason)? = args["reason"], !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return reject("请提供 1 至 8 个步骤、从 1 开始的有效步骤编号及调整原因。")
+                return reject("请提供 1 至 8 个步骤（每步不超过 120 字）、从 1 开始的有效步骤编号及调整原因。")
             }
             return AgentToolOutcome(
                 success: true, summary: "第 \(current)/\(steps.count) 步：\(steps[current - 1]) · \(reason)",
@@ -88,8 +93,11 @@ struct AgentTurnTools: Sendable {
         }
         if name == "present_selection" {
             for id in ids {
-                guard !Task.isCancelled, (try? await toolbox.mediaRepository.findById(id)) != nil else {
+                guard !Task.isCancelled, let media = try? await toolbox.mediaRepository.findById(id) else {
                     return reject("所选影片已失效，请重新搜索并核对。")
+                }
+                if media.title != cards[id]?.title {
+                    return reject("候选片名已变化，请重新搜索并核对。")
                 }
             }
             return AgentToolOutcome(
@@ -97,6 +105,9 @@ struct AgentTurnTools: Sendable {
                 output: ["mediaIds": .array(ids.map(AnyCodableValue.string)), "count": .int(ids.count)],
                 resultItems: ids.compactMap { cards[$0] }
             )
+        }
+        if hasProposedCollection {
+            return reject("已有待审批片单，不要重复提交。")
         }
         guard case .string(let title)? = args["collectionName"], !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return reject("请提供片单名称。")

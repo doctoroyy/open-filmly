@@ -235,4 +235,63 @@ final class AgentCollectionWorkflowTests: XCTestCase {
         let saved = try await plans.runs.list()
         XCTAssertTrue(saved.isEmpty)
     }
+
+    func testFailedSelectionPreservesObservedCardsAndRejectsDuplicateCollectionProposals() async throws {
+        let (local, plans) = try await makeLoop()
+        let client = ScriptedClient([
+            [
+                .init(name: "search_library", argumentsJson: #"{"minRating":9}"#),
+            ],
+            [
+                // Failed present_selection (unknown ID) must not wipe observed cards from search_library.
+                .init(name: "present_selection", argumentsJson: #"{"mediaIds":["nonexistent"]}"#),
+                // First proposal succeeds; second duplicate proposal in the same turn must be rejected.
+                .init(name: "propose_smart_collection", argumentsJson: #"{"mediaIds":["first"],"collectionName":"首单"}"#),
+                .init(name: "propose_smart_collection", argumentsJson: #"{"mediaIds":["first"],"collectionName":"重复单"}"#),
+            ],
+        ], reply: "已生成片单。")
+        let loop = AgentLoop(toolbox: local.toolbox, llmClient: client)
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: "帮我建一个高分片单") { events.append(event) }
+        guard case .turnComplete(_, let traces, let cards, let plan)? = events.last else { return XCTFail() }
+        XCTAssertEqual(traces.map(\.succeeded), [true, false, true, false])
+        XCTAssertEqual(cards.compactMap(\.mediaId), ["first"])
+        XCTAssertEqual(plan?.parameters["name"]?.stringValue, "首单")
+        let runs = try await plans.runs.list()
+        XCTAssertEqual(runs.count, 1)
+
+        // Failed present_selection alone must fall back to observed search cards rather than returning empty.
+        let failedOnlyClient = ScriptedClient([
+            [.init(name: "search_library", argumentsJson: #"{"genre":"喜剧"}"#)],
+            [.init(name: "present_selection", argumentsJson: #"{"mediaIds":["unknown-id"]}"#)],
+        ], reply: "已检索喜剧片。")
+        let failedOnlyLoop = AgentLoop(toolbox: local.toolbox, llmClient: failedOnlyClient)
+        var failedEvents: [AgentEvent] = []
+        for await event in failedOnlyLoop.runTurn(prompt: "找喜剧片") { failedEvents.append(event) }
+        guard case .turnComplete(_, _, let preservedCards, _)? = failedEvents.last else { return XCTFail() }
+        XCTAssertEqual(preservedCards.compactMap(\.mediaId), ["comedy"])
+    }
+
+    func testPresentSelectionRejectsRenamedMediaAndAppliedFiltersReportsEffectiveArguments() async throws {
+        let (local, _) = try await makeLoop()
+        let turnTools = AgentTurnTools(previous: [AgentResultItem(title: "旧片名", mediaId: "first")])
+        let renamed = await turnTools.invoke("present_selection", args: ["mediaIds": .array([.string("first")])], toolbox: local.toolbox)
+        XCTAssertFalse(renamed.success)
+        XCTAssertTrue(renamed.summary.contains("片名已变化"))
+
+        // Verify appliedFilters contains both model-supplied args and merged constraints.
+        let client = ScriptedClient([
+            [.init(name: "recommend_media", argumentsJson: #"{"limit":2}"#)],
+        ], reply: "推荐完成。")
+        let loop = AgentLoop(toolbox: local.toolbox, llmClient: client)
+        var events: [AgentEvent] = []
+        for await event in loop.runTurn(prompt: "推荐几部高分未看的科幻片") { events.append(event) }
+        guard case .turnComplete = events.last else { return XCTFail() }
+        let requests = await client.requests
+        let toolMsg = try XCTUnwrap(requests.dropFirst().first?.messages.last { $0.role == .tool })
+        let applied = AgentJson.decodeObject(toolMsg.text)["appliedFilters"]?.objectValue
+        XCTAssertEqual(applied?["limit"], .int(2))
+        XCTAssertEqual(applied?["genre"], .string("科幻"))
+        XCTAssertEqual(applied?["unwatchedOnly"], .bool(true))
+    }
 }

@@ -366,8 +366,10 @@ public final class AgentLoop: Sendable {
                             alternativeStep = current < steps.count ? (current + 1, steps[current]) : nil
                         }
                         if item.call.name == "present_selection" || item.call.name == "propose_smart_collection" {
-                            selectedCards = item.outcome.resultItems
-                            if item.outcome.plan != nil { proposalCards = item.outcome.resultItems }
+                            if item.outcome.success {
+                                selectedCards = item.outcome.resultItems
+                                if item.outcome.plan != nil { proposalCards = item.outcome.resultItems }
+                            }
                         } else if item.outcome.success && !favorite {
                             resultItems.append(contentsOf: item.outcome.resultItems)
                         }
@@ -378,10 +380,11 @@ public final class AgentLoop: Sendable {
                         var payload = item.outcome.output
                         payload["success"] = .bool(item.outcome.success)
                         payload["summary"] = .string(item.outcome.summary)
-                        if let checkedArguments {
-                            payload["appliedFilters"] = .object(checkedArguments)
-                        } else if !applied.isEmpty, AgentFilterReview.discovery.contains(item.call.name) {
-                            payload["appliedFilters"] = .object(applied)
+                        if (checkedArguments != nil || !applied.isEmpty), AgentFilterReview.discovery.contains(item.call.name) {
+                            let effective = AgentJson.decodeObject(item.trace.argumentsJson)
+                            if !effective.isEmpty {
+                                payload["appliedFilters"] = .object(effective)
+                            }
                         }
                         if item.outcome.success && (item.call.name == "remember_preference" || item.call.name == "get_watch_memory") {
                             let listing = item.call.name == "remember_preference"
