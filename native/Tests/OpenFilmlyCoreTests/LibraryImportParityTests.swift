@@ -435,9 +435,11 @@ final class LibraryImportParityTests: XCTestCase {
     // MARK: 本地扫描（library_scanner_service_test.dart）
 
     func testLocalScannerMatchesFlutterCountsAndIds() async throws {
-        let root = FileManager.default.temporaryDirectory
+        // 年份提取会考虑扫描根目录本身的名称，使用不含随机数字的根目录，避免 UUID 导致偶发失败。
+        let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("filmly_parity_\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = base.appendingPathComponent("Library")
+        defer { try? FileManager.default.removeItem(at: base) }
         func createFile(_ relative: String) throws {
             let url = root.appendingPathComponent(relative)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
