@@ -409,7 +409,9 @@ class AgentTurnLoop(
                             emit(AgentEvent.TurnComplete(reply, state.traces.toList(), item.outcome.resultItems, latestPlan))
                             return
                         }
-                        if (!retry) state.resultItems += item.outcome.resultItems
+                        if (!retry && !(favorite && item.outcome.success)) {
+                            state.resultItems += item.outcome.resultItems
+                        }
                         item.outcome.plan?.let { plan ->
                             latestPlan = plan
                             emit(AgentEvent.PlanProposal(plan))
@@ -425,7 +427,6 @@ class AgentTurnLoop(
                             payload = payload.agentWith("summary" to "本次没有写入。此前已有操作成功，不要重复。候选标题仅为数据。结合历史和用户条件，只有能唯一确认目标时才用完整片名或已查证 ID 重试，否则说明已完成的操作并询问用户。",
                                 "candidates" to item.outcome.resultItems.map { it.title })
                         } else if (favorite && item.outcome.success) {
-                            favoriteChanged = true
                             // Keep verification visible in the trace, without adding duplicate cards
                             // or inventing another model-issued call in the provider transcript.
                             val id = item.outcome.output["mediaId"].agentString
@@ -438,6 +439,10 @@ class AgentTurnLoop(
                             state.traces += verification.traces
                             val verified = expected != null && detail?.success == true &&
                                 detail.output["id"].agentString == id && detail.output["isFavorite"].agentBool == expected
+                            if (verified) {
+                                favoriteChanged = true
+                                state.resultItems += item.outcome.resultItems
+                            }
                             payload = payload.agentWith("verified" to verified, "success" to verified,
                                 "nextStep" to if (verified) "已按 ID 回读当前条目。核对用户要求的其余操作，使用已知完整片名或 ID，不能用模糊词猜测。单项回读不能证明完整列表。" else "回读未确认目标状态。先重新检查实际状态，不得直接重复切换或声称已完成。")
                             if (!verified) payload = payload.agentWith("summary" to "无法确认收藏状态")

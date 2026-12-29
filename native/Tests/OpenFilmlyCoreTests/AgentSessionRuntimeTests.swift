@@ -725,6 +725,46 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertTrue(llamaCol?.argumentsJson.contains("赛博朋克精选") == true)
     }
 
+    func testFollowUpAmbiguousFavoriteReturnsCandidatesOnceAndVerifiesById() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.mediaRepo.upsertAllMedia([
+            Media(id: "m-dune-prequel", title: "沙丘前传", year: "2025", type: .movie, path: "/dune-prequel.mkv"),
+        ])
+        func sseCall(_ id: String, _ query: String) -> String {
+            #"""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"#(id)","type":"function","function":{"name":"toggle_favorite","arguments":"{\"query\":\"#(query)\",\"favorite\":true}"}}]}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """#
+        }
+        let transport = ScriptedSseTransport([
+            sseCall("a", "沙丘2"),
+            sseCall("b", "沙丘"),
+            sseCall("c", "沙丘"),
+        ])
+        let client = OpenAICompatibleLlmClient(apiKey: "test", transport: transport)
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(
+            prompt: "按顺序收藏刚才的两部",
+            history: [AgentModelContextMessage(isModel: true, content: "沙丘2、沙丘前传")]
+        ))
+        guard case .turnComplete(_, let traces, let cards, _)? = events.last else { return XCTFail() }
+        XCTAssertEqual(transport.requests.count, 3)
+        let bodies = try transport.requests.map { String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8) ?? "" }
+        XCTAssertTrue(bodies[1].contains("verified"))
+        XCTAssertTrue(bodies[2].contains("candidates"))
+        XCTAssertEqual(traces[1].toolName, "get_media_detail")
+        XCTAssertEqual(traces.map(\.succeeded), [true, true, false, false])
+        let savedDune = try await fixture.mediaRepo.findById("m-dune")
+        let savedPrequel = try await fixture.mediaRepo.findById("m-dune-prequel")
+        XCTAssertEqual(savedDune?.isFavorite, true)
+        XCTAssertEqual(savedPrequel?.isFavorite, false)
+        XCTAssertEqual(cards.count, 2)
+    }
+
     func testAmbiguousActionWaitsForUserAndChangesOnlySelectedMovie() async throws {
         let fixture = try await makeFixture()
         try await fixture.mediaRepo.upsertAllMedia([
