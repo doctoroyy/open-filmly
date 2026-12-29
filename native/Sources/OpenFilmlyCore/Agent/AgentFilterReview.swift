@@ -6,6 +6,17 @@ enum AgentFilterReview {
     private static let numberPattern = AgentRegex.make(#"\d+(?:\.\d+)?"#)
     private static let instruction = "把用户最后一条请求转换为完整的检索条件。先还原省略的历史要求，然后逐个维度检查。只提取明确条件，不猜测。忽略排序和数量。只输出 JSON 对象，不要解释。支持字段：genre(类型名)、excludeGenre、mediaType(movie或tv)、minYear、maxYear、minRating、unwatchedOnly。"
 
+    private static func matchesValue(_ left: AnyCodableValue?, _ right: AnyCodableValue?) -> Bool {
+        guard let left, let right else { return false }
+        if left == right { return true }
+        switch (left, right) {
+        case (.int(let integer), .double(let number)), (.double(let number), .int(let integer)):
+            return Double(integer) == number
+        default:
+            return false
+        }
+    }
+
     static func argumentsForActiveStep(
         _ step: String, call: LlmToolCall, prompt: String, previousPrompt: String?
     ) -> [String: AnyCodableValue]? {
@@ -13,8 +24,15 @@ enum AgentFilterReview {
         let activeFilters = AgentDiscovery.parse(step, recommendation: true)
         let requested = AgentDiscovery.parse(prompt, recommendation: true)
         let genres = activeFilters.filter { key, value in
-            guard key == "genre" || key == "excludeGenre", let genre = value.stringValue else { return false }
-            return requested[key] == value || prompt.contains(genre)
+            guard let genre = value.stringValue else { return false }
+            switch key {
+            case "genre":
+                return prompt.contains(genre) && requested["excludeGenre"] != value
+            case "excludeGenre":
+                return requested[key] == value
+            default:
+                return false
+            }
         }
         guard !genres.isEmpty else { return nil }
 
@@ -72,22 +90,21 @@ enum AgentFilterReview {
         try Task.checkCancellation()
         guard response.toolCalls.isEmpty else { return [:] }
         var json = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if json.hasPrefix("```json"), json.hasSuffix("```") {
-            json = String(json.dropFirst(7).dropLast(3))
+        if json.hasPrefix("```") && json.hasSuffix("```") {
+            if json.hasPrefix("```json") {
+                json = String(json.dropFirst(7).dropLast(3))
+            } else {
+                json = String(json.dropFirst(3).dropLast(3))
+            }
+            json = json.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let extracted = AgentJson.decodeObject(json)
         let prior = turns.dropLast().last.map { AgentDiscovery.parse($0, recommendation: true) }
         let latest = AgentDiscovery.parse(prompt, recommendation: true)
         return possible.filter { key, candidate in
             guard let proposed = extracted[key] else { return false }
-            if proposed == candidate { return true }
-            if prior?[key] == proposed, latest[key] == candidate { return true }
-            switch (candidate, proposed) {
-            case (.int(let integer), .double(let number)), (.double(let number), .int(let integer)):
-                return Double(integer) == number
-            default:
-                return false
-            }
+            if matchesValue(proposed, candidate) { return true }
+            return matchesValue(prior?[key], proposed) && matchesValue(latest[key], candidate)
         }
     }
 }

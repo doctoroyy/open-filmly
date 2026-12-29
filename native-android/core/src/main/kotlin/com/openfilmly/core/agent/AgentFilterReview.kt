@@ -57,7 +57,7 @@ internal object AgentFilterReview {
             throw e
         } catch (_: Exception) { return null }
         if (output.toolCalls.isNotEmpty()) return null
-        val extracted = AgentJson.decodeObject(output.text.trim().removePrefix("```json").removeSuffix("```").trim())
+        val extracted = AgentJson.decodeObject(output.text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
         // The reviewer may copy a superseded value. For the same confirmed field,
         // prefer an explicit replacement from the newest user turn.
         val prior = turns.dropLast(1).lastOrNull()?.let { AgentDiscovery.parse(it, recommendation = true) }
