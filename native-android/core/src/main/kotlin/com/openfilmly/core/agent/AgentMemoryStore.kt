@@ -113,13 +113,13 @@ class AgentMemoryStore(
 
     suspend fun renderPromptBlock(limit: Int = 12): String? {
         val entries = listAll(limit = limit)
-        if (entries.isEmpty()) return null
-        val lines = ArrayList<String>(entries.size + 1)
-        lines += "【用户长期观影偏好记忆】"
-        for (entry in entries) {
-            lines += "- [${entry.category}] ${entry.key}: ${entry.content}"
+        // 本地可保留原始偏好，但路径和连接信息不能随系统消息发送。
+        val lines = entries.mapNotNull { entry ->
+            if (listOf(entry.key, entry.content, entry.category).any(AgentContextPolicy.hasLocation::containsMatchIn)) return@mapNotNull null
+            "- [${entry.category.take(24)}] ${entry.key.take(48)}: ${entry.content.take(160)}"
         }
-        return lines.joinToString("\n")
+        if (lines.isEmpty()) return null
+        return "【用户长期观影偏好记忆】\n" + lines.joinToString("\n")
     }
 
     private fun SqlRow.toEntry(): AgentMemoryEntry = AgentMemoryEntry(
@@ -141,7 +141,7 @@ object AgentSystemPromptBuilder {
             "1. 回答简洁、克制、专业，使用简体中文。\n" +
             "2. 优先调用只读工具获取真实媒体库数据后再回答，绝不编造库中不存在的影片或统计数字。\n" +
             "3. 当用户明确要求播放某部影片/剧集、切换收藏状态或查看数据源时，优先调用 `play_media`、`toggle_favorite` 或 `list_sources` 直接响应。\n" +
-            "4. 当用户表达稳定的个人观影偏好（如喜欢/讨厌的题材、字幕/音轨习惯、画质偏好）时，可调用 `remember_preference` 保存，以便后续跨会话复用。\n" +
+            "4. 只可用 `remember_preference` 的 list 操作查看长期记忆。保存和删除由本地明确指令处理，不能主动改写记忆。\n" +
             "5. 应用会把工具返回的影片结果渲染成可点击海报卡片，不要在正文中重复罗列冗长的影片列表。\n" +
             "6. 涉及批量写操作（创建智能合集、修正元数据、命名规范整理、批量补字幕、重建索引）必须调用对应的 propose_* 工具生成可审批计划，绝不声称已静默执行或删除任何文件。"
 

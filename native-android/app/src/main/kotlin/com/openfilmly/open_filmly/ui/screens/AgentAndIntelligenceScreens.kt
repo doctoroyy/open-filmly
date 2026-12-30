@@ -101,7 +101,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openfilmly.core.agent.AgentErrorKind
 import com.openfilmly.core.agent.isPlayable
-import com.openfilmly.core.agent.startMs
+import com.openfilmly.core.agent.AgentStarterSuggestion
+import com.openfilmly.core.agent.agentFollowUps
+import com.openfilmly.core.agent.agentStarterSuggestions
 import com.openfilmly.core.models.AgentConversation
 import com.openfilmly.core.models.AgentConversationMessage
 import com.openfilmly.core.models.AgentConversationMessageStatus
@@ -130,40 +132,6 @@ import java.util.Calendar
 private const val AGENT_RAIL_WIDTH_DP = 244
 private const val AGENT_DETAIL_DRAWER_WIDTH_DP = 310
 private const val AGENT_MAX_CONTENT_WIDTH_DP = 760
-
-private fun buildAgentStarterSuggestions(ui: AppUiSnapshot): List<String> {
-    val firstResume = ui.continueWatching.firstOrNull()?.media?.title
-    val second = if (!firstResume.isNullOrBlank()) {
-        "继续播放《$firstResume》"
-    } else {
-        "推荐几部高分未看的科幻片"
-    }
-    return listOf(
-        "体检我的影视库健康度",
-        second,
-        "查看已接入片源",
-        "/rename 检查命名规范"
-    )
-}
-
-private fun buildAgentFollowUpSuggestions(
-    message: AgentConversationMessage,
-    hasPlan: Boolean
-): List<String> {
-    if (hasPlan) {
-        return listOf("先只清理最高优先级几项", "说明这批修改的影响")
-    }
-    if (message.items.isNotEmpty()) {
-        val first = message.items.firstOrNull()
-        val firstTitle = first?.title.orEmpty()
-        return if (first != null && first.isPlayable && firstTitle.isNotBlank()) {
-            listOf("直接播放《$firstTitle》", "从里面挑最值得看的一部", "按相同风格再找几部")
-        } else {
-            listOf("从里面挑最值得看的一部", "按相同风格再找几部", "整理成智能合集")
-        }
-    }
-    return listOf("查看已接入片源", "查看我的观看记忆与口味")
-}
 
 /**
  * Filmly Agent 统一对话工作台（逐个 widget 移植自 Flutter `MediaAgentPage` / Swift `AgentWorkbenchView`）。
@@ -281,8 +249,8 @@ fun AgentChatScreen(
                     resultActionErrors = resultActionErrors + (key to friendlyAgentError("媒体条目已不存在，可能已被移出媒体库"))
                     return@launch
                 }
-                if (item.isPlayable && item.startMs != null) {
-                    state.openPlayer(media.id, offsetMs = item.startMs!!.toLong())
+                if (item.isPlayable) {
+                    session.openPlayback(item)
                 } else {
                     state.shellPush(AppDestination.MediaDetail(media.id))
                 }
@@ -1013,7 +981,9 @@ private fun AgentConversationCanvas(
     val focusManager = LocalFocusManager.current
 
     if (session.messages.isEmpty() && !session.hasLiveTurn) {
-        val starterSuggestions = remember(ui.continueWatching) { buildAgentStarterSuggestions(ui) }
+        val starterSuggestions = remember(ui.continueWatching) {
+            agentStarterSuggestions(ui.continueWatching.firstOrNull()?.media?.title)
+        }
         AgentEmptyState(
             compact = compactHeight,
             isRunning = session.isRunning,
@@ -1118,7 +1088,7 @@ private fun AgentConversationCanvas(
 private fun AgentEmptyState(
     compact: Boolean,
     isRunning: Boolean,
-    suggestions: List<String>,
+    suggestions: List<AgentStarterSuggestion>,
     onTapSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1169,10 +1139,10 @@ private fun AgentEmptyState(
                 ) {
                     suggestions.forEachIndexed { index, suggestion ->
                         AgentSuggestionChip(
-                            label = suggestion,
+                            label = suggestion.label,
                             enabled = !isRunning,
                             tag = if (index == 0) "slash_audit" else "agent_suggestion_$index",
-                            onTap = { onTapSuggestion(suggestion) }
+                            onTap = { onTapSuggestion(suggestion.prompt) }
                         )
                     }
                 }
@@ -1322,8 +1292,8 @@ private fun AgentPersistedMessageView(
                 message.role == AgentConversationRole.ASSISTANT &&
                 message.status != AgentConversationMessageStatus.ERROR
             ) {
-                val followUps = remember(message.id, message.items, run != null) {
-                    buildAgentFollowUpSuggestions(message, hasPlan = run != null)
+                val followUps = message.agentFollowUps(hasPlan = run != null, hasModel = session.hasApiKey(ui)) { id ->
+                    state.librarySnapshot.mediaById(id)?.isFavorite
                 }
                 if (followUps.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))

@@ -675,6 +675,20 @@ public actor PlaybackProgressRepository {
         return cache
     }
 
+    /// 单集的播放记录按 episode.id 存储。一次联表找出所属剧集，避免按剧逐次读库。
+    func startedMediaIDs(_ progress: [String: PlaybackProgress]) async throws -> Set<String> {
+        var ids = Set(progress.compactMap { key, point in point.completed || point.positionMs > 0 ? key : nil })
+        guard !ids.isEmpty else { return ids }
+        let rows = try await db.query(
+            "SELECT e.id, e.show_id FROM episodes e JOIN config c ON c.key = ? || e.id",
+            arguments: [.text(Self.keyPrefix)]
+        )
+        for row in rows where ids.contains(row.string("id")) {
+            ids.insert(row.string("show_id"))
+        }
+        return ids
+    }
+
     public func removeProgress(mediaId: String) async throws {
         try await ensureLoaded()
         try await db.execute(

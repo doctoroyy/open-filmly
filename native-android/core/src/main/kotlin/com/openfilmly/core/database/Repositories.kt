@@ -764,6 +764,21 @@ class PlaybackProgressRepository(private val database: AppDatabase) {
         return result
     }
 
+    /** 单集的播放记录按 episode.id 存储。一次联表找出所属剧集，避免按剧逐次读库。 */
+    internal suspend fun startedMediaIds(progress: Map<String, PlaybackProgress>): Set<String> {
+        val ids = progress.filterValues { it.completed || it.positionMs > 0 }.keys.toMutableSet()
+        if (ids.isEmpty()) return ids
+        database.ensureInitialized()
+        val rows = database.driver.query(
+            "SELECT e.id, e.show_id FROM episodes e JOIN config c ON c.key = ? || e.id",
+            listOf(SqlValue.of(KEY_PREFIX)),
+        )
+        for (row in rows) {
+            if (row.requiredString("id") in ids) ids += row.requiredString("show_id")
+        }
+        return ids
+    }
+
     suspend fun delete(mediaId: String) {
         database.ensureInitialized()
         database.driver.execute(

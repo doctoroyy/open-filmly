@@ -87,6 +87,124 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(AgentLoop.parseAuditScope("统计一下有多少"), "stats")
     }
 
+    // 已有高分剧情片、无评分录像和正在看的科幻片。新增片目用于区分筛选条件和软偏好。
+    private func makeDiscoveryFixture() async throws -> Fixture {
+        let fixture = try await makeFixture()
+        try await fixture.progressRepo.upsertProgress(
+            PlaybackProgress(mediaId: "m-dune", positionMs: 420_000, durationMs: 9_000_000)
+        )
+        func sciFi(_ id: String, _ title: String, _ rating: String?, _ type: MediaType = .movie) -> Media {
+            Media(id: id, title: title, year: "2023", type: type, path: "/NAS/\(id).mkv",
+                  rating: rating, genres: ["科幻"])
+        }
+        try await fixture.mediaRepo.upsertAllMedia([
+            sciFi("m-space", "星际穿越", "9.4"),
+            sciFi("m-moon", "月球", "8.0"),
+            sciFi("m-mars", "火星", "7.9"),
+            sciFi("m-unknown", "深空", nil),
+            sciFi("s-three", "三体", "9.6", .tv),
+        ])
+        return fixture
+    }
+
+    private func discover(
+        _ loop: AgentLoop, _ prompt: String, previousResults: [AgentResultItem] = []
+    ) async -> [AgentResultItem] {
+        let events = await collect(loop.runTurn(prompt: prompt, previousResults: previousResults))
+        guard case .turnComplete(let text, _, let items, let plan)? = events.last else {
+            XCTFail("未完成：\(prompt)")
+            return []
+        }
+        XCTAssertFalse(text.isEmpty, prompt)
+        XCTAssertNil(plan)
+        return items
+    }
+
+    func testStarterRecommendationFiltersLibraryAndFavoritesActualSecondCard() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let cards = await discover(loop, "推荐几部高分未看的科幻片")
+        XCTAssertEqual(cards.map(\.mediaId), ["m-space", "m-moon"])
+
+        let events = await collect(loop.runTurn(prompt: "收藏第二部", previousResults: cards))
+        guard case .turnComplete(_, let traces, let saved, _)? = events.last else {
+            return XCTFail("未完成收藏")
+        }
+        XCTAssertEqual(traces.map(\.toolName), ["toggle_favorite"])
+        XCTAssertEqual(saved.map(\.mediaId), ["m-moon"])
+        let moon = try await fixture.mediaRepo.findById("m-moon")
+        let space = try await fixture.mediaRepo.findById("m-space")
+        XCTAssertEqual(moon?.isFavorite, true)
+        XCTAssertEqual(space?.isFavorite, false)
+    }
+
+    func testRefinementFiltersOnlyThePreviousCardsAndNeverFallsBackToAllMedia() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let cards = await discover(loop, "推荐几部高分未看的科幻片")
+        let prompt = "只保留9分以上的"
+        let refined = await discover(loop, prompt, previousResults: cards)
+        XCTAssertEqual(refined.map(\.mediaId), ["m-space"])
+        let noContext = await discover(loop, prompt)
+        XCTAssertTrue(noContext.isEmpty)
+    }
+
+    func testRecommendationsRespectCountAndDoNotFillWithUnrelatedMovies() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let one = await discover(loop, "推荐一部高分未看的科幻片")
+        XCTAssertEqual(one.map(\.mediaId), ["m-space"])
+        let none = await discover(loop, "推荐几部高分未看的恐怖片")
+        XCTAssertTrue(none.isEmpty)
+        let choice = await discover(loop, "我想看一部9分以上的科幻电影")
+        XCTAssertEqual(choice.map(\.mediaId), ["m-space"])
+        let excluded = await discover(loop, "推荐高分未看的电影，不要科幻片。")
+        XCTAssertEqual(excluded.map(\.mediaId), ["m-opp"])
+    }
+
+    func testEpisodeProgressExcludesParentFromUnwatchedDiscovery() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox)
+        let query = "找没看过的科幻剧集"
+        let before = await discover(loop, query)
+        XCTAssertEqual(before.map(\.mediaId), ["s-three"])
+        try await EpisodeRepository(appDatabase: fixture.appDb).upsertEpisodes([
+            Episode(id: "e-three", showId: "s-three", seasonNumber: 1, episodeNumber: 1, path: "/three.mkv")
+        ])
+        try await fixture.progressRepo.upsertProgress(
+            PlaybackProgress(mediaId: "e-three", positionMs: 45_000, durationMs: 3_000_000)
+        )
+        let after = await discover(loop, query)
+        let recommendations = await discover(loop, "推荐未看的科幻剧集")
+        XCTAssertTrue(after.isEmpty)
+        XCTAssertTrue(recommendations.isEmpty)
+    }
+
+    func testNaturalSearchCombinesFiltersWithoutImposingRatingOnOrdinarySearch() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let movies = await discover(loop, "找没看过的科幻电影")
+        XCTAssertEqual(Set(movies.compactMap(\.mediaId)), ["m-space", "m-moon", "m-mars", "m-unknown"])
+        for prompt in ["帮我找沙丘", "/find 沙丘"] {
+            let cards = await discover(loop, prompt)
+            XCTAssertEqual(cards.map(\.mediaId), ["m-dune"], prompt)
+        }
+    }
+
+    func testSlashDiscoveryRetainsFiltersAndLiteralTitles() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        try await fixture.mediaRepo.upsertAllMedia([
+            Media(id: "m-search", title: "搜索", type: .movie, path: "/search.mkv"),
+        ])
+        let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
+        let literal = await discover(loop, "/find 搜索")
+        XCTAssertEqual(literal.map(\.mediaId), ["m-search"])
+        let movies = await discover(loop, "/find 没看过的科幻电影")
+        XCTAssertEqual(Set(movies.compactMap(\.mediaId)), ["m-space", "m-moon", "m-mars", "m-unknown"])
+        let picks = await discover(loop, "/recommend 高分未看的科幻片")
+        XCTAssertEqual(picks.map(\.mediaId), ["m-space", "m-moon"])
+    }
+
     func testAuditSlashCommandEmitsUnifiedEventStream() async throws {
         let fixture = try await makeFixture()
         let loop = AgentLoop(toolbox: fixture.toolbox, isEntitled: false)
@@ -263,6 +381,130 @@ final class AgentSessionRuntimeTests: XCTestCase {
                 return bodies.isEmpty ? "data: [DONE]\n\n" : bodies.removeFirst()
             }
         }
+    }
+
+    func testRemoteRecommendationPreservesUserFiltersMissingFromModelToolCall() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let first = #"""
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"pick","type":"function","function":{"name":"recommend_media","arguments":"{\"preference\":\"科幻\"}"}}]}}]}
+
+        data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+        data: [DONE]
+
+        """#
+        let second = """
+        data: {"choices":[{"delta":{"content":"请查看推荐。"},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """
+        let transport = ScriptedSseTransport([first, second])
+        let client = OpenAICompatibleLlmClient(apiKey: "sk-test-key-000000000000", transport: transport)
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let cards = await discover(loop, "推荐几部高分未看的科幻片")
+        let expected = ["m-space", "m-moon"]
+        XCTAssertEqual(cards.compactMap(\.mediaId), expected)
+        XCTAssertEqual(transport.requests.count, 2)
+        let messages = try XCTUnwrap(transport.requests.last?["messages"] as? [[String: Any]])
+        let tool = try XCTUnwrap(messages.first { ($0["role"] as? String) == "tool" })
+        XCTAssertEqual(tool["tool_call_id"] as? String, "pick")
+        let content = try XCTUnwrap(tool["content"] as? String)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        let picks = try XCTUnwrap(payload["recommendations"] as? [[String: Any]])
+        XCTAssertEqual(picks.compactMap { $0["id"] as? String }, expected)
+    }
+
+    private actor FilterReviewClient: LlmClient {
+        let providerId = "test"
+        let modelName = "test"
+        var toolBatches: [[LlmToolCall]]
+        private(set) var reviewRequests: [LlmRequest] = []
+        private(set) var toolRequests: [LlmRequest] = []
+
+        init(_ toolBatches: [[LlmToolCall]]) { self.toolBatches = toolBatches }
+
+        func complete(_ request: LlmRequest) async throws -> LlmResponse {
+            if request.tools.isEmpty {
+                reviewRequests.append(request)
+                return LlmResponse(text: #"{"genre":"剧情","minRating":9,"unwatchedOnly":true,"maxYear":2024}"#)
+            }
+            toolRequests.append(request)
+            guard !toolBatches.isEmpty else { return LlmResponse(text: "已找到候选影片。") }
+            return LlmResponse(text: "", toolCalls: toolBatches.removeFirst())
+        }
+    }
+
+    func testRemoteFilterReviewOnlyFillsAgreedConditionsOnFirstSearch() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let first = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻","mediaType":"movie"}"#)
+        let fallback = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻"}"#)
+        let client = FilterReviewClient([[first], [fallback]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "接着找9分以上的", history: [
+            AgentModelContextMessage(isModel: false, content: "推荐没看过的科幻电影"),
+        ]))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        XCTAssertEqual(traces.count, 2)
+        let firstArgs = AgentJson.decodeObject(try XCTUnwrap(traces.first?.argumentsJson))
+        XCTAssertEqual(firstArgs["genre"], .string("科幻"))
+        XCTAssertEqual(firstArgs["minRating"]?.stringValue.flatMap(Double.init), 9)
+        XCTAssertEqual(firstArgs["unwatchedOnly"], .bool(true))
+        XCTAssertNil(firstArgs["maxYear"])
+        XCTAssertEqual(AgentJson.decodeObject(traces.last?.argumentsJson), ["genre": .string("科幻")])
+        let reviews = await client.reviewRequests
+        XCTAssertEqual(reviews.count, 1)
+        XCTAssertTrue(reviews.first?.messages.last?.text.contains("推荐没看过的科幻电影\n接着找9分以上的") == true)
+    }
+
+    func testRemoteFilterReviewSkipsMultipleSearchesAndTheirFallback() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        let scifi = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻"}"#)
+        let history = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"历史"}"#)
+        let fallback = LlmToolCall(name: "search_library", argumentsJson: #"{"genre":"科幻","mediaType":"movie"}"#)
+        let client = FilterReviewClient([[scifi, history], [fallback]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "找9分以上的电影"))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        XCTAssertEqual(traces.count, 3)
+        XCTAssertTrue(traces.allSatisfy { AgentJson.decodeObject($0.argumentsJson)["minRating"] == nil })
+        let reviews = await client.reviewRequests
+        XCTAssertTrue(reviews.isEmpty)
+    }
+
+    func testRemoteSearchChecksFiltersAgainstEachActivePlanStep() async throws {
+        let fixture = try await makeDiscoveryFixture()
+        func plan(_ current: Int) -> LlmToolCall {
+            LlmToolCall(name: "update_task_plan", argumentsJson: AgentJson.encode([
+                "steps": .array([.string("搜索科幻电影"), .string("搜索喜剧电影")]),
+                "current": .int(current), "reason": .string("按用户要求分组搜索"),
+            ]))
+        }
+        let first = LlmToolCall(id: "scifi", name: "search_library", argumentsJson: #"{"mediaType":"movie","minRating":9,"maxYear":2023}"#)
+        let second = LlmToolCall(id: "comedy", name: "recommend_media", argumentsJson: #"{"minYear":2020,"minRating":8}"#)
+        let client = FilterReviewClient([[plan(1)], [first], [plan(2)], [second]])
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(prompt: "帮我找科幻电影和喜剧电影各一组，2023 也可以", history: [
+            AgentModelContextMessage(isModel: false, content: "之前提到 2020"),
+        ]))
+        guard case .turnComplete(_, let traces, _, _)? = events.last else { return XCTFail("未完成搜索") }
+        let checked = traces.filter { AgentFilterReview.discovery.contains($0.toolName) }
+        XCTAssertEqual(checked.count, 2)
+        let firstArgs = AgentJson.decodeObject(try XCTUnwrap(checked.first?.argumentsJson))
+        let secondArgs = AgentJson.decodeObject(try XCTUnwrap(checked.last?.argumentsJson))
+        XCTAssertEqual(firstArgs["genre"], .string("科幻"))
+        XCTAssertNil(firstArgs["minRating"])
+        XCTAssertEqual(firstArgs["maxYear"]?.intValue, 2023)
+        XCTAssertEqual(secondArgs["genre"], .string("喜剧"))
+        XCTAssertNil(secondArgs["minRating"])
+        XCTAssertEqual(secondArgs["minYear"]?.intValue, 2020)
+        let reviews = await client.reviewRequests
+        XCTAssertTrue(reviews.isEmpty)
+        let requests = await client.toolRequests
+        let messages = try XCTUnwrap(requests.last?.messages)
+        XCTAssertTrue(messages.flatMap(\.toolCalls).contains(second))
+        let reply = try XCTUnwrap(messages.first { $0.toolCallId == second.id })
+        XCTAssertEqual(AgentJson.decodeObject(reply.text)["appliedFilters"]?.objectValue, secondArgs)
     }
 
     func testRemoteReactLoopStreamsToolCallsAndFinalAnswer() async throws {
@@ -447,6 +689,11 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(AgentLoop.routeLocalIntent("查看已接入片源")?.toolName, "list_sources")
         XCTAssertEqual(AgentLoop.routeLocalIntent("收藏《沙丘2》")?.toolName, "toggle_favorite")
         XCTAssertEqual(AgentLoop.routeLocalIntent("播放沙丘2")?.toolName, "play_media")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("把你的名字加入收藏")?.arguments["query"]?.stringValue, "你的名字")
+        XCTAssertEqual(AgentLoop.routeLocalIntent("播放《收藏》")?.toolName, "play_media")
+        for prompt in ["不要收藏《沙丘2》", "收藏《沙丘2》了吗？"] {
+            XCTAssertNotEqual(AgentLoop.routeLocalIntent(prompt)?.toolName, "toggle_favorite")
+        }
 
         let declarations = ["list_sources", "toggle_favorite", "play_media", "propose_smart_collection"].map {
             LlmToolDeclaration(name: $0, description: $0, parametersJsonSchema: [:])
@@ -476,5 +723,122 @@ final class AgentSessionRuntimeTests: XCTestCase {
         )
         XCTAssertEqual(llamaCol?.name, "propose_smart_collection")
         XCTAssertTrue(llamaCol?.argumentsJson.contains("赛博朋克精选") == true)
+    }
+
+    func testFollowUpAmbiguousFavoriteReturnsCandidatesOnceAndVerifiesById() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.mediaRepo.upsertAllMedia([
+            Media(id: "m-dune-prequel", title: "沙丘前传", year: "2025", type: .movie, path: "/dune-prequel.mkv"),
+        ])
+        func sseCall(_ id: String, _ query: String) -> String {
+            #"""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"\#(id)","type":"function","function":{"name":"toggle_favorite","arguments":"{\"query\":\"\#(query)\",\"favorite\":true}"}}]}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """#
+        }
+        let transport = ScriptedSseTransport([
+            sseCall("a", "沙丘2"),
+            sseCall("b", "沙丘"),
+            sseCall("c", "沙丘"),
+        ])
+        let client = OpenAICompatibleLlmClient(apiKey: "test", transport: transport)
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let events = await collect(loop.runTurn(
+            prompt: "按顺序收藏刚才的两部",
+            history: [AgentModelContextMessage(isModel: true, content: "沙丘2、沙丘前传")]
+        ))
+        guard case .turnComplete(_, let traces, let cards, _)? = events.last else { return XCTFail() }
+        XCTAssertEqual(transport.requests.count, 3)
+        let bodies = try transport.requests.map { String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8) ?? "" }
+        XCTAssertTrue(bodies[1].contains("verified"))
+        XCTAssertTrue(bodies[2].contains("candidates"))
+        XCTAssertEqual(traces[1].toolName, "get_media_detail")
+        XCTAssertEqual(traces.map(\.succeeded), [true, true, false, false])
+        let savedDune = try await fixture.mediaRepo.findById("m-dune")
+        let savedPrequel = try await fixture.mediaRepo.findById("m-dune-prequel")
+        XCTAssertEqual(savedDune?.isFavorite, true)
+        XCTAssertEqual(savedPrequel?.isFavorite, false)
+        XCTAssertEqual(cards.count, 2)
+    }
+
+    func testAmbiguousActionWaitsForUserAndChangesOnlySelectedMovie() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.mediaRepo.upsertAllMedia([
+            Media(id: "other", title: "沙丘2", year: "1984", type: .movie, path: "/other.mkv")
+        ])
+        let loop = AgentLoop(toolbox: fixture.toolbox)
+        let events = await collect(loop.runTurn(prompt: "收藏《沙丘2》"))
+        guard case .turnComplete(let reply, let traces, let cards, _)? = events.last else { return XCTFail() }
+        XCTAssertEqual(Set(cards.compactMap(\.mediaId)), ["other", "m-dune"])
+        XCTAssertEqual(traces.map(\.succeeded), [false])
+        XCTAssertTrue(reply.contains("收藏第二部"))
+
+        let body = #"""
+        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"play_media","arguments":"{\"query\":\"沙丘\"}"}},{"index":1,"id":"b","type":"function","function":{"name":"toggle_favorite","arguments":"{\"mediaId\":\"m-dune\",\"favorite\":true}"}}]}}]}
+
+        data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+        data: [DONE]
+
+        """#
+        let transport = ScriptedSseTransport([body])
+        let client = OpenAICompatibleLlmClient(apiKey: "test", transport: transport)
+        let online = AgentLoop(toolbox: fixture.toolbox, llmClient: client)
+        let streamed = await collect(online.runTurn(prompt: "播放沙丘"))
+        guard case .turnComplete(_, let calls, let candidates, _)? = streamed.last else { return XCTFail() }
+        XCTAssertEqual(transport.requests.count, 1)
+        XCTAssertEqual(calls.map(\.toolName), ["play_media"])
+        XCTAssertEqual(candidates.count, 2)
+        XCTAssertFalse(candidates.contains { $0.metadata["autoPlay"] == "true" })
+        for id in cards.compactMap(\.mediaId) {
+            let media = try await fixture.mediaRepo.findById(id)
+            XCTAssertEqual(media?.isFavorite, false)
+        }
+        let selected = await collect(loop.runTurn(prompt: "收藏第二部", previousResults: cards))
+        guard case .turnComplete(_, let saved, _, _)? = selected.last else { return XCTFail() }
+        XCTAssertEqual(saved.map(\.succeeded), [true])
+        for (index, id) in cards.compactMap(\.mediaId).enumerated() {
+            let media = try await fixture.mediaRepo.findById(id)
+            XCTAssertEqual(media?.isFavorite, index == 1)
+        }
+    }
+
+    func testExplicitEpisodeAndSceneMustNeverFallBackToAnotherTarget() async throws {
+        let fixture = try await makeFixture()
+        let repo = EpisodeRepository(appDatabase: fixture.appDb)
+        try await fixture.mediaRepo.upsertAllMedia([
+            Media(id: "series", title: "你的剧", year: "2023", type: .tv, path: "/series")
+        ])
+        try await repo.upsertEpisodes([
+            Episode(id: "s1", showId: "series", seasonNumber: 1, episodeNumber: 2, path: "/s1.mkv"),
+            Episode(id: "s2", showId: "series", seasonNumber: 2, episodeNumber: 2, path: "/s2.mkv")
+        ])
+        try await fixture.progressRepo.upsertProgress(
+            PlaybackProgress(mediaId: "s2", positionMs: 87000, durationMs: 600000)
+        )
+        let loop = AgentLoop(toolbox: AgentToolbox(
+            appDatabase: fixture.appDb, progressRepository: fixture.progressRepo, intelligenceStore: fixture.intel,
+            planService: fixture.planService, episodeRepository: repo
+        ))
+        for prompt in ["播放《你的剧》第2季第8集", "播放《你的剧》第2集", "播放《沙丘2》第2集"] {
+            let events = await collect(loop.runTurn(prompt: prompt))
+            guard case .turnComplete(_, let calls, let cards, _)? = events.last else { return XCTFail(prompt) }
+            XCTAssertEqual(calls.map(\.succeeded), [false], prompt)
+            XCTAssertTrue(cards.isEmpty, prompt)
+        }
+        let ok = await collect(loop.runTurn(prompt: "从头播放《你的剧》第2季第2集"))
+        guard case .turnComplete(_, _, let cards, _)? = ok.last else { return XCTFail() }
+        var scene = try XCTUnwrap(cards.first)
+        XCTAssertEqual(scene.metadata["episodeId"], "s2")
+        XCTAssertEqual(scene.startMs, 0)
+        scene.metadata["startMs"] = "51234"
+        let replay = await collect(loop.runTurn(prompt: "播放第一部", previousResults: [scene]))
+        guard case .turnComplete(_, _, let result, _)? = replay.last else { return XCTFail() }
+        XCTAssertEqual(result.first?.metadata["episodeId"], "s2")
+        XCTAssertEqual(result.first?.startMs, 51234)
     }
 }

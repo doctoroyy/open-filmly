@@ -393,7 +393,7 @@ final class AgentSessionController {
             )
             let history = try await env.conversations.listMessages(activeConversationId)
             let prior = history.filter { $0.id != userMessage.id }
-            boundedHistory = Self.boundedContext(prior)
+            boundedHistory = AgentContextPolicy.modelHistory(prior, conversationId: activeConversationId)
             previousResults = Self.previousResults(prior.last)
             let list = try await env.conversations.list()
 
@@ -767,10 +767,14 @@ final class AgentSessionController {
         }
         guard let media = resolvedMedia else { return }
         var targetEpisode: Episode?
-        if let episodeId = item.metadata["episodeId"], !episodeId.isEmpty,
-           let episodeRepo = appState.episodeRepo {
-            let episodes = (try? await episodeRepo.fetchEpisodes(showId: media.id)) ?? []
-            targetEpisode = episodes.first(where: { $0.id == episodeId })
+        if let episodeId = item.metadata["episodeId"], !episodeId.isEmpty {
+            guard let episodeRepo = appState.episodeRepo,
+                  let episodes = try? await episodeRepo.fetchEpisodes(showId: media.id),
+                  let episode = episodes.first(where: { $0.id == episodeId }) else {
+                appState.statusBanner = "该分集已不在媒体库中，请重新搜索"
+                return
+            }
+            targetEpisode = episode
         }
         appState.openPlayer(media: media, episode: targetEpisode, offsetMs: item.startMs)
     }
@@ -883,21 +887,9 @@ final class AgentSessionController {
         return LlmHttpSupport.sanitizeErrorText(error.localizedDescription)
     }
 
-    /// 传给 AgentLoop 的可见历史文本（由 `AgentContextPolicy.compactHistory` 按 token 预算智能压缩）。
     private static func previousResults(_ message: AgentConversationMessage?) -> [AgentResultItem] {
         guard let message, message.role == .assistant, message.status == .completed else { return [] }
         return message.items
-    }
-
-    private static func boundedContext(_ messages: [AgentConversationMessage]) -> [AgentModelContextMessage] {
-        let visible = messages.filter {
-            $0.status == .completed
-                && ($0.role == .user || $0.role == .assistant)
-                && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return visible.suffix(32).map {
-            AgentModelContextMessage(isModel: $0.role == .assistant, content: $0.content)
-        }
     }
 
     private static func mergeResultItems(

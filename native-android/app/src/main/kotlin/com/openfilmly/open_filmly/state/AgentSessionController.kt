@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.openfilmly.core.agent.AgentCancellationToken
+import com.openfilmly.core.agent.AgentContextPolicy
 import com.openfilmly.core.agent.AgentErrorKind
 import com.openfilmly.core.agent.AgentEvent
 import com.openfilmly.core.agent.AgentLlmClientGateway
@@ -22,6 +23,8 @@ import com.openfilmly.core.agent.AgentSlashCommands
 import com.openfilmly.core.agent.AgentToolbox
 import com.openfilmly.core.agent.AgentTurnLoop
 import com.openfilmly.core.agent.dedupeKey
+import com.openfilmly.core.agent.previousAgentResults
+import com.openfilmly.core.agent.startMs
 import com.openfilmly.core.database.AgentConversationStore
 import com.openfilmly.core.database.AgentPlanRunRepository
 import com.openfilmly.core.llm.LlmClient
@@ -372,8 +375,8 @@ class AgentSessionController internal constructor(
             )
             val history = store.listMessages(activeConversationId)
             val priorMessages = history.filter { it.id != userMessage.id }
-            boundedHistory = boundedContext(priorMessages)
-            previousResults = latestAssistantResultItems(priorMessages)
+            boundedHistory = AgentContextPolicy.modelHistory(priorMessages, activeConversationId)
+            previousResults = priorMessages.previousAgentResults()
             val list = store.list()
 
             conversationId = activeConversationId
@@ -776,12 +779,17 @@ class AgentSessionController internal constructor(
     }
 
     /** 根据结果卡片直接拉起播放器（支持指定分集与续播断点）。 */
-    fun openPlayback(item: AgentResultItem) {
-        val mediaId = item.mediaId?.takeIf { it.isNotEmpty() } ?: return
+    suspend fun openPlayback(item: AgentResultItem) {
+        val mediaId = item.mediaId?.takeIf { it.isNotBlank() } ?: return
+        val episodeId = item.metadata["episodeId"]?.takeIf { it.isNotBlank() }
+        if (episodeId != null && appState.playerEpisodes(mediaId, keeping = null).none { it.id == episodeId }) {
+            appState.showToast("该分集已不在媒体库中，请重新搜索")
+            return
+        }
         appState.openPlayer(
             mediaId = mediaId,
-            episodeId = item.metadata["episodeId"],
-            offsetMs = item.metadata["startMs"]?.toLongOrNull()
+            episodeId = episodeId,
+            offsetMs = item.startMs?.toLong()
         )
     }
 
@@ -801,27 +809,6 @@ class AgentSessionController internal constructor(
             if (error is AgentPlanError) return error.message
             return LlmHttpSupport.sanitizeErrorText(LlmHttpSupport.describe(error))
         }
-
-        /** 只把最近 12 条已完成的用户 / 助手可见文本回传给模型。 */
-        private fun boundedContext(messages: List<AgentConversationMessage>): List<AgentModelContextMessage> {
-            val visible = messages.filter {
-                it.status == AgentConversationMessageStatus.COMPLETED &&
-                    (it.role == AgentConversationRole.USER || it.role == AgentConversationRole.ASSISTANT) &&
-                    it.content.trim().isNotEmpty()
-            }
-            return visible.takeLast(12).map {
-                AgentModelContextMessage(
-                    isModel = it.role == AgentConversationRole.ASSISTANT,
-                    content = it.content
-                )
-            }
-        }
-
-        /** 获取最近一条带结果卡片的助手回复中的卡片列表，用于序号追问。 */
-        private fun latestAssistantResultItems(messages: List<AgentConversationMessage>): List<AgentResultItem> =
-            messages.lastOrNull {
-                it.role == AgentConversationRole.ASSISTANT && it.items.isNotEmpty()
-            }?.items.orEmpty()
 
         private fun mergeResultItems(
             existing: List<AgentResultItem>,
