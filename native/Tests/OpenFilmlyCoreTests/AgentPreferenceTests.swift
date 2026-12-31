@@ -57,6 +57,29 @@ final class AgentPreferenceTests: XCTestCase {
         XCTAssertTrue(cleared.text.contains("还没有"))
     }
 
+    func testAnonymousPreferencesAppendDeduplicateAndReplaceAsGroup() async throws {
+        let intel = try await IntelligenceStore.open()
+        let store = AgentMemoryStore(database: intel.database)
+        try await store.save(key: "字幕偏好", content: "中文")
+        try await store.saveLocal(key: "观影偏好", content: "喜欢科幻", category: "preference", mode: "append")
+        let next = try await store.saveLocal(key: "观影偏好", content: "喜欢喜剧", category: "preference", mode: "append")
+        XCTAssertEqual(next.key, "观影偏好#2")
+        let repeated = try await store.saveLocal(key: "观影偏好", content: "喜欢喜剧", category: "preference", mode: "append")
+        XCTAssertEqual(repeated.id, next.id)
+        let relevant = await store.formatPromptFragment(limit: 1, query: "推荐科幻电影")
+        XCTAssertTrue(relevant.contains("喜欢科幻"))
+        try await store.saveLocal(key: "排除科幻", content: "不喜欢科幻", category: "preference", mode: "append")
+        let reversed = try await store.listAll()
+        XCTAssertFalse(reversed.contains { $0.content == "喜欢科幻" })
+        try await store.saveLocal(key: "观影偏好", content: "喜欢动画", category: "preference", mode: "replace")
+        let updated = try await store.listAll()
+        XCTAssertEqual(Set(updated.map(\.key)), ["字幕偏好", "观影偏好", "排除科幻"])
+        let deleted = try await store.deleteLocal(key: "观影偏好")
+        XCTAssertTrue(deleted)
+        let remaining = try await store.listAll()
+        XCTAssertEqual(Set(remaining.map(\.key)), ["字幕偏好", "排除科幻"])
+    }
+
     func testTemporaryRequestsAndQuestionsDoNotWritePreferences() {
         for prompt in ["今晚不要恐怖片", "推荐喜剧", "你记住了吗？", "忘记我的偏好吗？", "不要记住我喜欢喜剧",
                        "更新电影为《沙丘》", "把字幕改为英文", "把这部电影字幕改成中文"] {

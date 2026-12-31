@@ -260,7 +260,7 @@ public final class AgentLoop: Sendable {
     ) async {
         emit(.thinking("正在思考并规划工具调用…"))
 
-        let systemPrompt = await AgentSystemPromptBuilder.build(toolbox: toolbox)
+        let systemPrompt = await AgentSystemPromptBuilder.build(toolbox: toolbox, query: prompt)
         let compactedHistory = AgentContextPolicy.compactHistory(history)
         var messages: [LlmMessage] = [LlmMessage(role: .system, text: systemPrompt)]
         for message in compactedHistory {

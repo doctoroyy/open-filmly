@@ -187,6 +187,17 @@ public final class AgentToolbox: Sendable {
             isConcurrencySafe: true
         ),
         AgentToolDefinition(
+            name: "recall_conversations",
+            displayName: "回顾历史对话中的影片",
+            description: "从过去对话展示过的卡片中查找当前仍在库的影片，不读取聊天原文",
+            parametersSchema: schema([
+                "query": property("string", "可选片名、年份或类型关键词"),
+                "limit": property("integer", "最多返回 12 部，默认 6 部"),
+            ]),
+            isWriteProposal: false,
+            isConcurrencySafe: true
+        ),
+        AgentToolDefinition(
             name: "get_watch_memory",
             displayName: "读取观看记忆",
             description: "读取用户最近观看历史、继续播放进度、常看类型偏好、重看统计以及已保存的长期观影偏好",
@@ -370,6 +381,7 @@ public final class AgentToolbox: Sendable {
             case "get_media_detail": return try await getMediaDetail(arguments)
             case "library_overview": return try await libraryOverview(arguments)
             case "get_watch_memory": return try await getWatchMemory()
+            case "recall_conversations": return try await recallConversations(arguments)
             case "recommend_media": return try await recommendMedia(arguments)
             case "search_dialogue": return try await searchDialogue(arguments)
             case "list_collections": return try await listCollections()
@@ -790,6 +802,35 @@ public final class AgentToolbox: Sendable {
         )
     }
 
+    private func recallConversations(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
+        let query = Self.trimmed(args["query"])
+        guard !AgentContextPolicy.hasLocation(query) else {
+            return AgentToolOutcome(success: false, summary: "请使用片名、年份或类型搜索", output: ["error": .string("invalid_query")])
+        }
+        func normalized(_ text: String) -> String {
+            String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+        }
+        let keywords = query.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let limit = min(12, max(1, args["limit"]?.intValue ?? 6))
+        var items: [AgentResultItem] = []
+        var payload: [AnyCodableValue] = []
+        for id in try await intelligenceStore.conversations.recalledMediaIDs() {
+            try Task.checkCancellation()
+            guard let media = try await mediaRepository.findById(id),
+                  !media.title.isEmpty, !AgentContextPolicy.hasLocation(media.title) else { continue }
+            let year = media.year.range(of: #"^[12][0-9]{3}$"#, options: .regularExpression) != nil ? media.year : ""
+            let types = media.type == .movie ? ["movie", "电影"] : ["tv", "剧集", "电视剧"]
+            let searchable = ([media.title, year] + types + media.genres).map(normalized)
+            guard keywords.allSatisfy({ keyword in searchable.contains(where: { $0.contains(keyword) }) }) else { continue }
+            let title = String(media.title.prefix(120))
+            items.append(AgentResultItem(id: id, title: title, subtitle: year, mediaId: id))
+            payload.append(.object(["id": .string(id), "title": .string(title), "year": .string(year)]))
+            if items.count == limit { break }
+        }
+        return AgentToolOutcome(success: true, summary: "找到 \(items.count) 部过去展示过的影片",
+                                output: ["count": .int(items.count), "items": .array(payload)], resultItems: items)
+    }
+
     // MARK: 5. 观影推荐
 
     private func recommendMedia(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
@@ -1003,10 +1044,11 @@ public final class AgentToolbox: Sendable {
                     output: ["error": .string("missing_content")]
                 )
             }
-            let saved = try await memoryStore.save(
+            let saved = try await memoryStore.saveLocal(
                 key: resolvedKey,
                 content: content,
-                category: category.isEmpty ? "preference" : category
+                category: category.isEmpty ? "preference" : category,
+                mode: Self.trimmed(args["mode"])
             )
             return AgentToolOutcome(
                 success: true,
@@ -1027,7 +1069,7 @@ public final class AgentToolbox: Sendable {
                     output: ["error": .string("missing_key")]
                 )
             }
-            let deleted = try await memoryStore.delete(key: key)
+            let deleted = try await memoryStore.deleteLocal(key: key)
             return AgentToolOutcome(
                 success: deleted,
                 summary: deleted ? "已忘记记忆「\(key)」" : "未找到名为「\(key)」的已保存记忆",

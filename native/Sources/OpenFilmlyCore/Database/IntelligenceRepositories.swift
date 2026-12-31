@@ -797,6 +797,28 @@ public final class AgentConversationRepository: Sendable {
         }
     }
 
+    func recalledMediaIDs() async throws -> [String] {
+        let rows = try await db.query("""
+            SELECT m.items_json, m.tool_traces_json
+            FROM agent_conversation_messages m
+            JOIN agent_conversations c ON c.id = m.conversation_id
+            WHERE m.role = 'assistant' AND m.status = 'completed'
+                AND m.items_json IS NOT NULL AND m.items_json != '[]'
+                            AND LENGTH(CAST(m.items_json AS BLOB)) + COALESCE(LENGTH(CAST(m.tool_traces_json AS BLOB)), 0) <= 32768
+            ORDER BY m.created_at DESC, m.rowid DESC LIMIT 128;
+            """)
+        var seen = Set<String>()
+        let ids = rows.flatMap { row -> [String] in
+            let traces = IntelligenceJsonCoding.decode([AgentToolTrace].self, from: row.optionalString("tool_traces_json")) ?? []
+            guard !traces.contains(where: { ["remember_preference", "recall_conversations"].contains($0.toolName) }) else { return [] }
+            let items = IntelligenceJsonCoding.decode([AgentResultItem].self, from: row.optionalString("items_json")) ?? []
+            return items.compactMap(\.mediaId).filter {
+                $0.range(of: #"^[a-zA-Z0-9_-]{1,96}$"#, options: .regularExpression) != nil && seen.insert($0).inserted
+            }
+        }
+        return Array(ids.prefix(500))
+    }
+
     public func fetchMessages(conversationId: String) async throws -> [AgentConversationMessage] {
         let rows = try await db.query(
             """

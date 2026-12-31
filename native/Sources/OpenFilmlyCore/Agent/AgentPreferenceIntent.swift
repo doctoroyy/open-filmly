@@ -23,9 +23,10 @@ enum AgentPreferenceIntent {
     static func route(_ prompt: String) -> AgentLoop.LocalToolRoute? {
         let text = prompt.replacingOccurrences(of: #"^(?:请|帮我)+|[。！!]+$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        func command(_ action: String, name: String? = nil, content: String? = nil) -> AgentLoop.LocalToolRoute {
+        func command(_ action: String, name: String? = nil, content: String? = nil, mode: String? = nil) -> AgentLoop.LocalToolRoute {
             var args: [String: AnyCodableValue] = ["action": .string(action)]
             if let name { args["key"] = .string(name) }
+            if let mode { args["mode"] = .string(mode) }
             if let content { args["content"] = .string(content) }
             return .init(toolName: "remember_preference", arguments: args)
         }
@@ -36,14 +37,21 @@ enum AgentPreferenceIntent {
         }
         if let parts = AgentRegex.groups(update, text), let name = parts[1], let content = parts[2],
            name.contains("偏好") || name.hasPrefix("排除") {
-            return command("save", name: key(name), content: content)
+            let normalized = key(name)
+            return command("save", name: normalized, content: content, mode: normalized == "观影偏好" ? "replace" : nil)
         }
         guard let content = AgentRegex.groups(save, text)?[1] ?? (AgentRegex.matches(stable, text) ? text : nil) else { return nil }
         let pair = content.split(maxSplits: 1, whereSeparator: { $0 == "：" || $0 == ":" })
         if pair.count == 2 { return command("save", name: key(String(pair[0])), content: String(pair[1])) }
         let types = AgentRegex.allMatches(genre, content)
         let name = types.count == 1 && !AgentRegex.matches(clauseBreak, content) && AgentRegex.matches(negative, content) ? "排除" + types[0] : "观影偏好"
-        return command("save", name: name, content: content)
+        return command("save", name: name, content: content, mode: "append")
+    }
+
+    static func singleGenre(_ content: String) -> String? {
+        let types = Set(AgentRegex.allMatches(genre, content))
+        guard types.count == 1, !AgentRegex.matches(clauseBreak, content) else { return nil }
+        return types.first
     }
 
     /// 只从明确偏好中提取类型，避免把“字幕”“设备”等设置当成筛选条件。

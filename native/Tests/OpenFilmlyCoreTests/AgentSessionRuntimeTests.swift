@@ -73,6 +73,32 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertFalse(AgentSlashCommands.shouldSendImmediately(.find))
     }
 
+    func testRecallUsesCurrentMediaAndExcludesRecallResults() async throws {
+        let fixture = try await makeFixture()
+        let conversations = fixture.intel.conversations
+        let session = try await conversations.createConversation(title: "PRIVATE TITLE")
+        try await conversations.appendMessage(AgentConversationMessage(
+            conversationId: session.id, role: .assistant, content: "PRIVATE CHAT",
+            items: [
+                AgentResultItem(title: "PRIVATE OLD TITLE", mediaId: "m-dune", metadata: ["path": "/private"]),
+                AgentResultItem(title: "Gone", mediaId: "gone"),
+            ]
+        ))
+        try await conversations.appendMessage(AgentConversationMessage(
+            conversationId: session.id, role: .assistant, content: "PRIVATE RECALL",
+            items: [AgentResultItem(title: "奥本海默", mediaId: "m-opp")],
+            toolTraces: [AgentToolTrace(toolName: "recall_conversations", outputSummary: "回顾历史", durationMs: 1)]
+        ))
+        let result = await fixture.toolbox.invoke("recall_conversations", arguments: [:])
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.resultItems.map(\.mediaId), ["m-dune"])
+        XCTAssertEqual(result.resultItems.first?.title, "沙丘2")
+        XCTAssertEqual(result.resultItems.first?.metadata, [:])
+        XCTAssertFalse(AgentJson.encode(result.output).contains("PRIVATE"))
+        let path = await fixture.toolbox.invoke("recall_conversations", arguments: ["query": .string("/private")])
+        XCTAssertFalse(path.success)
+    }
+
     func testLocalIntentRouting() {
         XCTAssertEqual(AgentLoop.routeLocalIntent("体检我的影视库健康度")?.toolName, "library_overview")
         XCTAssertEqual(AgentLoop.routeLocalIntent("推荐几部高分未看的科幻片")?.toolName, "recommend_media")
