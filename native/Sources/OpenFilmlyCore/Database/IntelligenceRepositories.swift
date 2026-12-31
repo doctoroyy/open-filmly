@@ -797,6 +797,14 @@ public final class AgentConversationRepository: Sendable {
         }
     }
 
+    private struct RecalledCard: Decodable {
+        let mediaId: String?
+    }
+
+    private struct RecalledTool: Decodable {
+        let toolName: String
+    }
+
     func recalledMediaIDs() async throws -> [String] {
         let rows = try await db.query("""
             SELECT m.items_json, m.tool_traces_json
@@ -804,14 +812,15 @@ public final class AgentConversationRepository: Sendable {
             JOIN agent_conversations c ON c.id = m.conversation_id
             WHERE m.role = 'assistant' AND m.status = 'completed'
                 AND m.items_json IS NOT NULL AND m.items_json != '[]'
-                            AND LENGTH(CAST(m.items_json AS BLOB)) + COALESCE(LENGTH(CAST(m.tool_traces_json AS BLOB)), 0) <= 32768
+                AND LENGTH(CAST(m.items_json AS BLOB)) + COALESCE(LENGTH(CAST(m.tool_traces_json AS BLOB)), 0) <= 32768
             ORDER BY m.created_at DESC, m.rowid DESC LIMIT 128;
             """)
         var seen = Set<String>()
         let ids = rows.flatMap { row -> [String] in
-            let traces = IntelligenceJsonCoding.decode([AgentToolTrace].self, from: row.optionalString("tool_traces_json")) ?? []
+            let rawTraces = row.optionalString("tool_traces_json")
+            guard let traces = IntelligenceJsonCoding.decode([RecalledTool].self, from: rawTraces ?? "[]") else { return [] }
             guard !traces.contains(where: { ["remember_preference", "recall_conversations"].contains($0.toolName) }) else { return [] }
-            let items = IntelligenceJsonCoding.decode([AgentResultItem].self, from: row.optionalString("items_json")) ?? []
+            let items = IntelligenceJsonCoding.decode([RecalledCard].self, from: row.optionalString("items_json")) ?? []
             return items.compactMap(\.mediaId).filter {
                 $0.range(of: #"^[a-zA-Z0-9_-]{1,96}$"#, options: .regularExpression) != nil && seen.insert($0).inserted
             }
