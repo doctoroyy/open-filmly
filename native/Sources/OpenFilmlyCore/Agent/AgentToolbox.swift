@@ -516,13 +516,17 @@ public final class AgentToolbox: Sendable {
         if personalized {
             let preferences = AgentPreferenceIntent.genres(entries, requested: Self.trimmed(args["genre"]))
             let taste = AgentTasteEvidence(entries)
-            candidates = candidates.enumerated().map { index, media in
+            var ranked: [(media: Media, score: Double)] = []
+            ranked.reserveCapacity(candidates.count)
+            for media in candidates {
                 var score = taste.match(media.overview).score
                 if media.genres.contains(where: { label in preferences.liked.contains(where: { label.contains($0) }) }) { score += 5 }
                 if media.genres.contains(where: { label in preferences.excluded.contains(where: { label.contains($0) }) }) { score -= 10 }
-                return (index: index, media: media, score: score)
-            }.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
-                .prefix(limit).map(\.media)
+                ranked.append((media, score))
+            }
+            // Swift's stable sort preserves the library order for ties.
+            ranked.sort { $0.score > $1.score }
+            candidates = ranked.prefix(limit).map { $0.media }
         }
         var matched: [[String: Any]] = []
         var resultItems: [AgentResultItem] = []
