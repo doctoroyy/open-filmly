@@ -503,8 +503,13 @@ class AgentTurnLoop(
 
             if (isCancelled(cancelToken)) return
 
+            val cards = task.cards(dedupeResultItems(state.resultItems))
             val resolvedText = finalReply.ifEmpty {
-                if (latestPlan != null) "已为你生成可审批的操作计划，请在下方确认后再执行。" else "未获得可核实的完整答复，请查看工具执行记录。"
+                when {
+                    latestPlan != null -> "已为你生成可审批的操作计划，请在下方确认后再执行。"
+                    cards.isNotEmpty() -> "相关影片：" + cards.take(3).joinToString("、") { "《${it.title}》" }
+                    else -> "未获得可核实的完整答复，请查看工具执行记录。"
+                }
             }
             if (finalReply.isEmpty()) {
                 for (chunk in chunkText(resolvedText)) {
@@ -516,7 +521,7 @@ class AgentTurnLoop(
                 AgentEvent.TurnComplete(
                     finalText = resolvedText,
                     toolTraces = state.traces.toList(),
-                    resultItems = task.cards(dedupeResultItems(state.resultItems)),
+                    resultItems = cards,
                     plan = latestPlan,
                 )
             )
@@ -569,6 +574,10 @@ class AgentTurnLoop(
         throw lastError ?: IllegalStateException("Unexpected retry exit")
     }
 
+    // Posters come from the library. Buffer an image prefix even if its URL arrives
+    // in a later chunk, so a made-up external URL never reaches the chat renderer.
+    private val markdownImage = Regex("""!\[[^\]\n]*\]\([^\n)]*\)""")
+
     private suspend fun FlowCollector<AgentEvent>.streamSingleAttempt(
         client: AgentModelGateway,
         request: AgentModelRequest,
@@ -577,6 +586,16 @@ class AgentTurnLoop(
         val output = StreamTurnOutput()
         var emittedOutput = false
         var cancelledMidStream = false
+        var pendingFrom = -1
+        suspend fun accept(delta: String) {
+            val start = output.text.length
+            output.text.append(delta)
+            if (pendingFrom >= 0) return
+            val marker = delta.indexOf('!')
+            if (marker >= 0) pendingFrom = start + marker
+            val visible = if (marker < 0) delta else delta.take(marker)
+            if (visible.isNotEmpty()) emit(AgentEvent.TextDelta(visible))
+        }
 
         try {
             client.streamEvents(request).collect { event ->
@@ -591,8 +610,7 @@ class AgentTurnLoop(
 
                     is AgentModelStreamEvent.TextDelta -> if (event.delta.isNotEmpty()) {
                         emittedOutput = true
-                        output.text.append(event.delta)
-                        emit(AgentEvent.TextDelta(event.delta))
+                        accept(event.delta)
                     }
 
                     is AgentModelStreamEvent.ToolCall -> {
@@ -603,8 +621,7 @@ class AgentTurnLoop(
                     is AgentModelStreamEvent.Done -> {
                         if (output.text.isEmpty() && event.response.text.isNotEmpty()) {
                             emittedOutput = true
-                            output.text.append(event.response.text)
-                            emit(AgentEvent.TextDelta(event.response.text))
+                            accept(event.response.text)
                         }
                         if (output.toolCalls.isEmpty() && event.response.toolCalls.isNotEmpty()) {
                             emittedOutput = true
@@ -612,6 +629,12 @@ class AgentTurnLoop(
                         }
                     }
                 }
+            }
+            if (pendingFrom >= 0) {
+                val visible = markdownImage.replace(output.text.substring(pendingFrom), "")
+                output.text.setLength(pendingFrom)
+                output.text.append(visible)
+                if (visible.isNotEmpty()) emit(AgentEvent.TextDelta(visible))
             }
             return output
         } catch (_: StreamAborted) {
@@ -625,8 +648,9 @@ class AgentTurnLoop(
             val response = client.complete(request)
             if (isCancelled(cancelToken)) return null
             if (response.text.isNotEmpty()) {
-                output.text.append(response.text)
-                for (chunk in chunkText(response.text)) {
+                val visible = markdownImage.replace(response.text, "")
+                output.text.append(visible)
+                for (chunk in chunkText(visible)) {
                     if (isCancelled(cancelToken)) return null
                     emit(AgentEvent.TextDelta(chunk))
                 }

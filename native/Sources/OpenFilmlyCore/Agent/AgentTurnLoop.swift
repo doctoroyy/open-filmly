@@ -235,6 +235,76 @@ public final class AgentLoop: Sendable {
     private struct StreamTurnOutput {
         var text: String = ""
         var toolCalls: [LlmToolCall] = []
+        var removedImages = false
+    }
+
+    /// Buffers a possible inline Markdown image until it can be discarded or emitted as prose.
+    private struct InlineImageFilter {
+        private enum State { case prose, bang, label, afterLabel, destination }
+        private var state = State.prose
+        private var pending = ""
+        private var depth = 0
+        private var escaped = false
+        private(set) var removedImages = false
+
+        mutating func consume(_ chunk: String) -> String {
+            var safe = ""
+            for character in chunk {
+                if state == .bang {
+                    if character == "[" {
+                        pending.append(character)
+                        state = .label
+                        depth = 1
+                        continue
+                    }
+                    safe += finish()
+                } else if state == .afterLabel {
+                    if character == "(" {
+                        pending.append(character)
+                        state = .destination
+                        depth = 1
+                        continue
+                    }
+                    safe += finish()
+                }
+                if state == .prose {
+                    if character == "!", !escaped {
+                        pending = "!"
+                        state = .bang
+                    } else {
+                        safe.append(character)
+                    }
+                } else {
+                    pending.append(character)
+                    if !escaped {
+                        let start: Character = state == .label ? "[" : "("
+                        let end: Character = state == .label ? "]" : ")"
+                        if character == start { depth += 1 }
+                        if character == end { depth -= 1 }
+                        if depth == 0 {
+                            if state == .label {
+                                state = .afterLabel
+                            } else {
+                                pending = ""
+                                state = .prose
+                                removedImages = true
+                            }
+                        }
+                    }
+                }
+                escaped = character == "\\" && !escaped
+            }
+            return safe
+        }
+
+        mutating func finish() -> String {
+            let remaining = state == .destination ? "" : pending
+            if state == .destination { removedImages = true }
+            pending = ""
+            state = .prose
+            escaped = false
+            return remaining
+        }
     }
 
     private struct ResolvedToolExecution: Sendable {
@@ -283,6 +353,7 @@ public final class AgentLoop: Sendable {
         var unresolved: String?
         var latestPlan: AgentPlan?
         var finalReply = ""
+        var removedImages = false
         var exhaustedSteps = false
         var searched = false
         var favoriteChanged = false
@@ -307,6 +378,7 @@ public final class AgentLoop: Sendable {
                     emit: emit
                 )
                 if isCancelled(cancelToken) { return }
+                removedImages = removedImages || output.removedImages
 
                 if !output.toolCalls.isEmpty {
                     messages.append(LlmMessage(role: .assistant, text: output.text, toolCalls: output.toolCalls))
@@ -476,12 +548,16 @@ public final class AgentLoop: Sendable {
                     emit: emit
                 ) {
                     finalReply = synthesis.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    removedImages = removedImages || synthesis.removedImages
                 }
             }
 
             if isCancelled(cancelToken) { return }
 
-            let fallback = latestPlan != nil ? "已生成可审批的操作计划，请在下方确认后再执行。"
+            let cards = proposalCards ?? selectedCards ?? Self.dedupeResultItems(resultItems)
+            let cardTitles = cards.map(\.title).filter { !$0.isEmpty }.prefix(3)
+            let fallback = removedImages && !cardTitles.isEmpty ? "找到影片：\(cardTitles.joined(separator: "、"))。"
+                : latestPlan != nil ? "已生成可审批的操作计划，请在下方确认后再执行。"
                 : (unresolved ?? "尚未获得完整答复，请检查已有结果后重试。")
             let resolvedText = finalReply.isEmpty ? fallback : finalReply
             if finalReply.isEmpty {
@@ -494,7 +570,7 @@ public final class AgentLoop: Sendable {
                 .turnComplete(
                     finalText: resolvedText,
                     toolTraces: traces,
-                    resultItems: proposalCards ?? selectedCards ?? Self.dedupeResultItems(resultItems),
+                    resultItems: cards,
                     plan: latestPlan
                 )
             )
@@ -547,6 +623,14 @@ public final class AgentLoop: Sendable {
     ) async throws -> StreamTurnOutput {
         var output = StreamTurnOutput()
         var emittedOutput = false
+        var receivedText = false
+        var imageFilter = InlineImageFilter()
+
+        func emitText(_ text: String) {
+            guard !text.isEmpty else { return }
+            output.text += text
+            emit(.textDelta(text))
+        }
 
         do {
             let stream = try await client.streamEvents(request)
@@ -558,17 +642,17 @@ public final class AgentLoop: Sendable {
                 case .textDelta(let delta):
                     if !delta.isEmpty {
                         emittedOutput = true
-                        output.text += delta
-                        emit(.textDelta(delta))
+                        receivedText = true
+                        emitText(imageFilter.consume(delta))
                     }
                 case .toolCall(let call):
                     emittedOutput = true
                     output.toolCalls.append(call)
                 case .done(let response):
-                    if output.text.isEmpty && !response.text.isEmpty {
+                    if !receivedText && !response.text.isEmpty {
                         emittedOutput = true
-                        output.text += response.text
-                        emit(.textDelta(response.text))
+                        receivedText = true
+                        emitText(imageFilter.consume(response.text))
                     }
                     if output.toolCalls.isEmpty && !response.toolCalls.isEmpty {
                         emittedOutput = true
@@ -576,7 +660,6 @@ public final class AgentLoop: Sendable {
                     }
                 }
             }
-            return output
         } catch {
             if isCancelled(cancelToken) || error is CancellationError { throw CancellationError() }
             let noFallbackKinds: Set<LlmErrorKind> = [.auth, .rateLimit, .timeout, .notConfigured, .notEntitled, .server]
@@ -587,16 +670,15 @@ public final class AgentLoop: Sendable {
             // 流式端点不支持时平滑回退非流式 complete()
             let response = try await client.complete(request)
             if isCancelled(cancelToken) { throw CancellationError() }
-            if !response.text.isEmpty {
-                output.text += response.text
-                for chunk in Self.chunkText(response.text) {
-                    if isCancelled(cancelToken) { throw CancellationError() }
-                    emit(.textDelta(chunk))
-                }
+            for chunk in Self.chunkText(response.text) {
+                if isCancelled(cancelToken) { throw CancellationError() }
+                emitText(imageFilter.consume(chunk))
             }
             output.toolCalls.append(contentsOf: response.toolCalls)
-            return output
         }
+        emitText(imageFilter.finish())
+        output.removedImages = imageFilter.removedImages
+        return output
     }
 
     private func shouldAutoRetry(_ error: Error) -> Bool {

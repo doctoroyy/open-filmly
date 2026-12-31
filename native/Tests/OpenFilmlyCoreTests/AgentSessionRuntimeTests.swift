@@ -567,7 +567,11 @@ final class AgentSessionRuntimeTests: XCTestCase {
 
         """
         let second = """
-        data: {"choices":[{"delta":{"content":"库里有《沙丘2》，"}}]}
+        data: {"choices":[{"delta":{"content":"库里有《沙丘2》，!"}}]}
+
+        data: {"choices":[{"delta":{"content":"[假海报](https://example.com/cover"}}]}
+
+        data: {"choices":[{"delta":{"content":"(fake).jpg)"}}]}
 
         data: {"choices":[{"delta":{"content":"点击海报查看。"},"finish_reason":"stop"}]}
 
@@ -607,6 +611,39 @@ final class AgentSessionRuntimeTests: XCTestCase {
         let toolMessage = try XCTUnwrap(followUp.first { ($0["role"] as? String) == "tool" })
         XCTAssertEqual(toolMessage["tool_call_id"] as? String, "call_abc")
         XCTAssertTrue((toolMessage["content"] as? String)?.contains("\"count\":1") == true)
+    }
+
+    func testRemoteImageOnlyCompletionFallsBackToRealCardTitle() async throws {
+        struct ImageCompletionClient: LlmClient {
+            let providerId = "test"
+            let modelName = "test"
+
+            func streamEvents(_ request: LlmRequest) async throws -> AsyncThrowingStream<LlmStreamEvent, Error> {
+                if request.messages.contains(where: { $0.role == .tool }) {
+                    throw LlmClientError.invalidResponse("stream unavailable")
+                }
+                let call = LlmToolCall(name: "search_library", argumentsJson: #"{"query":"沙丘"}"#)
+                return AsyncThrowingStream { continuation in
+                    continuation.yield(.toolCall(call))
+                    continuation.finish()
+                }
+            }
+
+            func complete(_ request: LlmRequest) async throws -> LlmResponse {
+                LlmResponse(text: "![虚构海报](https://example.com/cover.jpg)")
+            }
+        }
+        let fixture = try await makeFixture()
+        let loop = AgentLoop(toolbox: fixture.toolbox, llmClient: ImageCompletionClient())
+        let events = await collect(loop.runTurn(prompt: "请展示沙丘的卡片"))
+        guard case .turnComplete(let text, _, let cards, _)? = events.last else { return XCTFail("未完成搜索") }
+        XCTAssertEqual(cards.map(\.mediaId), ["m-dune"])
+        XCTAssertEqual(text, "找到影片：沙丘2。")
+        let streamed = events.compactMap { event -> String? in
+            if case .textDelta(let text) = event { return text }
+            return nil
+        }.joined()
+        XCTAssertEqual(streamed, text)
     }
 
     func testAuthFailureMapsToAuthErrorKind() async throws {

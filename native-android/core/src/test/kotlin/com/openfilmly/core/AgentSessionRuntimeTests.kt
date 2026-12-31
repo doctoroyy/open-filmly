@@ -406,6 +406,8 @@ class AgentSessionRuntimeTests {
                         toolTraces = reply?.toolTraces.orEmpty(), resultItems = cards, planId = reply?.plan?.id,
                         status = if (reply == null) AgentConversationMessageStatus.ERROR else AgentConversationMessageStatus.COMPLETED)
                     grade("正常完成并展示回复", error == null && reply != null && text.isNotBlank())
+                    grade("回复和流式文本均无模型生成的海报链接", "![" !in text &&
+                        "![" !in events.filterIsInstance<AgentEvent.TextDelta>().joinToString("") { it.delta })
                     val memory = com.openfilmly.core.agent.AgentMemoryStore(f.intelDb).listAll()
                     val expected = expectedIds[index]
                     if (expected == null) {
@@ -1180,7 +1182,9 @@ class AgentSessionRuntimeTests {
 
             """.trimIndent()
             val second = """
-                data: {"choices":[{"delta":{"content":"库里有《沙丘2》，"}}]}
+                data: {"choices":[{"delta":{"content":"库里有《沙丘2》，!"}}]}
+
+                data: {"choices":[{"delta":{"content":"[海报](https://invalid.example/poster.png)"}}]}
 
                 data: {"choices":[{"delta":{"content":"点击海报查看。"},"finish_reason":"stop"}]}
 
