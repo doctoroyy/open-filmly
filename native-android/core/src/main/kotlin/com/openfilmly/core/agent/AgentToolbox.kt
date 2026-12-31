@@ -92,6 +92,7 @@ class AgentToolbox(
                 "get_media_detail" -> getMediaDetail(arguments)
                 "library_overview" -> libraryOverview(arguments)
                 "get_watch_memory" -> getWatchMemory()
+                "recall_conversations" -> AgentConversationRecall.search(intelligenceStore.database, mediaRepository, arguments)
                 "recommend_media" -> recommendMedia(arguments)
                 "search_dialogue" -> searchDialogue(arguments)
                 "list_collections" -> listCollections()
@@ -961,7 +962,7 @@ class AgentToolbox(
                     )
                 }
                 val category = trimmed(args["category"]).ifEmpty { "preference" }
-                val saved = memoryStore.upsert(key = key, content = content, category = category)
+                val saved = memoryStore.savePreference(key, content, category, trimmed(args["mode"]))
                 AgentToolOutcome(
                     success = true,
                     summary = "已记住你的长期偏好「${saved.key}」：${saved.content}",
@@ -983,7 +984,7 @@ class AgentToolbox(
                         output = AgentJson.obj("error" to "invalid_arguments"),
                     )
                 }
-                val deleted = memoryStore.delete(key)
+                val deleted = memoryStore.forgetPreference(key)
                 AgentToolOutcome(
                     success = deleted,
                     summary = if (deleted) "已删除偏好记忆「$key」" else "未找到名为「$key」的已保存记忆",
@@ -1100,6 +1101,19 @@ class AgentToolbox(
                             "检查范围，默认 health",
                             enumValues = listOf("health", "stats", "duplicates", "lowQuality", "subtitles"),
                         ),
+                    )
+                ),
+                isWriteProposal = false,
+                isConcurrencySafe = true,
+            ),
+            AgentToolDefinition(
+                name = "recall_conversations",
+                displayName = "查找历史选片",
+                description = "用户明确要求回顾此前对话展示过的影片时使用。跨会话按片名、年份或类型查找仍在库的影片，不能检索聊天原文或偏好。",
+                parametersSchema = schema(
+                    linkedMapOf(
+                        "query" to property("string", "可选片名、年份或类型关键词，空值返回最近展示的影片"),
+                        "limit" to property("integer", "最多返回条目数，默认 6，最大 12"),
                     )
                 ),
                 isWriteProposal = false,

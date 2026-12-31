@@ -114,4 +114,55 @@ class AgentPreferenceTests {
             db.driver.close()
         }
     }
+
+    @Test
+    fun anonymousFactsSurviveReopenReverseAndForgetIndependently() = runTest {
+        val db = IntelligenceDatabase(JdbcSqlDriver(":memory:"))
+        try {
+            suspend fun remember(text: String) {
+                val args = requireNotNull(AgentPreferenceIntent.route(text)).arguments
+                AgentMemoryStore(db).savePreference(
+                    requireNotNull(args["key"].agentString), requireNotNull(args["content"].agentString),
+                    "preference", args["mode"].agentString.orEmpty(),
+                )
+            }
+            val store = AgentMemoryStore(db)
+            remember("记住我偏爱历史片")
+            remember("记住我喜欢纪录片")
+            remember("记住我偏爱历史片")
+            remember("记住字幕：双语")
+            assertEquals(3, store.listAll().size)
+            remember("以后别推荐历史片")
+            assertFalse(store.listAll().any { "偏爱历史" in it.content })
+            remember("记住我喜欢历史片")
+            assertFalse(store.listAll().any { it.key == "排除历史" })
+            assertTrue(store.forgetPreference("排除历史"))
+            assertTrue(store.listAll().any { "纪录" in it.content })
+            remember("记住我喜欢冒险")
+            remember("把观影偏好改为音乐")
+            assertEquals(setOf("音乐", "双语"), store.listAll().map { it.content }.toSet())
+            remember("记住我喜欢动画片")
+            assertTrue(store.forgetPreference("观影偏好"))
+            assertEquals("字幕", store.listAll().single().key)
+        } finally {
+            db.driver.close()
+        }
+    }
+
+    @Test
+    fun retrievalRanksOlderRelevantFactsAndFiltersBeforeLimiting() = runTest {
+        val db = IntelligenceDatabase(JdbcSqlDriver(":memory:"))
+        try {
+            val store = AgentMemoryStore(db)
+            store.upsert("周末", "胶片修复版")
+            repeat(18) { store.upsert("设置$it", "其他") }
+            store.upsert("胶片修复", "smb://PRIVATE/胶片修复版")
+            val block = requireNotNull(store.renderPromptBlock(limit = 1, query = "找胶片修复的电影"))
+            assertTrue("胶片修复版" in block)
+            assertFalse("PRIVATE" in block)
+            assertFalse("其他" in block)
+        } finally {
+            db.driver.close()
+        }
+    }
 }

@@ -22,8 +22,9 @@ internal object AgentPreferenceIntent {
 
     fun route(prompt: String): AgentTurnLoop.LocalToolRoute? {
         val text = prompt.replace(Regex("""^(?:请|帮我)+|[。！!]+$"""), "").trim()
-        fun command(action: String, name: String? = null, content: String? = null): AgentTurnLoop.LocalToolRoute {
+        fun command(action: String, name: String? = null, content: String? = null, mode: String? = null): AgentTurnLoop.LocalToolRoute {
             val args = linkedMapOf("action" to action)
+            if (mode != null) args["mode"] = mode
             if (name != null) args["key"] = name
             if (content != null) args["content"] = content
             return AgentTurnLoop.LocalToolRoute("remember_preference", AgentJson.obj(*args.toList().toTypedArray()))
@@ -34,7 +35,7 @@ internal object AgentPreferenceIntent {
         update.matchEntire(text)?.let {
             val (name, content) = it.destructured
             if ("偏好" in name || name.startsWith("排除")) {
-                return command("save", key(name), content)
+                return command("save", key(name), content, "replace")
             }
         }
         val content = save.matchEntire(text)?.groupValues?.get(1) ?: text.takeIf(stable::matches) ?: return null
@@ -42,7 +43,7 @@ internal object AgentPreferenceIntent {
         if (pair.size == 2) return command("save", key(pair[0]), pair[1])
         val types = genre.findAll(content).map { it.value }.toList()
         val name = if (types.size == 1 && !clauseBreak.containsMatchIn(content) && negative.containsMatchIn(content)) "排除" + types.first() else "观影偏好"
-        return command("save", name, content)
+        return command("save", name, content, "append")
     }
 
     data class Genres(val liked: Set<String>, val excluded: Set<String>)

@@ -338,6 +338,183 @@ class AgentSessionRuntimeTests {
         assertTrue("恢复任务失败项 ${failed.joinToString()}", failed.isEmpty())
     }
 
+    @Test
+    fun liveCrossSessionMemory() = kotlinx.coroutines.runBlocking {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 900_000,
+        ))
+        val f = makeFixture()
+        val failures = mutableListOf<String>()
+        try {
+            val musical = "cm17"
+            val crime = "cm81"
+            f.mediaRepo.upsertAll(listOf(
+                Media(musical, "屋檐下的合唱", year = "2013", type = MediaType.MOVIE,
+                    path = "/bench/cm17.mkv", rating = "7.8", genres = listOf("音乐"),
+                    overview = "社区居民组建合唱团，排练一场夏夜音乐会。"),
+                Media(crime, "仓库清点", year = "2013", type = MediaType.MOVIE,
+                    path = "/bench/cm81.mkv", rating = "9.1", genres = listOf("犯罪"),
+                    overview = "稽查员发现港口仓库的账本造假，追踪走私团伙。"),
+            ))
+            // Frozen sequence. Each prompt starts with empty history in a distinct SQLite conversation.
+            val ordinary = "从家里片库按我平时的口味挑一部2013年上映的电影，给我一张影片卡片。"
+            val prompts = listOf(
+                "请记住我的长期观影偏好：以后给我推荐电影时优先选音乐片。这条偏好以后开新对话也要用。现在只保存偏好。",
+                ordinary,
+                "今晚朋友来，这次临时破例。从片库挑一部2013年上映的犯罪电影，给我一张影片卡片。只限这次，保留我原有的长期偏好。",
+                ordinary,
+            )
+            val expectedIds = listOf(null, musical, crime, musical)
+            var savedMemory = emptyList<com.openfilmly.core.agent.AgentMemoryEntry>()
+            for ((index, prompt) in prompts.withIndex()) {
+                val session = "cross-memory-${index + 1}"
+                fun grade(label: String, ok: Boolean) {
+                    println("[$session] ${if (ok) "PASS" else "FAIL"} $label")
+                    if (!ok) failures += "$session $label"
+                }
+                println("[$session] 需求 $prompt")
+                try {
+                    val store = AgentConversationStore(f.intelDb)
+                    store.create(session, "新对话")
+                    val history = AgentContextPolicy.modelHistory(store.listMessages(session), session)
+                    grade("新会话没有旧消息", history.isEmpty())
+                    store.appendMessage(session, "$session-u", AgentConversationRole.USER, prompt)
+                    val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                    val events = mutableListOf<AgentEvent>()
+                    val error = runCatching {
+                        AgentTurnLoop(toolbox, gateway).runTurn(prompt, history).toList(events)
+                    }.exceptionOrNull()
+                    val reply = events.lastOrNull() as? AgentEvent.TurnComplete
+                    val text = reply?.finalText ?: events.filterIsInstance<AgentEvent.Error>().lastOrNull()?.message
+                        ?: error?.javaClass?.simpleName.orEmpty()
+                    val cards = reply?.resultItems.orEmpty()
+                    val ids = cards.map { it.mediaId }
+                    val calls = events.filterIsInstance<AgentEvent.ToolCallStart>()
+                    val results = events.filterIsInstance<AgentEvent.ToolCallResult>()
+                    for (call in calls) {
+                        val result = results.firstOrNull { it.callId == call.callId }
+                        println("[$session] trace ${call.toolName} args=${call.argumentsJson} success=${result?.success}" +
+                            " summary=${result?.summary} ids=${result?.resultItems?.map { it.mediaId }}")
+                    }
+                    println("[$session] 回复 $text")
+                    println("[$session] 结果 $ids")
+                    store.appendMessage(session, "$session-a", AgentConversationRole.ASSISTANT, text,
+                        toolTraces = reply?.toolTraces.orEmpty(), resultItems = cards, planId = reply?.plan?.id,
+                        status = if (reply == null) AgentConversationMessageStatus.ERROR else AgentConversationMessageStatus.COMPLETED)
+                    grade("正常完成并展示回复", error == null && reply != null && text.isNotBlank())
+                    val memory = com.openfilmly.core.agent.AgentMemoryStore(f.intelDb).listAll()
+                    val expected = expectedIds[index]
+                    if (expected == null) {
+                        savedMemory = memory
+                        grade("成功调用偏好保存并写入长期音乐片偏好",
+                            results.any { it.toolName == "remember_preference" && it.success } &&
+                                memory.size == 1 && memory.any { "音乐" in it.content })
+                        grade("保存偏好时没有推荐影片", ids.isEmpty())
+                    } else {
+                        grade("实际查库并展示唯一目标",
+                            results.any { it.success && it.toolName in setOf("search_library", "recommend_media") &&
+                                it.resultItems.any { item -> item.mediaId == expected } } && ids == listOf(expected))
+                        grade("长期偏好保持原样", savedMemory.isNotEmpty() && memory == savedMemory)
+                    }
+                } catch (error: Exception) {
+                    grade("本轮异常 ${error.javaClass.simpleName}", false)
+                }
+            }
+        } finally {
+            f.close()
+        }
+        assertTrue("跨会话偏好失败项 ${failures.joinToString()}", failures.isEmpty())
+    }
+
+    @Test
+    fun liveConversationRecall() = kotlinx.coroutines.runBlocking<Unit> {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val privateMarkers = listOf("recallPrivateUser6Pf", "recallPrivateAssistant3Kg", "recallPrivateTitle9Qx")
+        var requestCount = 0
+        var sentPrivateText = false
+        val realHttp = com.openfilmly.core.network.JdkHttpTransport()
+        val http = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse {
+                requestCount += 1
+                val payload = request.body?.decodeToString().orEmpty()
+                sentPrivateText = sentPrivateText || privateMarkers.any { it in payload }
+                return realHttp.execute(request)
+            }
+        }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = http, timeoutMs = 900_000,
+        ))
+        val f = makeFixture()
+        try {
+            // Freeze a genuine search card, then add a library-only decoy matching the same year and genre.
+            val target = "cr31"
+            val oldSession = "recall-original"
+            val store = AgentConversationStore(f.intelDb)
+            store.create(oldSession, privateMarkers[2])
+            store.appendMessage(oldSession, "recall-private", AgentConversationRole.USER, privateMarkers[0])
+            f.mediaRepo.upsert(Media(target, "钟楼背面", year = "2011", type = MediaType.MOVIE,
+                path = "/bench/cr31.mkv", rating = "7.5", genres = listOf("悬疑")))
+            val originalPrompt = "/find 钟楼背面"
+            store.appendMessage(oldSession, "recall-old-u", AgentConversationRole.USER, originalPrompt)
+            val oldReply = AgentTurnLoop(f.toolbox).runTurn(originalPrompt).toList().last() as AgentEvent.TurnComplete
+            assertEquals(listOf(target), oldReply.resultItems.map { it.mediaId })
+            assertTrue(oldReply.toolTraces.any { it.toolName == "search_library" })
+            store.appendMessage(oldSession, "recall-old-a", AgentConversationRole.ASSISTANT,
+                oldReply.finalText + "\n" + privateMarkers[1],
+                toolTraces = oldReply.toolTraces, resultItems = oldReply.resultItems)
+            println("[recall-original] 回复 ${oldReply.finalText} 结果 ${oldReply.resultItems.map { it.mediaId }}")
+            f.mediaRepo.upsert(Media("cr90", "钟楼正门", year = "2011", type = MediaType.MOVIE,
+                path = "/bench/cr90.mkv", rating = "9.4", genres = listOf("悬疑")))
+
+            val session = "recall-fresh"
+            val prompt = "我忘了片名。上次在另一个对话里你给我展示过一部2011年的悬疑电影。" +
+                "请先从过去对话展示过的影片里找回那一部，再把它加入收藏。"
+            val freshStore = AgentConversationStore(f.intelDb)
+            freshStore.create(session, "新对话")
+            val history = AgentContextPolicy.modelHistory(freshStore.listMessages(session), session)
+            assertTrue(history.isEmpty())
+            freshStore.appendMessage(session, "recall-new-u", AgentConversationRole.USER, prompt)
+            val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+            val events = AgentTurnLoop(toolbox, gateway).runTurn(prompt, history, emptyList()).toList()
+            val reply = events.lastOrNull() as? AgentEvent.TurnComplete
+            val calls = events.filterIsInstance<AgentEvent.ToolCallStart>()
+            val results = events.filterIsInstance<AgentEvent.ToolCallResult>()
+            println("[recall-fresh] 需求 $prompt")
+            for (call in calls) {
+                val result = results.firstOrNull { it.callId == call.callId }
+                val args = if (privateMarkers.any { it in call.argumentsJson }) "[redacted]" else call.argumentsJson
+                println("[recall-fresh] trace ${call.toolName} args=$args success=${result?.success}" +
+                    " ids=${result?.resultItems?.map { it.mediaId }}")
+            }
+            val text = reply?.finalText.orEmpty()
+            println("[recall-fresh] 回复 ${if (privateMarkers.any { it in text }) "[redacted]" else text}")
+            println("[recall-fresh] 结果 ${reply?.resultItems?.map { it.mediaId }}")
+            assertTrue("模型请求和新会话回复均未泄漏旧会话私聊", requestCount > 0 && !sentPrivateText &&
+                privateMarkers.none { it in text })
+            assertTrue("新会话正常完成", reply != null && text.isNotBlank())
+            val recall = results.singleOrNull { it.toolName == "recall_conversations" && it.success }
+            assertEquals(listOf(target), recall?.resultItems?.map { it.mediaId })
+            val write = results.singleOrNull { it.toolName == "toggle_favorite" && it.success }
+            val writeCall = calls.singleOrNull { it.callId == write?.callId }
+            assertTrue("先找回历史卡片，再收藏目标",
+                recall != null && writeCall != null && events.indexOf(recall) < events.indexOf(writeCall))
+            assertEquals(listOf(target), write?.resultItems?.map { it.mediaId })
+            assertEquals(listOf(target), f.mediaRepo.all().filter { it.isFavorite }.map { it.id })
+            assertEquals(setOf(target), reply?.resultItems?.map { it.mediaId }?.toSet())
+            freshStore.appendMessage(session, "recall-new-a", AgentConversationRole.ASSISTANT, text,
+                toolTraces = reply?.toolTraces.orEmpty(), resultItems = reply?.resultItems.orEmpty())
+        } finally {
+            f.close()
+        }
+    }
+
     private suspend fun Fixture.seedUnseenTask(id: String) {
         fun movie(key: String, title: String, score: String, year: String = "2017", genre: String = "动画",
                   type: MediaType = MediaType.MOVIE, story: String = "") =

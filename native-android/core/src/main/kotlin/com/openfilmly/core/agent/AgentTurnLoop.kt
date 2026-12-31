@@ -320,7 +320,7 @@ class AgentTurnLoop(
         emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
 
         val task = AgentTaskState(previousResults)
-        val systemPrompt = AgentSystemPromptBuilder.build(toolbox) + AgentTaskState.instruction
+        val systemPrompt = AgentSystemPromptBuilder.build(toolbox, prompt) + AgentTaskState.instruction
         val compactedHistory = AgentContextPolicy.compactHistory(history)
         val messages = ArrayList<AgentModelMessage>()
         messages += AgentModelMessage(AgentModelRole.SYSTEM, systemPrompt)

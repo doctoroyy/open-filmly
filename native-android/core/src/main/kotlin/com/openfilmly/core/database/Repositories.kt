@@ -118,6 +118,20 @@ class MediaRepository(private val database: AppDatabase) {
             .firstOrNull()?.let(::rowToMedia)
     }
 
+    /** 仅加载指定的影片，分批绑定以兼容 SQLite 参数数量上限；结果按请求顺序返回。 */
+    internal suspend fun findByIds(ids: Collection<String>): List<Media> {
+        if (ids.isEmpty()) return emptyList()
+        database.ensureInitialized()
+        return ids.distinct().chunked(200).flatMap { batch ->
+            val placeholders = batch.joinToString(",") { "?" }
+            val rows = database.driver.query(
+                "SELECT * FROM media WHERE id IN ($placeholders)",
+                batch.map { SqlValue.of(it) },
+            ).associateBy { it.requiredString("id") }
+            batch.mapNotNull { rows[it]?.let(::rowToMedia) }
+        }
+    }
+
     suspend fun findByPath(path: String): Media? {
         database.ensureInitialized()
         return database.driver.query("SELECT * FROM media WHERE path = ? LIMIT 1", listOf(SqlValue.of(path)))
