@@ -169,7 +169,26 @@ class AgentToolbox(
         val progressByMedia = progressRepository.getAll()
         val started = progressRepository.startedMediaIds(progressByMedia)
         val eligible = discoveryCandidates(args, started)
-        val candidates = MediaLibraryBrowser.browse(eligible, searchTerm = query, sort = sort, limit = limit)
+        // Without a search term, "relevance" otherwise falls back to alphabetical
+        // order. Rank the eligible pool before cutting it down to the tool budget.
+        val entries = if (query.isEmpty() && "mediaIds" !in args &&
+            trimmed(args["sortBy"]) in setOf("", "relevance")) {
+            memoryStore.listAll(200)
+        } else emptyList()
+        val personalized = entries.isNotEmpty()
+        val pool = MediaLibraryBrowser.browse(eligible, searchTerm = query, sort = sort,
+            limit = if (personalized) null else limit)
+        val candidates = if (!personalized) pool else {
+            val genres = AgentPreferenceIntent.genres(entries, trimmed(args["genre"]))
+            val taste = AgentTasteEvidence(entries)
+            // Compute synopsis evidence once per film. Sorting is stable on ties.
+            pool.map { media ->
+                val liked = media.genres.any { label -> genres.liked.any { it in label } }
+                val excluded = media.genres.any { label -> genres.excluded.any { it in label } }
+                val score = (if (liked) 5 else 0) - (if (excluded) 10 else 0) + taste.match(media.overview).score
+                media to score
+            }.sortedByDescending { it.second }.take(limit).map { it.first }
+        }
         val matched = ArrayList<Map<String, Any?>>()
         val resultItems = ArrayList<AgentResultItem>()
         for (media in candidates) {
@@ -194,7 +213,9 @@ class AgentToolbox(
         return AgentToolOutcome(
             success = true,
             summary = summary,
-            output = AgentJson.obj("count" to matched.size, "items" to matched),
+            output = AgentJson.obj("count" to matched.size, "items" to matched).let {
+                if (personalized) it.agentWith("personalized" to true) else it
+            },
             resultItems = resultItems,
         )
     }

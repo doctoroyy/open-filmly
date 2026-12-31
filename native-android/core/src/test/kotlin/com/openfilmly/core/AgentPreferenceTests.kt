@@ -51,6 +51,12 @@ class AgentPreferenceTests {
             assertEquals("dark", ask("/recommend").resultItems.first().mediaId)
             ask("记住我喜欢科幻片")
             ask("以后别推荐恐怖片")
+            val search = AgentToolbox(app, progress, intel, plans)
+            suspend fun ranked(sort: String) = search.invoke("search_library",
+                com.openfilmly.core.agent.AgentJson.obj("sortBy" to sort, "limit" to 1))
+                .resultItems.single().mediaId
+            assertEquals("sf", ranked("relevance"))
+            assertEquals("dark", ranked("rating"))
             val memory = ask("查看我的偏好").finalText
             assertTrue("喜欢科幻" in memory && "恐怖" in memory)
             val picks = ask("/recommend").resultItems

@@ -86,7 +86,7 @@ class AgentConversationRecallTests {
             assertTrue(recent.output["items"].agentObjectList.all { it.keys == setOf("id", "title", "year") })
             assertFalse("private" in recent.toString())
             assertEquals("new", tools.invoke(name, AgentJson.obj("limit" to 1)).resultItems.single().mediaId)
-            for (term in listOf("科幻", "INTERstellar", "2014", "电影 2014")) {
+            for (term in listOf("科幻", "INTERstellar", "2014", "电影 2014", "2014年的科幻电影", "2016年之前的科幻片")) {
                 val hit = tools.invoke(name, AgentJson.obj("query" to term))
                 assertEquals("old", hit.resultItems.single().mediaId)
             }

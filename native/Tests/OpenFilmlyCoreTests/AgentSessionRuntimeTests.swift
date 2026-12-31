@@ -95,6 +95,8 @@ final class AgentSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(result.resultItems.first?.title, "沙丘2")
         XCTAssertEqual(result.resultItems.first?.metadata, [:])
         XCTAssertFalse(AgentJson.encode(result.output).contains("PRIVATE"))
+        let byDate = await fixture.toolbox.invoke("recall_conversations", arguments: ["query": .string("2024年的电影")])
+        XCTAssertEqual(byDate.resultItems.map(\.mediaId), ["m-dune"])
         let path = await fixture.toolbox.invoke("recall_conversations", arguments: ["query": .string("/private")])
         XCTAssertFalse(path.success)
     }
@@ -215,6 +217,25 @@ final class AgentSessionRuntimeTests: XCTestCase {
             let cards = await discover(loop, prompt)
             XCTAssertEqual(cards.map(\.mediaId), ["m-dune"], prompt)
         }
+    }
+
+    func testSearchPersonalizesRelevanceBeforeLimitAndPreservesExplicitRatingSort() async throws {
+        let fixture = try await makeFixture()
+        let baseline = await fixture.toolbox.invoke("search_library", arguments: ["limit": .int(1)])
+        XCTAssertEqual(baseline.resultItems.map(\.mediaId), ["m-raw"])
+        XCTAssertNil(baseline.output["personalized"])
+        try await fixture.toolbox.memoryStore.save(key: "观影偏好", content: "喜欢科幻")
+        try await fixture.toolbox.memoryStore.save(key: "排除剧情", content: "不喜欢剧情")
+
+        let relevance = await fixture.toolbox.invoke("search_library", arguments: ["sortBy": .string("relevance"), "limit": .int(1)])
+        XCTAssertEqual(relevance.resultItems.map(\.mediaId), ["m-dune"])
+        XCTAssertEqual(relevance.output["personalized"], .bool(true))
+        let all = await fixture.toolbox.invoke("search_library", arguments: [:])
+        XCTAssertEqual(all.resultItems.map(\.mediaId), ["m-dune", "m-raw", "m-opp"])
+
+        let rating = await fixture.toolbox.invoke("search_library", arguments: ["sortBy": .string("rating"), "limit": .int(1)])
+        XCTAssertEqual(rating.resultItems.map(\.mediaId), ["m-opp"])
+        XCTAssertNil(rating.output["personalized"])
     }
 
     func testSlashDiscoveryRetainsFiltersAndLiteralTitles() async throws {

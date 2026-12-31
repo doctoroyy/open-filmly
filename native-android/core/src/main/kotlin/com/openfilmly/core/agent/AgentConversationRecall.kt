@@ -22,9 +22,14 @@ internal object AgentConversationRecall {
         val query = args["query"]
         val text = (query as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
         val normalized = normalize(text.orEmpty())
-        val words = normalized.split(separator).filter(String::isNotEmpty)
+        // Use the same title, genre, type and date parsing as ordinary library search.
+        val parsed = AgentDiscovery.parse(normalized, stripIntent = false)
+        val filters = parsed.takeIf { args ->
+            args.keys.all { it in setOf("query", "minYear", "maxYear", "genre", "mediaType", "excludeGenre") }
+        } ?: AgentJson.obj("query" to normalized)
+        val words = filters["query"].agentString.orEmpty().split(separator).filter(String::isNotEmpty)
         if ((query != null && text == null) || normalized.length > 120 || !safe(normalized) ||
-            (normalized.isNotEmpty() && words.isEmpty())) {
+            (normalized.isNotEmpty() && normalized.none(Char::isLetterOrDigit))) {
             return AgentToolOutcome(false, "请提供简短的片名、年份或类型关键词。", AgentJson.obj("error" to "invalid_query"))
         }
         val limit = (args["limit"].agentInt ?: 6).coerceIn(1, 12)
@@ -40,7 +45,13 @@ internal object AgentConversationRecall {
                     MediaType.TV -> "tv 剧集 电视剧"
                     MediaType.UNKNOWN -> ""
                 }
-                val fields = listOf(title, date, type) + item.genres.filter { safe(normalize(it)) }
+                if (filters["minYear"].agentInt?.let { (date.toIntOrNull() ?: Int.MIN_VALUE) < it } == true) continue
+                if (filters["maxYear"].agentInt?.let { (date.toIntOrNull() ?: Int.MAX_VALUE) > it } == true) continue
+                if (filters["mediaType"].agentString?.let { it != item.type.rawValue } == true) continue
+                val labels = item.genres.filter { safe(normalize(it)) }
+                if (filters["genre"].agentString?.let { term -> labels.none { term in it } } == true) continue
+                if (filters["excludeGenre"].agentString?.let { term -> labels.any { term in it } } == true) continue
+                val fields = listOf(title, date, type) + labels
                 val searchable = normalize(fields.joinToString(" "))
                 if (!words.all { it in searchable }) continue
                 cards += AgentResultItem(

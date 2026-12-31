@@ -495,7 +495,8 @@ public final class AgentToolbox: Sendable {
     private func searchLibrary(_ args: [String: AnyCodableValue]) async throws -> AgentToolOutcome {
         var query = Self.trimmed(args["query"])
         if query.isEmpty { query = Self.trimmed(args["searchTerm"]) }
-        let sort: MediaSort = switch Self.trimmed(args["sortBy"]) {
+        let requestedSort = Self.trimmed(args["sortBy"])
+        let sort: MediaSort = switch requestedSort {
         case "recent": .recentlyAdded
         case "rating": .rating
         default: .title
@@ -504,7 +505,25 @@ public final class AgentToolbox: Sendable {
         let progressByMedia = try await progressRepository.getAllProgress()
         let started = try await progressRepository.startedMediaIDs(progressByMedia)
         let eligible = try await discoveryCandidates(args, started: started)
-        let candidates = MediaLibraryBrowser.browse(eligible, searchTerm: query, sort: sort, limit: limit)
+        let entries: [AgentMemoryEntry]
+        if query.isEmpty, args["mediaIds"] == nil, requestedSort.isEmpty || requestedSort == "relevance" {
+            entries = (try? await memoryStore.listAll(limit: 200)) ?? []
+        } else {
+            entries = []
+        }
+        let personalized = !entries.isEmpty
+        var candidates = MediaLibraryBrowser.browse(eligible, searchTerm: query, sort: sort, limit: personalized ? nil : limit)
+        if personalized {
+            let preferences = AgentPreferenceIntent.genres(entries, requested: Self.trimmed(args["genre"]))
+            let taste = AgentTasteEvidence(entries)
+            candidates = candidates.enumerated().map { index, media in
+                var score = taste.match(media.overview).score
+                if media.genres.contains(where: { label in preferences.liked.contains(where: { label.contains($0) }) }) { score += 5 }
+                if media.genres.contains(where: { label in preferences.excluded.contains(where: { label.contains($0) }) }) { score -= 10 }
+                return (index: index, media: media, score: score)
+            }.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
+                .prefix(limit).map(\.media)
+        }
         var matched: [[String: Any]] = []
         var resultItems: [AgentResultItem] = []
         for media in candidates {
@@ -524,10 +543,12 @@ public final class AgentToolbox: Sendable {
         let summary = matched.isEmpty
             ? (query.isEmpty ? "媒体库中未找到符合条件的影片" : "未找到与“\(query)”相关的影片")
             : "找到 \(matched.count) 部影片"
+        var output = AnyCodableValue.wrappingObject(["count": matched.count, "items": matched])
+        if personalized { output["personalized"] = .bool(true) }
         return AgentToolOutcome(
             success: true,
             summary: summary,
-            output: AnyCodableValue.wrappingObject(["count": matched.count, "items": matched]),
+            output: output,
             resultItems: resultItems
         )
     }
@@ -810,7 +831,14 @@ public final class AgentToolbox: Sendable {
         func normalized(_ text: String) -> String {
             String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
         }
-        let keywords = query.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        guard query.count <= 120, query.isEmpty || query.rangeOfCharacter(from: .alphanumerics) != nil else {
+            return AgentToolOutcome(success: false, summary: "请使用有效的片名、年份或类型", output: ["error": .string("invalid_query")])
+        }
+        let parsed = AgentDiscovery.parse(query, stripIntent: false)
+        let supported = Set(["query", "minYear", "maxYear", "genre", "mediaType", "excludeGenre"])
+        let filters = parsed.keys.allSatisfy { supported.contains($0) } ? parsed : ["query": .string(query)]
+        let keywords = Self.trimmed(filters["query"]).lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         let limit = min(12, max(1, args["limit"]?.intValue ?? 6))
         var items: [AgentResultItem] = []
         var payload: [AnyCodableValue] = []
@@ -820,7 +848,13 @@ public final class AgentToolbox: Sendable {
                   !media.title.isEmpty, !AgentContextPolicy.hasLocation(media.title) else { continue }
             let year = media.year.range(of: #"^[12][0-9]{3}$"#, options: .regularExpression) != nil ? media.year : ""
             let types = media.type == .movie ? ["movie", "电影"] : ["tv", "剧集", "电视剧"]
-            let searchable = ([media.title, year] + types + media.genres).map(normalized)
+            if let lower = filters["minYear"]?.intValue, (Int(year) ?? Int.min) < lower { continue }
+            if let upper = filters["maxYear"]?.intValue, (Int(year) ?? Int.max) > upper { continue }
+            if let type = filters["mediaType"]?.stringValue, type != media.type.rawValue { continue }
+            let labels = media.genres.filter { !AgentContextPolicy.hasLocation($0) }
+            if let genre = filters["genre"]?.stringValue, !labels.contains(where: { $0.contains(genre) }) { continue }
+            if let excluded = filters["excludeGenre"]?.stringValue, labels.contains(where: { $0.contains(excluded) }) { continue }
+            let searchable = ([media.title, year] + types + labels).map(normalized)
             guard keywords.allSatisfy({ keyword in searchable.contains(where: { $0.contains(keyword) }) }) else { continue }
             let title = String(media.title.prefix(120))
             items.append(AgentResultItem(id: id, title: title, subtitle: year, mediaId: id))
