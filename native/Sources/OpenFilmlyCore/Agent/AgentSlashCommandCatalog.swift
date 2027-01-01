@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Filmly Agent 斜杠命令（移植自 Flutter `agent_slash_command.dart`）
 //
 // 旧的 `AgentSlashCommand` 枚举（/collection、/compat、/index、/help …）保留给既有调用方；
-// Agent 对话页与 `AgentLoop` 统一使用这里与 Flutter 完全一致的 6 条命令。
+// Agent 对话页与 `AgentLoop` 使用以下命令。
 
 /// Filmly Agent 支持的斜杠命令类型。
 public enum AgentSlashCommandType: String, CaseIterable, Sendable {
@@ -13,6 +13,7 @@ public enum AgentSlashCommandType: String, CaseIterable, Sendable {
     case rename
     case memory
     case clear
+    case learning
 
     public var command: String { "/\(rawValue)" }
 }
@@ -96,6 +97,14 @@ public enum AgentSlashCommands {
             usage: "/memory"
         ),
         AgentSlashCommandSpec(
+            type: .learning,
+            command: "/learning",
+            title: "偏好学习",
+            description: "查看推断偏好，或开启、暂停和清除对话推断",
+            usage: "/learning [status|on|off|clear]",
+            argumentHint: "status、on、off 或 clear"
+        ),
+        AgentSlashCommandSpec(
             type: .clear,
             command: "/clear",
             title: "新对话",
@@ -144,7 +153,7 @@ public enum AgentSlashCommands {
     public static func shouldSendImmediately(_ type: AgentSlashCommandType) -> Bool {
         switch type {
         case .audit, .rename, .memory, .clear: return true
-        case .find, .recommend: return false
+        case .find, .recommend, .learning: return false
         }
     }
 }

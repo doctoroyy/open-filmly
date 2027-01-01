@@ -286,8 +286,8 @@ public struct AgentWorkbenchView: View {
     private func sendPrompt(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if appState.contentAccess.needsConsent,
-           AgentSlashCommands.parse(trimmed)?.type != .clear {
+        let command = AgentSlashCommands.parse(trimmed)?.type
+        if appState.contentAccess.needsConsent, command != .clear, command != .learning {
             pendingConsentPrompt = (trimmed, false)
             return
         }

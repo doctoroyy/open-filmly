@@ -5,6 +5,14 @@ actor AgentSemanticPreferences {
     private var prepared = false
     private static let genres = Set(AgentDiscovery.genres.components(separatedBy: "|"))
     private static let enabledQuery = "SELECT enabled FROM agent_learning_settings WHERE id = 1;"
+    private static let snapshotQuery = """
+        SELECT COALESCE((SELECT enabled FROM agent_learning_settings WHERE id = 1), 1) AS enabled,
+               (SELECT revision FROM agent_learning_revision WHERE id = 1) AS revision;
+        """
+    private static let advanceRevision = """
+        INSERT INTO agent_learning_revision VALUES (1, ?)
+        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision;
+        """
     private static let sourceQuery = """
         SELECT m.content FROM agent_conversation_messages m JOIN agent_conversations c ON c.id = m.conversation_id
         WHERE m.id = ? AND m.role = 'user' AND m.status = 'completed';
@@ -18,6 +26,9 @@ actor AgentSemanticPreferences {
         try await db.executeBatch("""
             CREATE TABLE IF NOT EXISTS agent_learning_settings (
                 id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS agent_learning_revision (
+                id INTEGER PRIMARY KEY CHECK(id = 1), revision TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS agent_learned_preferences (
                 message_id TEXT NOT NULL REFERENCES agent_conversation_messages(id) ON DELETE CASCADE,
@@ -47,19 +58,27 @@ actor AgentSemanticPreferences {
             try await prepare()
             switch action {
             case "on", "off":
-                try await db.execute("""
-                    INSERT INTO agent_learning_settings VALUES (1, ?)
-                    ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled;
-                    """, arguments: [.integer(action == "on" ? 1 : 0)])
+                let revision: [SQLiteValue] = [.text(UUID().uuidString)]
+                try await db.inTransaction { tx in
+                    try tx.execute("""
+                        INSERT INTO agent_learning_settings VALUES (1, ?)
+                        ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled;
+                        """, arguments: [.integer(action == "on" ? 1 : 0)])
+                    try tx.execute(Self.advanceRevision, arguments: revision)
+                }
                 return action == "on" ? "已开启偏好学习。" : "已暂停偏好学习和推断。"
             case "clear":
+                let revision: [SQLiteValue] = [.text(UUID().uuidString)]
                 try await db.inTransaction { tx in
+                    try tx.execute(Self.advanceRevision, arguments: revision)
                     try tx.execute("DELETE FROM agent_learned_preferences;")
                     try tx.execute("DELETE FROM agent_learned_scenes;")
                 }
                 return "已清除从对话推断的偏好。"
             case "status", "":
-                return await enabled() ? "偏好学习已开启。" : "偏好学习已暂停。"
+                guard await enabled() else { return "偏好学习已暂停。" }
+                let inferred = await summary()
+                return inferred.isEmpty ? "偏好学习已开启。暂无足够的对话偏好线索。" : "偏好学习已开启。当前对话推断：\(inferred)。"
             default:
                 return "用法：/learning on、off、clear 或 status。"
             }
@@ -68,9 +87,11 @@ actor AgentSemanticPreferences {
 
     func learn(client: LlmClient, prompt: String, messageID: String?) async {
         guard let messageID, prompt.count <= 512, !Task.isCancelled,
-              !AgentContextPolicy.hasLocation(prompt), !AgentRegex.matches(Self.sensitivity, prompt),
-              await enabled() else { return }
+              !AgentContextPolicy.hasLocation(prompt), !AgentRegex.matches(Self.sensitivity, prompt) else { return }
         do {
+            try await prepare()
+            guard let snapshot = try await db.query(Self.snapshotQuery).first, snapshot.int("enabled") != 0 else { return }
+            let revision = snapshot.optionalString("revision")
             let arguments: [SQLiteValue] = [.text(messageID)]
             let row = try await db.query(Self.sourceQuery, arguments: arguments).first
             guard row?.string("content").trimmingCharacters(in: .whitespacesAndNewlines) == prompt else { return }
@@ -83,7 +104,7 @@ actor AgentSemanticPreferences {
                 """
             let response = try await client.complete(LlmRequest(messages: [
                 LlmMessage(role: .system, text: instruction + "\n" + scenes), LlmMessage(role: .user, text: prompt),
-            ], temperature: 0, maxOutputTokens: 128))
+            ], temperature: 0, maxOutputTokens: 320))
             try Task.checkCancellation()
             let object = AgentJson.decodeObject(response.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard response.toolCalls.isEmpty, object["scope"] == .string("self"),
@@ -102,7 +123,8 @@ actor AgentSemanticPreferences {
                 return (direction, hashes.sorted().joined(separator: ","))
             }
             try await db.inTransaction { tx in
-                guard try tx.query(Self.enabledQuery).first?.int("enabled") != 0,
+                guard let current = try tx.query(Self.snapshotQuery).first, current.int("enabled") != 0,
+                      current.optionalString("revision") == revision,
                       try tx.query(Self.sourceQuery, arguments: arguments).first?.string("content")
                         .trimmingCharacters(in: .whitespacesAndNewlines) == prompt else { return }
                 try Task.checkCancellation()

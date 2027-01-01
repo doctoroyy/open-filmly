@@ -63,7 +63,7 @@ final class AgentSessionRuntimeTests: XCTestCase {
     }
 
     func testSlashCommandCatalogMatchesFlutter() {
-        XCTAssertEqual(AgentSlashCommands.all.map(\.command), ["/find", "/audit", "/recommend", "/rename", "/memory", "/clear"])
+        XCTAssertEqual(AgentSlashCommands.all.map(\.command), ["/find", "/audit", "/recommend", "/rename", "/memory", "/learning", "/clear"])
         XCTAssertEqual(AgentSlashCommands.parse("  /find 诺兰 2024 ")?.argument, "诺兰 2024")
         XCTAssertEqual(AgentSlashCommands.parse("/AUDIT")?.type, .audit)
         XCTAssertNil(AgentSlashCommands.parse("/collection 科幻"))

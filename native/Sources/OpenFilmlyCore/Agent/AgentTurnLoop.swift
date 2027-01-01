@@ -83,16 +83,6 @@ public final class AgentLoop: Sendable {
         }
         if isCancelled(cancelToken) { return }
 
-        let words = trimmed.split(whereSeparator: \.isWhitespace)
-        if words.first?.lowercased() == "/learning" {
-            let action = words.dropFirst().joined(separator: " ").lowercased()
-            let text = await toolbox.learning.command(action)
-            if isCancelled(cancelToken) { return }
-            emit(.textDelta(text))
-            emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
-            return
-        }
-
         // 1. 优先解析斜杠命令（离线/在线一致）
         if let slash = AgentSlashCommands.parse(trimmed) {
             await runSlashCommand(slash, cancelToken: cancelToken, emit: emit)
@@ -147,6 +137,18 @@ public final class AgentLoop: Sendable {
         cancelToken: AgentCancellationToken?,
         emit: Emit
     ) async {
+        if command.type == .learning {
+            let action = command.argument.lowercased()
+            var text = await toolbox.learning.command(action)
+            if action.isEmpty || action == "status" {
+                let viewing = await toolbox.viewingProfileSummary()
+                if !viewing.isEmpty { text += " 近期观影推断：\(viewing)。" }
+            }
+            if isCancelled(cancelToken) { return }
+            emit(.textDelta(text))
+            emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
+            return
+        }
         if command.type == .clear {
             let text = "已清空当前对话并准备开启新会话。"
             emit(.textDelta(text))
@@ -226,7 +228,7 @@ public final class AgentLoop: Sendable {
             if isCancelled(cancelToken) { return }
             finalText = formatLocalReply("get_watch_memory", out)
 
-        case .clear:
+        case .clear, .learning:
             finalText = ""
         }
 

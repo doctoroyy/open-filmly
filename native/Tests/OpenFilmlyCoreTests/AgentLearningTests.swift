@@ -12,10 +12,10 @@ final class AgentLearningTests: XCTestCase {
             Media(id: "comedy", title: "Comedy", type: .movie, path: "/comedy", genres: ["喜剧"]),
         ]
         let profile = AgentViewingProfile(media: items, progress: [
-            "ep1": PlaybackProgress(mediaId: "ep1", updatedAt: now, completed: true),
-            "ep2": PlaybackProgress(mediaId: "ep2", updatedAt: now, completed: true),
-            "copy": PlaybackProgress(mediaId: "copy", updatedAt: old, completed: true),
-            "comedy": PlaybackProgress(mediaId: "comedy", updatedAt: old, completed: true),
+            "ep1": PlaybackProgress(mediaId: "ep1", positionMs: 3600000, durationMs: 3600000, updatedAt: now, completed: true),
+            "ep2": PlaybackProgress(mediaId: "ep2", positionMs: 3600000, durationMs: 3600000, updatedAt: now, completed: true),
+            "copy": PlaybackProgress(mediaId: "copy", positionMs: 3600000, durationMs: 3600000, updatedAt: old, completed: true),
+            "comedy": PlaybackProgress(mediaId: "comedy", positionMs: 3600000, durationMs: 3600000, updatedAt: old, completed: true),
         ], episodeParents: ["ep1": "show", "ep2": "show"], now: now)
         XCTAssertEqual(profile.score(items[0]), 0.75, accuracy: 0.0001)
         XCTAssertEqual(profile.score(items[2]), 0.375, accuracy: 0.0001)
@@ -53,6 +53,9 @@ final class AgentLearningTests: XCTestCase {
         XCTAssertTrue(signals.allSatisfy { $0.features.allSatisfy { UInt64($0, radix: 16) != nil } })
         let learned = await learning.scores()
         XCTAssertEqual(learned["科幻"] ?? 0, 3, accuracy: 0.01)
+        let status = await learning.command("status")
+        XCTAssertTrue(status.contains("科幻"))
+        XCTAssertTrue(status.contains("剧情线索"))
         _ = await learning.command("off")
         let disabled = await learning.scores()
         XCTAssertTrue(disabled.isEmpty)
@@ -63,4 +66,47 @@ final class AgentLearningTests: XCTestCase {
         let deleted = await learning.scores()
         XCTAssertTrue(deleted.isEmpty)
     }
+    func testControlsInvalidateAnInFlightClassifierAcrossInstances() async throws {
+        actor PausedClassifier: LlmClient {
+            let providerId = "test"
+            let modelName = "test"
+            let started: AsyncStream<Int>.Continuation
+            var pending: CheckedContinuation<LlmResponse, Never>?
+
+            init(started: AsyncStream<Int>.Continuation) { self.started = started }
+
+            func complete(_ request: LlmRequest) async throws -> LlmResponse {
+                await withCheckedContinuation { continuation in
+                    pending = continuation
+                    started.yield(request.maxOutputTokens)
+                    started.finish()
+                }
+            }
+
+            func resume() {
+                pending?.resume(returning: LlmResponse(text: #"{"scope":"self","evidence":"一直喜欢科幻","likes":["科幻"],"dislikes":[],"positiveScene":"调查员拼凑线索追查离奇案件","negativeScene":""}"#))
+                pending = nil
+            }
+        }
+        let store = try await IntelligenceStore.open()
+        let learner = AgentSemanticPreferences(database: store.database)
+        let controller = AgentSemanticPreferences(database: store.database)
+        let conversation = try await store.conversations.createConversation()
+        let prompt = "我一直喜欢科幻"
+        for (id, commands) in [("clear-turn", ["clear"]), ("off-turn", ["off", "on"])] {
+            try await store.conversations.appendMessage(AgentConversationMessage(
+                id: id, conversationId: conversation.id, role: .user, content: prompt
+            ))
+            let (started, continuation) = AsyncStream.makeStream(of: Int.self)
+            let client = PausedClassifier(started: continuation)
+            let task = Task { await learner.learn(client: client, prompt: prompt, messageID: id) }
+            for await tokens in started { XCTAssertEqual(tokens, 320) }
+            for command in commands { _ = await controller.command(command) }
+            await client.resume()
+            await task.value
+            let signals = await learner.scenes()
+            XCTAssertTrue(signals.isEmpty)
+        }
+    }
+
 }
