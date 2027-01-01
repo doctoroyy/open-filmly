@@ -222,6 +222,8 @@ public enum AgentSystemPromptBuilder {
     public static func build(toolbox: AgentToolbox, now: Date = Date(), query: String = "") async -> String {
         let liveContext = await toolbox.buildLiveLibraryContext()
         let memoryFragment = await toolbox.memoryStore.formatPromptFragment(query: query)
+        let viewingSummary = await toolbox.viewingProfileSummary()
+        let inferredSummary = await toolbox.learning.summary()
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "zh_CN")
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
@@ -237,6 +239,8 @@ public enum AgentSystemPromptBuilder {
         ]
         if !liveContext.isEmpty { sections.append(liveContext) }
         if !memoryFragment.isEmpty { sections.append(memoryFragment) }
+        if !viewingSummary.isEmpty { sections.append("【近期观影类型（推断）】" + viewingSummary + "。只作软排序，本轮要求和已保存偏好优先。") }
+        if !inferredSummary.isEmpty { sections.append("【对话口味（推断）】" + inferredSummary + "。只作软排序，本轮要求和已保存偏好优先。") }
         return sections.joined(separator: "\n\n")
     }
 

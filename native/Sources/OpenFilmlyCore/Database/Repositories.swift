@@ -679,14 +679,18 @@ public actor PlaybackProgressRepository {
     func startedMediaIDs(_ progress: [String: PlaybackProgress]) async throws -> Set<String> {
         var ids = Set(progress.compactMap { key, point in point.completed || point.positionMs > 0 ? key : nil })
         guard !ids.isEmpty else { return ids }
+        for (episodeID, showID) in try await progressEpisodeParents() where ids.contains(episodeID) {
+            ids.insert(showID)
+        }
+        return ids
+    }
+
+    func progressEpisodeParents() async throws -> [String: String] {
         let rows = try await db.query(
             "SELECT e.id, e.show_id FROM episodes e JOIN config c ON c.key = ? || e.id",
             arguments: [.text(Self.keyPrefix)]
         )
-        for row in rows where ids.contains(row.string("id")) {
-            ids.insert(row.string("show_id"))
-        }
-        return ids
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.string("id"), $0.string("show_id")) })
     }
 
     public func removeProgress(mediaId: String) async throws {

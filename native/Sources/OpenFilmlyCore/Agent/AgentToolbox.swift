@@ -62,6 +62,7 @@ public final class AgentToolbox: Sendable {
     public let planService: AgentPlanService
     public let episodeRepository: EpisodeRepository?
     public let memoryStore: AgentMemoryStore
+    let learning: AgentSemanticPreferences
     private let configProvider: (@Sendable () -> AppConfig)?
     private let episodeStats: LibraryEpisodeStats
     private let semanticSearch: SemanticSearchService
@@ -81,6 +82,7 @@ public final class AgentToolbox: Sendable {
         self.planService = planService
         self.episodeRepository = episodeRepository
         self.memoryStore = AgentMemoryStore(database: intelligenceStore.database)
+        self.learning = AgentSemanticPreferences(database: intelligenceStore.database)
         self.configProvider = configProvider
         self.episodeStats = LibraryEpisodeStats(appDatabase: appDatabase)
         self.semanticSearch = SemanticSearchService(
@@ -459,8 +461,8 @@ public final class AgentToolbox: Sendable {
 
     /// 搜索与推荐先按真实元数据和进度筛选，再排序、截断。简介中提到某类型并不等于属于该类型。
     private func discoveryCandidates(
-        _ args: [String: AnyCodableValue], started: Set<String>
-    ) async throws -> [Media] {
+        _ args: [String: AnyCodableValue], started: Set<String>, raw: [Media]
+    ) async -> [Media] {
         let scope = args["mediaIds"].map { Set($0.stringListValue) }
         let genre = Self.trimmed(args["genre"])
         let excluded = Self.trimmed(args["excludeGenre"])
@@ -471,7 +473,6 @@ public final class AgentToolbox: Sendable {
         let maxYear = args["maxYear"]?.intValue
         let minRating = Self.double(args["minRating"])
         let unwatched = args["unwatchedOnly"]?.boolValue == true
-        let raw = try await rawMedia()
         let startedShows = Set(raw.compactMap { $0.type == .tv && started.contains($0.id) ? $0.tmdbId : nil })
         let all = await deduplicated(raw)
         return all.filter { media in
@@ -504,22 +505,36 @@ public final class AgentToolbox: Sendable {
         let limit = min(args["mediaIds"] == nil ? 30 : 50, max(1, args["limit"]?.intValue ?? 12))
         let progressByMedia = try await progressRepository.getAllProgress()
         let started = try await progressRepository.startedMediaIDs(progressByMedia)
-        let eligible = try await discoveryCandidates(args, started: started)
+        let raw = try await rawMedia()
+        let eligible = await discoveryCandidates(args, started: started, raw: raw)
         let entries: [AgentMemoryEntry]
+        let profile: AgentViewingProfile
+        let inferred: [String: Double]
+        let scenes: [AgentSemanticPreferences.SceneSignal]
         if query.isEmpty, args["mediaIds"] == nil, requestedSort.isEmpty || requestedSort == "relevance" {
             entries = (try? await memoryStore.listAll(limit: 200)) ?? []
+            profile = await viewingProfile(media: raw, progress: progressByMedia)
+            inferred = await learning.scores()
+            scenes = await learning.scenes()
         } else {
             entries = []
+            profile = AgentViewingProfile()
+            inferred = [:]
+            scenes = []
         }
-        let personalized = !entries.isEmpty
+        let personalized = !entries.isEmpty || !profile.isEmpty || !inferred.isEmpty || !scenes.isEmpty
         var candidates = MediaLibraryBrowser.browse(eligible, searchTerm: query, sort: sort, limit: personalized ? nil : limit)
         if personalized {
             let preferences = AgentPreferenceIntent.genres(entries, requested: Self.trimmed(args["genre"]))
             let taste = AgentTasteEvidence(entries)
+            let explicit = preferences.liked.union(preferences.excluded)
+            let requested = Self.trimmed(args["genre"])
             var ranked: [(media: Media, score: Double)] = []
             ranked.reserveCapacity(candidates.count)
             for media in candidates {
-                var score = taste.match(media.overview).score
+                let learned = Self.inferredScore(media, scores: inferred, explicit: explicit, requested: requested)
+                var score = taste.match(media.overview).score + profile.score(media) + learned
+                    + AgentSemanticPreferences.sceneScore(media.overview, signals: scenes)
                 if media.genres.contains(where: { label in preferences.liked.contains(where: { label.contains($0) }) }) { score += 5 }
                 if media.genres.contains(where: { label in preferences.excluded.contains(where: { label.contains($0) }) }) { score -= 10 }
                 ranked.append((media, score))
@@ -879,14 +894,11 @@ public final class AgentToolbox: Sendable {
         let preference = Self.trimmed(args["preference"])
         let limit = min(12, max(1, args["limit"]?.intValue ?? 6))
 
-        let memory = try await PersonalMemoryService.summarize(
-            mediaRepository: mediaRepository,
-            intelligenceStore: intelligenceStore
-        )
-        let favoriteGenres = Set(memory.topics.prefix(4).map(\.name))
         let progressByMedia = try await progressRepository.getAllProgress()
         let started = try await progressRepository.startedMediaIDs(progressByMedia)
-        let all = try await discoveryCandidates(args, started: started)
+        let raw = try await rawMedia()
+        let profile = await viewingProfile(media: raw, progress: progressByMedia)
+        let all = await discoveryCandidates(args, started: started, raw: raw)
 
         struct Scored {
             let media: Media
@@ -899,6 +911,10 @@ public final class AgentToolbox: Sendable {
         let entries = try await memoryStore.listAll(limit: 200)
         let saved = AgentPreferenceIntent.genres(entries, requested: Self.trimmed(args["genre"]))
         let taste = AgentTasteEvidence(entries)
+        let inferred = await learning.scores()
+        let scenes = await learning.scenes()
+        let explicit = saved.liked.union(saved.excluded)
+        let requested = Self.trimmed(args["genre"])
 
         for media in all {
             let progress = progressByMedia[media.id]
@@ -924,10 +940,10 @@ public final class AgentToolbox: Sendable {
                 score += 5.0
                 reasons.append("已保存偏好 \(liked)")
             }
-            if let favoriteGenre = media.genres.first(where: favoriteGenres.contains) {
-                score += 3.0
-                reasons.append("常看类型 \(favoriteGenre)")
-            }
+            let viewingScore = profile.score(media)
+            let learned = Self.inferredScore(media, scores: inferred, explicit: explicit, requested: requested)
+            score += viewingScore + learned + AgentSemanticPreferences.sceneScore(media.overview, signals: scenes)
+            if viewingScore >= 1 { reasons.append("符合近期观影习惯") }
             if !watched {
                 score += 1.5
                 reasons.append("尚未观看")
@@ -1408,6 +1424,28 @@ public final class AgentToolbox: Sendable {
     }
 
     /// 为大模型生成紧凑的实时媒体库概况快照（仅摘要计数、最近续播与已接入源类型，不含敏感信息）。
+    private static func inferredScore(_ media: Media, scores: [String: Double], explicit: Set<String>, requested: String) -> Double {
+        let score = scores.reduce(0.0) { total, pair in
+            let (genre, weight) = pair
+            guard !explicit.contains(genre), genre != requested,
+                  media.genres.contains(where: { $0.contains(genre) }) else { return total }
+            return total + weight
+        }
+        return min(4, max(-4, score))
+    }
+
+    private func viewingProfile(media: [Media], progress: [String: PlaybackProgress]) async -> AgentViewingProfile {
+        guard await learning.enabled() else { return AgentViewingProfile() }
+        let parents = (try? await progressRepository.progressEpisodeParents()) ?? [:]
+        return AgentViewingProfile(media: media, progress: progress, episodeParents: parents)
+    }
+
+    func viewingProfileSummary() async -> String {
+        guard let media = try? await rawMedia(), let progress = try? await progressRepository.getAllProgress() else { return "" }
+        let profile = await viewingProfile(media: media, progress: progress)
+        return profile.summary()
+    }
+
     public func buildLiveLibraryContext() async -> String {
         guard let raw = try? await rawMedia() else { return "" }
         let dedup = await deduplicated(raw)

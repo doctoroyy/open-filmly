@@ -374,6 +374,7 @@ final class AgentSessionController {
         let activeConversationId: String
         let boundedHistory: [AgentModelContextMessage]
         let previousResults: [AgentResultItem]
+        let sourceMessageId: String
         do {
             if let existing = conversationId {
                 activeConversationId = existing
@@ -391,6 +392,7 @@ final class AgentSessionController {
                 role: .user,
                 content: prompt
             )
+            sourceMessageId = userMessage.id
             let history = try await env.conversations.listMessages(activeConversationId)
             let prior = history.filter { $0.id != userMessage.id }
             boundedHistory = AgentContextPolicy.modelHistory(prior, conversationId: activeConversationId)
@@ -411,12 +413,12 @@ final class AgentSessionController {
         }
 
         await streamReply(prompt, in: activeConversationId, history: boundedHistory,
-                          previousResults: previousResults, env: env, token: token)
+                          previousResults: previousResults, sourceMessageId: sourceMessageId, env: env, token: token)
     }
 
     private func streamReply(
         _ prompt: String, in activeConversationId: String, history boundedHistory: [AgentModelContextMessage],
-        previousResults: [AgentResultItem], env: Environment, token: AgentCancellationToken
+        previousResults: [AgentResultItem], sourceMessageId: String, env: Environment, token: AgentCancellationToken
     ) async {
         isRunning = true
         isStartingTurn = false
@@ -425,7 +427,7 @@ final class AgentSessionController {
         clearError()
 
         let loop = makeLoop(env)
-        let stream = loop.runTurn(prompt: prompt, history: boundedHistory, previousResults: previousResults, cancelToken: token)
+        let stream = loop.runTurn(prompt: prompt, history: boundedHistory, previousResults: previousResults, cancelToken: token, sourceMessageId: sourceMessageId)
         let task = Task { [weak self] in
             for await event in stream {
                 guard let self, !token.isCancelled else { break }

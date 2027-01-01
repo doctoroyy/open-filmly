@@ -53,11 +53,12 @@ public final class AgentLoop: Sendable {
         prompt: String,
         history: [AgentModelContextMessage] = [],
         previousResults: [AgentResultItem] = [],
-        cancelToken: AgentCancellationToken? = nil
+        cancelToken: AgentCancellationToken? = nil,
+        sourceMessageId: String? = nil
     ) -> AsyncStream<AgentEvent> {
         AsyncStream { continuation in
             let task = Task {
-                await self.run(prompt: prompt, history: history, previousResults: previousResults, cancelToken: cancelToken) { event in
+                await self.run(prompt: prompt, history: history, previousResults: previousResults, cancelToken: cancelToken, sourceMessageId: sourceMessageId) { event in
                     continuation.yield(event)
                 }
                 continuation.finish()
@@ -72,6 +73,7 @@ public final class AgentLoop: Sendable {
         history: [AgentModelContextMessage],
         previousResults: [AgentResultItem],
         cancelToken: AgentCancellationToken?,
+        sourceMessageId: String?,
         emit: @escaping Emit
     ) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -80,6 +82,16 @@ public final class AgentLoop: Sendable {
             return
         }
         if isCancelled(cancelToken) { return }
+
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        if words.first?.lowercased() == "/learning" {
+            let action = words.dropFirst().joined(separator: " ").lowercased()
+            let text = await toolbox.learning.command(action)
+            if isCancelled(cancelToken) { return }
+            emit(.textDelta(text))
+            emit(.turnComplete(finalText: text, toolTraces: [], resultItems: [], plan: nil))
+            return
+        }
 
         // 1. 优先解析斜杠命令（离线/在线一致）
         if let slash = AgentSlashCommands.parse(trimmed) {
@@ -110,7 +122,7 @@ public final class AgentLoop: Sendable {
         }
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         if hasApiKey, let client = llmClient {
-            await runRemoteReactLoop(client: client, prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, emit: emit)
+            await runRemoteReactLoop(client: client, prompt: trimmed, history: history, previousResults: previousResults, cancelToken: cancelToken, sourceMessageId: sourceMessageId, emit: emit)
             return
         }
         if let schedule = AgentSchedule.parse(trimmed) {
@@ -326,6 +338,7 @@ public final class AgentLoop: Sendable {
         history: [AgentModelContextMessage],
         previousResults: [AgentResultItem],
         cancelToken: AgentCancellationToken?,
+        sourceMessageId: String?,
         emit: @escaping Emit
     ) async {
         emit(.thinking("正在思考并规划工具调用…"))
@@ -565,6 +578,10 @@ public final class AgentLoop: Sendable {
                     if isCancelled(cancelToken) { return }
                     emit(.textDelta(chunk))
                 }
+            }
+            if unresolved == nil, !finalReply.isEmpty || (removedImages && !cards.isEmpty) {
+                await toolbox.learning.learn(client: client, prompt: prompt, messageID: sourceMessageId)
+                if isCancelled(cancelToken) { return }
             }
             emit(
                 .turnComplete(
