@@ -64,6 +64,7 @@ class AgentTurnLoop(
         history: List<AgentModelContextMessage> = emptyList(),
         previousResults: List<AgentResultItem> = emptyList(),
         cancelToken: AgentCancellationToken? = null,
+        sourceMessageId: String? = null,
     ): Flow<AgentEvent> = flow {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) {
@@ -73,6 +74,14 @@ class AgentTurnLoop(
         if (isCancelled(cancelToken)) return@flow
 
         // 1. 优先解析斜杠命令（离线/在线一致）
+        if (trimmed.substringBefore(' ') == "/learning") {
+            val status = toolbox.learning.control(trimmed.substringAfter(' ', "").trim())
+            val summary = toolbox.learnedTaste().summary()
+            val reply = if (summary.isEmpty()) status else "$status\n当前推断：$summary"
+            emit(AgentEvent.TextDelta(reply))
+            emit(AgentEvent.TurnComplete(reply, emptyList(), emptyList(), null))
+            return@flow
+        }
         val slash = AgentSlashCommands.parse(trimmed)
         if (slash != null) {
             runSlashCommand(slash, cancelToken)
@@ -112,7 +121,7 @@ class AgentTurnLoop(
         // 2. 已解锁且配置了模型时进入多轮 ReAct Function Calling 循环
         val client = model
         if (hasApiKey && client != null) {
-            runRemoteReactLoop(client, trimmed, history, previousResults, cancelToken)
+            runRemoteReactLoop(client, trimmed, history, previousResults, cancelToken, sourceMessageId)
             return@flow
         }
         // 3. 否则走本地规则执行器，严格输出同一事件流
@@ -316,9 +325,11 @@ class AgentTurnLoop(
         history: List<AgentModelContextMessage>,
         previousResults: List<AgentResultItem>,
         cancelToken: AgentCancellationToken?,
+        sourceMessageId: String?,
     ) {
         emit(AgentEvent.Thinking("正在思考并规划工具调用…"))
 
+        val version = sourceMessageId?.let { toolbox.learning.revision() }
         val task = AgentTaskState(previousResults)
         val systemPrompt = AgentSystemPromptBuilder.build(toolbox, prompt) + AgentTaskState.instruction
         val compactedHistory = AgentContextPolicy.compactHistory(history)
@@ -516,6 +527,10 @@ class AgentTurnLoop(
                     if (isCancelled(cancelToken)) return
                     emit(AgentEvent.TextDelta(chunk))
                 }
+            }
+            if (sourceMessageId != null && version != null && !exhaustedSteps) {
+                toolbox.learning.learn(client, prompt, sourceMessageId, version) { cancelToken?.isCancelled == true }
+                if (isCancelled(cancelToken)) return
             }
             emit(
                 AgentEvent.TurnComplete(

@@ -782,15 +782,18 @@ class PlaybackProgressRepository(private val database: AppDatabase) {
     internal suspend fun startedMediaIds(progress: Map<String, PlaybackProgress>): Set<String> {
         val ids = progress.filterValues { it.completed || it.positionMs > 0 }.keys.toMutableSet()
         if (ids.isEmpty()) return ids
-        database.ensureInitialized()
-        val rows = database.driver.query(
-            "SELECT e.id, e.show_id FROM episodes e JOIN config c ON c.key = ? || e.id",
-            listOf(SqlValue.of(KEY_PREFIX)),
-        )
-        for (row in rows) {
-            if (row.requiredString("id") in ids) ids += row.requiredString("show_id")
+        for ((episode, show) in episodeParentsWithProgress()) {
+            if (episode in ids) ids += show
         }
         return ids
+    }
+
+    internal suspend fun episodeParentsWithProgress(): Map<String, String> {
+        database.ensureInitialized()
+        return database.driver.query(
+            "SELECT e.id, e.show_id FROM episodes e JOIN config c ON c.key = ? || e.id",
+            listOf(SqlValue.of(KEY_PREFIX)),
+        ).associate { it.requiredString("id") to it.requiredString("show_id") }
     }
 
     suspend fun delete(mediaId: String) {

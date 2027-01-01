@@ -89,6 +89,7 @@ fun AgentComposer(
     val focusRequester = remember { FocusRequester() }
     val hasText = value.text.trim().isNotEmpty()
     val slashMatches = remember(value.text) { AgentSlashCommands.matchSuggestions(value.text) }
+    val showLearningHelp = value.text.trimStart().substringBefore(' ').equals("/learning", ignoreCase = true)
     val maxLines = if (compactHeight) 3 else 5
 
     fun handleSubmit() {
@@ -134,7 +135,17 @@ fun AgentComposer(
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
         ) {
-            if (slashMatches.isNotEmpty() && !isRunning) {
+            if (showLearningHelp) {
+                Text(
+                    text = "/learning status · 查看学习状态\n" +
+                            "/learning off · 停止对话学习，暂停按推断偏好排序\n" +
+                            "/learning on · 恢复对话学习和推断偏好排序\n" +
+                            "/learning clear · 清除对话推断，保留手工偏好和播放历史",
+                    color = c.textMuted,
+                    style = filmlyTextStyle(12, lineHeight = 1.45),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            } else if (slashMatches.isNotEmpty() && !isRunning) {
                 AgentSlashMenu(
                     commands = slashMatches,
                     onSelect = ::handleSelectSlash,
@@ -202,7 +213,7 @@ fun AgentComposer(
                         ) {
                             if (value.text.isEmpty()) {
                                 Text(
-                                    text = "输入问题，或键入 / 使用快捷指令…",
+                                    text = "输入问题、/learning 或其他快捷指令…",
                                     color = c.textMuted,
                                     style = filmlyTextStyle(14, lineHeight = 1.45, letterSpacing = 0.0)
                                 )

@@ -360,6 +360,7 @@ class AgentSessionController internal constructor(
 
         val store = conversationStore()
         val activeConversationId: String
+        val sourceMessageId: String
         val boundedHistory: List<AgentModelContextMessage>
         val previousResults: List<AgentResultItem>
         try {
@@ -373,8 +374,9 @@ class AgentSessionController internal constructor(
                 role = AgentConversationRole.USER,
                 content = prompt
             )
+            sourceMessageId = userMessage.id
             val history = store.listMessages(activeConversationId)
-            val priorMessages = history.filter { it.id != userMessage.id }
+            val priorMessages = history.filter { it.id != sourceMessageId }
             boundedHistory = AgentContextPolicy.modelHistory(priorMessages, activeConversationId)
             previousResults = priorMessages.previousAgentResults()
             val list = store.list()
@@ -411,7 +413,8 @@ class AgentSessionController internal constructor(
                     prompt = prompt,
                     history = boundedHistory,
                     previousResults = previousResults,
-                    cancelToken = token
+                    cancelToken = token,
+                    sourceMessageId = sourceMessageId
                 ).collect { event ->
                     if (!token.isCancelled) {
                         handle(event, conversationId = activeConversationId, token = token)

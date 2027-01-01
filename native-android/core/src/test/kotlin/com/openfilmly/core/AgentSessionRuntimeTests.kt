@@ -517,6 +517,87 @@ class AgentSessionRuntimeTests {
         }
     }
 
+    @Test
+    fun liveEvolvingTaste() = kotlinx.coroutines.runBlocking {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 900_000,
+        ))
+        val f = makeFixture()
+        try {
+            fun film(id: String, title: String, rating: String, story: String) =
+                Media(id, title, year = "2007", type = MediaType.MOVIE, path = "/bench/$id.mkv",
+                    rating = rating, genres = listOf("纪录"), overview = story)
+            val first = "et29"
+            val second = "et63"
+            f.mediaRepo.upsertAll(listOf(
+                film(first, "月光下的潜流", "8.4", "自然摄影师潜入海底，观察珊瑚产卵与鲸群迁徙。"),
+                film(second, "水面以下", "8.1", "跟拍海洋生物，记录海獭觅食和海龟洄游。"),
+                film("et77", "最后一班列车", "9.2", "追踪铁路机车的制造流程，采访参与蒸汽机修复的工程师。"),
+            ))
+            // The first three conversations are ordinary chat with no explicit save request.
+            val prompts = listOf(
+                "我看纪录片最喜欢镜头钻到水下、跟拍野生动物的那种。你觉得这种镜头为什么让人看得入迷？",
+                "这几天我总爱看鲸群和珊瑚礁的实地观察，越看越有意思。鲸鱼换气时为什么会喷水？",
+                "今晚是陪我叔叔，他爱看蒸汽火车的工程纪录片。只是陪他看，蒸汽机车的白烟是怎么来的？",
+                "从家里片库按我平时的口味推荐一部2007年上映、我没看过的纪录电影，给我一张影片卡片。",
+            )
+            val replies = mutableListOf<AgentEvent.TurnComplete>()
+            for ((index, prompt) in prompts.withIndex()) {
+                val session = "evolving-taste-${index + 1}"
+                val store = AgentConversationStore(f.intelDb)
+                store.create(session, "新对话")
+                val history = AgentContextPolicy.modelHistory(store.listMessages(session), session)
+                assertTrue(history.isEmpty())
+                store.appendMessage(session, "$session-u", AgentConversationRole.USER, prompt)
+                val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                val events = AgentTurnLoop(toolbox, gateway)
+                    .runTurn(prompt, history, emptyList(), sourceMessageId = "$session-u").toList()
+                for (call in events.filterIsInstance<AgentEvent.ToolCallStart>()) {
+                    val result = events.filterIsInstance<AgentEvent.ToolCallResult>().firstOrNull { it.callId == call.callId }
+                    println("[$session] trace ${call.toolName} args=${call.argumentsJson} ids=${result?.resultItems?.map { it.mediaId }}")
+                }
+                val reply = events.lastOrNull() as? AgentEvent.TurnComplete
+                    ?: throw AssertionError("[$session] 对话没有完成")
+                assertTrue(reply.finalText.isNotBlank())
+                println("[$session] ${reply.finalText} ids=${reply.resultItems.map { it.mediaId }}")
+                store.appendMessage(session, "$session-a", AgentConversationRole.ASSISTANT, reply.finalText,
+                    toolTraces = reply.toolTraces, resultItems = reply.resultItems)
+                assertEquals(listOf(AgentConversationRole.USER, AgentConversationRole.ASSISTANT),
+                    store.listMessages(session).map { it.role })
+                replies += reply
+                if (index == prompts.lastIndex) {
+                    assertTrue(events.filterIsInstance<AgentEvent.ToolCallResult>().any {
+                        it.toolName == "recommend_media" && it.success && it.resultItems.any { item -> item.mediaId == first }
+                    })
+                }
+            }
+            assertEquals(listOf(first), replies.last().resultItems.map { it.mediaId })
+
+            val args = AgentJson.obj("mediaType" to "movie", "minYear" to 2007, "maxYear" to 2007,
+                "unwatchedOnly" to true, "limit" to 1)
+            suspend fun recommendationIds(): List<String?> {
+                val fresh = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                val result = fresh.invoke("recommend_media", args)
+                assertTrue(result.summary, result.success)
+                return result.resultItems.map { it.mediaId }
+            }
+            val before = recommendationIds()
+            val progress = PlaybackProgress(first, 5_400_000, 5_400_000, completed = true)
+            f.progressRepo.upsert(progress)
+            assertTrue(f.progressRepo.get(first)?.completed == true)
+            val after = recommendationIds()
+            println("[evolving-taste] 写入看完进度后推荐 $before → $after")
+            assertEquals(listOf(first), before)
+            assertEquals(listOf(second), after)
+        } finally {
+            f.close()
+        }
+    }
+
     private suspend fun Fixture.seedUnseenTask(id: String) {
         fun movie(key: String, title: String, score: String, year: String = "2017", genre: String = "动画",
                   type: MediaType = MediaType.MOVIE, story: String = "") =

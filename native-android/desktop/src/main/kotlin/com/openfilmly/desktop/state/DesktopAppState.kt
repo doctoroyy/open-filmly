@@ -999,7 +999,8 @@ class DesktopAppState(
                     prompt = trimmed,
                     history = boundedHistory,
                     previousResults = previousResults,
-                    cancelToken = token
+                    cancelToken = token,
+                    sourceMessageId = userMsg.id
                 ).collect { event ->
                     if (!token.isCancelled) {
                         handleDesktopAgentEvent(event, convId, token)

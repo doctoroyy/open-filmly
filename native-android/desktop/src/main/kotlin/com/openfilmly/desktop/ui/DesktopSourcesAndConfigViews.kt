@@ -1107,6 +1107,17 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                     }
                 }
 
+                if (input.trimStart().substringBefore(' ').equals("/learning", ignoreCase = true)) {
+                    Text(
+                        text = "/learning status · 查看学习状态\n" +
+                                "/learning off · 停止对话学习，暂停按推断偏好排序\n" +
+                                "/learning on · 恢复对话学习和推断偏好排序\n" +
+                                "/learning clear · 清除对话推断，保留手工偏好和播放历史",
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1115,7 +1126,7 @@ fun DesktopAgentView(state: DesktopAppState, ui: DesktopUiState) {
                     DesktopTextField(
                         value = input,
                         onValueChange = { input = it },
-                        placeholder = "输入问题、片名播放指令或 /audit、/collections…（Enter 发送）",
+                        placeholder = "输入问题、片名播放指令或 /learning…（Enter 发送）",
                         modifier = Modifier
                             .weight(1f)
                             .onPreviewKeyEvent { keyEvent ->

@@ -228,6 +228,8 @@ object AgentSystemPromptBuilder {
             sections += memoryBlock
         }
 
+        val inferred = toolbox.learnedTaste().summary()
+        if (inferred.isNotEmpty()) sections += "弱信号，仅用于排序，当前要求和手动偏好优先。$inferred"
         return sections.joinToString("\n\n")
     }
 }

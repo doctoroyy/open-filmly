@@ -64,6 +64,13 @@ class AgentToolbox(
     val memoryStore: AgentMemoryStore = AgentMemoryStore(intelligenceStore.database),
 ) {
     val mediaRepository = MediaRepository(appDatabase)
+    internal val learning = AgentTasteLearning(intelligenceStore.database)
+
+    internal suspend fun learnedTaste(): AgentLearnedTaste {
+        if (learning.revision() == null) return AgentLearnedTaste(emptyMap(), null)
+        return AgentLearnedTaste(learning.scores(), AgentViewingProfile.load(mediaRepository, progressRepository), learning.scenes())
+    }
+
     private val episodeStats = LibraryEpisodeStats(appDatabase)
     private val quickSearch = LibraryQuickSearchService(mediaRepository, intelligenceStore)
 
@@ -171,11 +178,10 @@ class AgentToolbox(
         val eligible = discoveryCandidates(args, started)
         // Without a search term, "relevance" otherwise falls back to alphabetical
         // order. Rank the eligible pool before cutting it down to the tool budget.
-        val entries = if (query.isEmpty() && "mediaIds" !in args &&
-            trimmed(args["sortBy"]) in setOf("", "relevance")) {
-            memoryStore.listAll(200)
-        } else emptyList()
-        val personalized = entries.isNotEmpty()
+        val relevance = query.isEmpty() && "mediaIds" !in args && trimmed(args["sortBy"]) in setOf("", "relevance")
+        val entries = if (relevance) memoryStore.listAll(200) else emptyList()
+        val learned = if (relevance) learnedTaste() else null
+        val personalized = entries.isNotEmpty() || !learned?.summary().isNullOrEmpty()
         val pool = MediaLibraryBrowser.browse(eligible, searchTerm = query, sort = sort,
             limit = if (personalized) null else limit)
         val candidates = if (!personalized) pool else {
@@ -186,7 +192,7 @@ class AgentToolbox(
                 val liked = media.genres.any { label -> genres.liked.any { it in label } }
                 val excluded = media.genres.any { label -> genres.excluded.any { it in label } }
                 val score = (if (liked) 5 else 0) - (if (excluded) 10 else 0) + taste.match(media.overview).score
-                media to score
+                media to (score + (learned?.score(media, genres, trimmed(args["genre"])) ?: 0.0))
             }.sortedByDescending { it.second }.take(limit).map { it.first }
         }
         val matched = ArrayList<Map<String, Any?>>()
@@ -461,8 +467,7 @@ class AgentToolbox(
         val preference = trimmed(args["preference"])
         val limit = (args["limit"].agentInt ?: 6).coerceIn(1, 12)
 
-        val memory = WatchMemorySummarizer.summarize(mediaRepository, intelligenceStore)
-        val favoriteGenres = memory.topics.take(4).map { it.name }.toSet()
+        val learned = learnedTaste()
         val progressByMedia = progressRepository.getAll()
         val started = progressRepository.startedMediaIds(progressByMedia)
         val all = discoveryCandidates(args, started)
@@ -494,10 +499,9 @@ class AgentToolbox(
                 score += 5.0
                 reasons += "已保存偏好 $liked"
             }
-            media.genres.firstOrNull { it in favoriteGenres }?.let { favoriteGenre ->
-                score += 3.0
-                reasons += "常看类型 $favoriteGenre"
-            }
+            val inferred = learned.score(media, saved, trimmed(args["genre"]))
+            score += inferred
+            if (inferred >= 1.0) reasons += "结合近期口味推断"
             if (!watched) {
                 score += 1.5
                 reasons += "尚未观看"
