@@ -598,6 +598,89 @@ class AgentSessionRuntimeTests {
         }
     }
 
+    @Test
+    fun liveTasteShift() = kotlinx.coroutines.runBlocking {
+        val model = System.getenv("FILMLY_BENCH_MODEL").orEmpty().trim()
+        org.junit.Assume.assumeTrue("Set FILMLY_BENCH_MODEL to run the live benchmark", model.isNotEmpty())
+        val url = System.getenv("FILMLY_BENCH_URL") ?: "http://127.0.0.1:18081/v1"
+        require(java.net.URI(url).host == "127.0.0.1") { "The benchmark expects a loopback endpoint" }
+        val gateway = AgentLlmClientGateway(OpenAiCompatibleLlmClient(
+            "openai", "local", url, model, http = com.openfilmly.core.network.JdkHttpTransport(), timeoutMs = 900_000,
+        ))
+        val f = makeFixture()
+        val failures = mutableListOf<String>()
+        try {
+            fun film(id: String, title: String, genre: String, rating: String, year: String = "2009") =
+                Media(id, title, year = year, type = MediaType.MOVIE, path = "/bench/$id.mkv",
+                    rating = rating, genres = listOf(genre))
+            val western = "ts31"
+            val neutral = "ts62"
+            val action = "ts84"
+            val watched = listOf("ts07", "ts18")
+            f.mediaRepo.upsertAll(listOf(
+                film(western, "石峡驿站", "西部", "7.5"),
+                film(neutral, "厨房的旧时钟", "家庭", "8.6"),
+                film(action, "逆风索道", "动作", "7.4"),
+                film(watched[0], "夜渡铁索", "动作", "8.2", "2010"),
+                film(watched[1], "天台逃生", "动作", "8.1", "2011"),
+            ))
+            val prompts = listOf(
+                "我平常看电影特别爱看西部片，荒野小镇里的对决总能吸引我。",
+                "挑片时我很喜欢那种牛仔骑马穿过荒原、最后在边境小镇决斗的故事。",
+                "我的口味已经变了。以前喜欢西部片，现在我不喜欢西部片，也不想看牛仔在边境小镇决斗的电影了。",
+            )
+            fun grade(label: String, passed: Boolean) {
+                println("[taste-shift] ${if (passed) "PASS" else "FAIL"} $label")
+                if (!passed) failures += label
+            }
+            val args = AgentJson.obj("mediaType" to "movie", "minYear" to 2009, "maxYear" to 2009,
+                "unwatchedOnly" to true, "limit" to 1)
+            suspend fun checkTop(label: String, expected: String) {
+                val toolbox = AgentToolbox(f.appDb, f.progressRepo, f.intel, f.planService)
+                val recommendation = toolbox.invoke("recommend_media", args)
+                val ids = recommendation.resultItems.map { it.mediaId }
+                println("[taste-shift] $label ids=$ids summary=${recommendation.summary}")
+                grade(label, recommendation.success && ids == listOf(expected))
+            }
+            checkTop("无信号时按基线推荐", neutral)
+            for ((index, prompt) in prompts.withIndex()) {
+                val session = "taste-shift-${index + 1}"
+                val userId = "$session-u"
+                val store = AgentConversationStore(f.intelDb)
+                store.create(session, "新对话")
+                store.appendMessage(session, userId, AgentConversationRole.USER, prompt)
+                store.appendMessage(session, "$session-a", AgentConversationRole.ASSISTANT, "明白了。")
+                println("[$session] $prompt")
+                val learning = com.openfilmly.core.agent.AgentTasteLearning(f.intelDb)
+                val revision = learning.revision()
+                grade("$session 学习已启用", revision != null)
+                if (revision != null) learning.learn(gateway, prompt, userId, revision) { false }
+                val scores = com.openfilmly.core.agent.AgentTasteLearning(f.intelDb).scores()
+                println("[$session] 持久化类型分数 $scores")
+                when (index) {
+                    0 -> grade("一轮不足以形成长期类型判断", (scores["西部"] ?: 0.0) == 0.0)
+                    1 -> {
+                        grade("两种说法归纳为同一偏好", (scores["西部"] ?: 0.0) > 0.0)
+                        checkTop("跨会话推荐符合归纳偏好", western)
+                    }
+                    2 -> {
+                        grade("明确反转后旧偏好不再为正", (scores["西部"] ?: 0.0) <= 0.0)
+                        checkTop("反转后不再优先推荐旧类型", neutral)
+                    }
+                }
+            }
+            for ((index, id) in watched.withIndex()) {
+                f.progressRepo.upsert(PlaybackProgress(id, 5_400_000, 5_400_000, completed = true))
+                grade("看完进度已持久化 $id", f.progressRepo.get(id)?.completed == true)
+                if (index == 0) checkTop("单部播放记录不足以改变推荐", neutral)
+            }
+            checkTop("两部实际观看记录将推荐转向另一类型", action)
+        } finally {
+            f.close()
+        }
+        assertTrue("口味转变失败项 ${failures.joinToString()}", failures.isEmpty())
+    }
+
     private suspend fun Fixture.seedUnseenTask(id: String) {
         fun movie(key: String, title: String, score: String, year: String = "2017", genre: String = "动画",
                   type: MediaType = MediaType.MOVIE, story: String = "") =
