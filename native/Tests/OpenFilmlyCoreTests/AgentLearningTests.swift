@@ -109,4 +109,64 @@ final class AgentLearningTests: XCTestCase {
         }
     }
 
+    func testReversalAndUncertaintyInvalidateEarlierScenesAndCanBeDeleted() async throws {
+        struct Classifier: LlmClient {
+            let providerId = "test"
+            let modelName = "test"
+            let evidence: String
+            let likes: [AnyCodableValue]
+            let dislikes: [AnyCodableValue]
+
+            func complete(_ request: LlmRequest) async throws -> LlmResponse {
+                LlmResponse(text: AgentJson.encode([
+                    "scope": .string("self"), "evidence": .string(evidence),
+                    "likes": .array(likes), "dislikes": .array(dislikes),
+                    "positiveScene": .string("星际舰队追查离奇案件"),
+                    "negativeScene": .string("怪兽摧毁飞船"),
+                ]))
+            }
+        }
+        let store = try await IntelligenceStore.open()
+        let learning = AgentSemanticPreferences(database: store.database)
+        let first = try await store.conversations.createConversation()
+        let second = try await store.conversations.createConversation()
+        let changed = try await store.conversations.createConversation()
+        let positive = "我喜欢科幻和悬疑"
+        for session in [first, second] {
+            let message = AgentConversationMessage(conversationId: session.id, role: .user, content: positive)
+            try await store.conversations.appendMessage(message)
+            await learning.learn(client: Classifier(evidence: positive, likes: [.string("科幻"), .string("悬疑")], dislikes: []),
+                                 prompt: positive, messageID: message.id)
+        }
+        let initialScores = await learning.scores()
+        let initialScenes = await learning.scenes()
+        XCTAssertNotNil(initialScores["科幻"])
+        XCTAssertEqual(initialScenes.count, 2)
+
+        let negative = "我现在不喜欢科幻"
+        let reverse = AgentConversationMessage(conversationId: changed.id, role: .user, content: negative)
+        try await store.conversations.appendMessage(reverse)
+        await learning.learn(client: Classifier(evidence: negative, likes: [], dislikes: [.string("科幻")]),
+                             prompt: negative, messageID: reverse.id)
+        let reversedScores = await learning.scores()
+        let reversedScenes = await learning.scenes()
+        XCTAssertNil(reversedScores["科幻"])
+        XCTAssertNotNil(reversedScores["悬疑"])
+        XCTAssertEqual(reversedScenes.map(\.direction), [-1])
+
+        let mixed = "我对科幻有时喜欢有时讨厌"
+        let uncertain = AgentConversationMessage(conversationId: changed.id, role: .user, content: mixed)
+        try await store.conversations.appendMessage(uncertain)
+        await learning.learn(client: Classifier(evidence: mixed, likes: [.string("科幻")], dislikes: [.string("科幻")]),
+                             prompt: mixed, messageID: uncertain.id)
+        let mixedScenes = await learning.scenes()
+        XCTAssertTrue(mixedScenes.isEmpty)
+
+        try await store.conversations.deleteConversation(id: changed.id)
+        let restoredScores = await learning.scores()
+        let restoredScenes = await learning.scenes()
+        XCTAssertNotNil(restoredScores["科幻"])
+        XCTAssertEqual(restoredScenes.count, 2)
+    }
+
 }

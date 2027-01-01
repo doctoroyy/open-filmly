@@ -46,6 +46,10 @@ internal class AgentSceneMemory(private val examples: List<Example>) {
         fun features(text: String): Set<Long> {
             val tokens = mutableSetOf<Long>()
             val chars = text.take(180).lowercase()
+            // Character and adjacent-pair features also handle scripts without word boundaries.
+            for (c in chars) if (c.isLetter() && c.code > 127) {
+                tokens += (-3750763034362895579L xor c.code.toLong()) * 1099511628211L
+            }
             for (i in 1 until chars.length) {
                 val a = chars[i - 1]
                 val b = chars[i]

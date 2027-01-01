@@ -243,4 +243,22 @@ class AgentTasteLearningTests {
         learning.control("clear")
         assertTrue(!learning.scenes(now).available)
     }
+
+    @Test
+    fun contradictoryLabelsSuspendInsteadOfReinforcingAndDeletionRestoresPrior() = withLearning {
+        val scene = "探险队登上陌生行星寻找智慧生命"
+        val prior = Classifier { AgentModelResponse(positive.dropLast(1) + ""","positiveScene":"$scene"}""") }
+        for (id in listOf("a", "b")) {
+            source(id, id)
+            learn(id, model = prior)
+        }
+        val conflict = Classifier { AgentModelResponse(positive.replace("[]", """["科幻"]""")) }
+        source("c", "c", created = now + 1)
+        learn("c", model = conflict)
+        assertTrue(learning.scores(now).isEmpty())
+        assertEquals(0.0, learning.scenes(now).score(scene), 0.001)
+        history.deleteById("c")
+        assertTrue(learning.scenes(now).score(scene) > 0)
+        assertTrue(learning.scores(now).getValue("科幻") > 0)
+    }
 }
